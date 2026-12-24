@@ -561,3 +561,99 @@ def test_cassette_replay_preserves_strict_fifo_order_for_same_key() -> None:
 
     with pytest.raises(CassetteExhaustedError, match=r"exhausted.*inc-fifo"):
         harness.run(scenario)
+
+
+@pytest.mark.parametrize("lax_bool", ["yes", "true", "false", 1, 0])
+def test_triage_output_rejects_lax_boolean_coercion(lax_bool: object) -> None:
+    from tiergate import TriageOutput
+
+    with pytest.raises(ValidationError):
+        TriageOutput.model_validate(
+            {
+                "severity": "medium",
+                "service_id": "billing-api",
+                "refund_requested": lax_bool,
+                "tags": ["billing"],
+                "summary": "Strict boolean check on refund_requested.",
+            }
+        )
+
+
+def test_cassette_replay_emits_scripted_http_429_and_malformed_json_faults() -> None:
+    from tiergate import (
+        CassetteFault,
+        FaultKind,
+        ProviderMalformedJsonError,
+        ProviderRateLimitError,
+        StageRequest,
+    )
+
+    cassette = Cassette(
+        cassette_id="m2-faults",
+        entries=(
+            CassetteEntry(
+                scenario_id="inc-fault",
+                stage=Stage.TRIAGE,
+                tier=Tier.FAST,
+                model_id="model-fast-v1",
+                fault=CassetteFault(kind=FaultKind.HTTP_429, message="429 rate limited"),
+            ),
+            CassetteEntry(
+                scenario_id="inc-fault",
+                stage=Stage.TRIAGE,
+                tier=Tier.FAST,
+                model_id="model-fast-v1",
+                fault=CassetteFault(
+                    kind=FaultKind.MALFORMED_JSON,
+                    message="Invalid JSON body",
+                    raw_text="{broken",
+                ),
+            ),
+            CassetteEntry(
+                scenario_id="inc-fault",
+                stage=Stage.TRIAGE,
+                tier=Tier.FAST,
+                model_id="model-fast-v1",
+                response=ProviderResponse(
+                    output={
+                        "severity": "high",
+                        "service_id": "checkout-api",
+                        "refund_requested": False,
+                        "tags": ["latency"],
+                        "summary": "Recovered on third attempt.",
+                    },
+                    input_tokens=80,
+                    output_tokens=24,
+                    latency_ms=95.0,
+                    estimated_cost_usd=0.0002,
+                ),
+            ),
+        ),
+    )
+    reloaded = Cassette.model_validate_json(cassette.model_dump_json())
+    client = CassetteReplayClient(reloaded)
+    req = StageRequest(
+        scenario_id="inc-fault",
+        stage=Stage.TRIAGE,
+        tier=Tier.FAST,
+        model_id="model-fast-v1",
+        payload={"title": "Fault test"},
+    )
+
+    with pytest.raises(ProviderRateLimitError, match="429 rate limited"):
+        client.invoke(req)
+
+    with pytest.raises(ProviderMalformedJsonError, match="Invalid JSON body") as exc_info:
+        client.invoke(req)
+    assert exc_info.value.raw_text == "{broken"
+
+    recovered = client.invoke(req)
+    assert recovered.output["service_id"] == "checkout-api"
+
+    with pytest.raises(ValidationError):
+        CassetteEntry(
+            scenario_id="inc-invalid",
+            stage=Stage.TRIAGE,
+            tier=Tier.FAST,
+            model_id="model-fast-v1",
+        )

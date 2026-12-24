@@ -40,6 +40,42 @@ class ProviderResponse(BaseModel):
     tool_calls: tuple[ToolCall, ...] = ()
 
 
+class ProviderFaultError(RuntimeError):
+    """Base error raised for transient or malformed provider responses."""
+
+    def __init__(self, message: str, *, latency_ms: float = 0.0) -> None:
+        super().__init__(message)
+        self.latency_ms = latency_ms
+
+
+class ProviderRateLimitError(ProviderFaultError):
+    """Raised on transient HTTP 429 provider rate-limit responses."""
+
+    def __init__(
+        self,
+        message: str = "HTTP 429 rate limit exceeded",
+        *,
+        status_code: int = 429,
+        latency_ms: float = 0.0,
+    ) -> None:
+        super().__init__(message, latency_ms=latency_ms)
+        self.status_code = status_code
+
+
+class ProviderMalformedJsonError(ProviderFaultError):
+    """Raised when a provider returns unparseable or malformed JSON."""
+
+    def __init__(
+        self,
+        message: str = "Malformed JSON response",
+        *,
+        raw_text: str = "",
+        latency_ms: float = 0.0,
+    ) -> None:
+        super().__init__(message, latency_ms=latency_ms)
+        self.raw_text = raw_text
+
+
 @runtime_checkable
 class ProviderClient(Protocol):
     """Narrow provider boundary separating core routing from model transports."""

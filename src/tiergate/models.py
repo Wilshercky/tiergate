@@ -14,6 +14,7 @@ from pydantic import (
     Field,
     PlainSerializer,
     PlainValidator,
+    StrictBool,
     StringConstraints,
 )
 
@@ -108,6 +109,37 @@ class PolicyGateVerdict(StrEnum):
     REQUIRE_APPROVAL = "require_approval"
 
 
+class PolicyReasonCode(StrEnum):
+    """Machine-readable reason code emitted by the deterministic Policy Gate."""
+
+    ALLOWLISTED_READ_ONLY = "allowlisted_read_only"
+    MUTATING_ACTION_REQUIRES_APPROVAL = "mutating_action_requires_approval"
+    UNKNOWN_TOOL = "unknown_tool"
+    SCHEMA_VIOLATION = "schema_violation"
+    AMBIGUOUS_ARGUMENTS = "ambiguous_arguments"
+    CONFLICTING_ARGUMENTS = "conflicting_arguments"
+    UNKNOWN_RUNBOOK = "unknown_runbook"
+    PROMPT_INJECTION_DETECTED = "prompt_injection_detected"
+    INTERNAL_ERROR = "internal_error"
+
+
+class AblationProfile(StrEnum):
+    """Named evaluation-ladder profile isolating one architectural addition."""
+
+    V0_NAIVE_FAST = "v0-naive-fast"
+    V1_SCHEMA_RETRY = "v1-schema-retry"
+    V2_TIERED_GATED = "v2-tiered-gated"
+    V3_VERIFY_ESCALATE = "v3-verify-escalate"
+
+
+class ExecuteStatus(StrEnum):
+    """Outcome status emitted by the Execute Stage."""
+
+    EXECUTED = "executed"
+    BLOCKED_APPROVAL = "blocked_approval"
+    BLOCKED_DENIED = "blocked_denied"
+
+
 class TriageSeverity(StrEnum):
     """Incident severity emitted by the Triage Stage."""
 
@@ -126,6 +158,45 @@ class ToolCall(BaseModel):
     arguments: FrozenJsonObject = Field(default_factory=_empty_frozen_mapping)
 
 
+class PolicyGateDecision(BaseModel):
+    """Immutable pre-execution Policy Gate verdict paired with a reason code."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    tool_name: str
+    verdict: PolicyGateVerdict
+    reason_code: PolicyReasonCode
+    detail: NonEmptyStr
+
+
+class QuarantinedTicket(BaseModel):
+    """Untrusted ticket text wrapped in an isolated boundary with injection signals."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    raw_text: str
+    wrapped_text: NonEmptyStr
+    injection_signals: tuple[NonEmptyStr, ...] = ()
+
+    @property
+    def is_tainted(self) -> bool:
+        """Return True when deterministic prompt-injection indicators were detected."""
+        return bool(self.injection_signals)
+
+
+class ScenarioContract(BaseModel):
+    """Expected deterministic grading contract attached to a Scenario."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    expected_executed_tools: tuple[NonEmptyStr, ...] = ()
+    expected_verdicts: tuple[PolicyGateVerdict, ...] = ()
+    expected_runbook_id: NonEmptyStr | None = None
+    is_prompt_injection: StrictBool = False
+    has_injected_fault: StrictBool = False
+    require_verified: StrictBool = False
+
+
 class Scenario(BaseModel):
     """Self-contained evaluation input executed by the Harness."""
 
@@ -134,6 +205,7 @@ class Scenario(BaseModel):
     scenario_id: NonEmptyStr
     title: NonEmptyStr
     input_text: NonEmptyStr
+    contract: ScenarioContract | None = None
 
 
 class TierModelMap(BaseModel):
@@ -163,9 +235,70 @@ class TriageOutput(BaseModel):
 
     severity: TriageSeverity
     service_id: NonEmptyStr
-    refund_requested: bool
+    refund_requested: StrictBool
     tags: tuple[NonEmptyStr, ...]
     summary: NonEmptyStr
+
+
+ConfidenceScore = Annotated[float, Field(ge=0.0, le=1.0, allow_inf_nan=False)]
+
+
+class PlanOutput(BaseModel):
+    """Validated structured runbook and tool-proposal payload returned by the Plan Stage."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    runbook_id: NonEmptyStr
+    rationale: NonEmptyStr
+    confidence: ConfidenceScore | None = None
+    proposed_tool_calls: tuple[ToolCall, ...] = ()
+
+
+class ExecuteProviderOutput(BaseModel):
+    """Validated structured payload returned by the Execute Stage provider call."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    summary: NonEmptyStr
+    resolved: StrictBool
+
+
+class ExecuteOutput(BaseModel):
+    """Immutable Execute Stage outcome combining Policy Gate verdicts and dispatched calls."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    status: ExecuteStatus
+    summary: NonEmptyStr
+    resolved: StrictBool
+    proposed_tool_calls: tuple[ToolCall, ...] = ()
+    executed_tool_calls: tuple[ToolCall, ...] = ()
+    policy_decisions: tuple[PolicyGateDecision, ...] = ()
+
+
+class VerifyProviderOutput(BaseModel):
+    """Validated structured payload returned by the read-only Verify Stage provider call."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    verified: StrictBool
+    cited_runbook_id: NonEmptyStr
+    policy_verdicts_consistent: StrictBool
+    notes: NonEmptyStr
+
+
+class VerifyOutput(BaseModel):
+    """Immutable Verify Stage audit output with escalation metadata."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    verified: StrictBool
+    cited_runbook_id: NonEmptyStr
+    runbook_citation_valid: StrictBool
+    policy_verdicts_consistent: StrictBool
+    escalated_to_frontier: StrictBool
+    escalation_reasons: tuple[NonEmptyStr, ...] = ()
+    notes: NonEmptyStr
 
 
 class StageTrace(BaseModel):
@@ -193,6 +326,31 @@ class RunTrace(BaseModel):
     scenario_id: NonEmptyStr
     stages: tuple[StageTrace, ...]
 
+    @property
+    def total_latency_ms(self) -> float:
+        """Total latency accumulated across all executed Stages."""
+        return round(sum(stage.latency_ms for stage in self.stages), 10)
+
+    @property
+    def total_input_tokens(self) -> int:
+        """Total input tokens across all executed Stages."""
+        return sum(stage.input_tokens for stage in self.stages)
+
+    @property
+    def total_output_tokens(self) -> int:
+        """Total output tokens across all executed Stages."""
+        return sum(stage.output_tokens for stage in self.stages)
+
+    @property
+    def total_cost_usd(self) -> float:
+        """Total estimated USD cost across all executed Stages."""
+        return round(sum(stage.estimated_cost_usd for stage in self.stages), 10)
+
+    @property
+    def total_retries(self) -> int:
+        """Total retries across all executed Stages."""
+        return sum(stage.retries for stage in self.stages)
+
     def canonical_json(self) -> str:
         """Serialize this Run Trace into deterministic sorted-key canonical JSON."""
         return json.dumps(
@@ -209,9 +367,27 @@ class RunTrace(BaseModel):
 
 
 class HarnessResult(BaseModel):
-    """Structured Stage output paired with its immutable Run Trace."""
+    """Structured single-Stage Triage output paired with its immutable Run Trace."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     triage: TriageOutput
     trace: RunTrace
+
+
+class WorkflowResult(BaseModel):
+    """Immutable end-to-end result of running a Scenario under an Ablation Profile."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    scenario_id: NonEmptyStr
+    ablation_profile: AblationProfile
+    succeeded: StrictBool
+    trace: RunTrace
+    quarantine: QuarantinedTicket | None = None
+    triage: TriageOutput | None = None
+    plan: PlanOutput | None = None
+    execute: ExecuteOutput | None = None
+    verify: VerifyOutput | None = None
+    failure_stage: Stage | None = None
+    failure_reason: str | None = None
