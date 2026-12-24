@@ -11,3 +11,15 @@ Uses the five default canonical triage labels (`needs-triage`, `needs-info`, `re
 ### Domain docs
 
 Single-context layout (`GLOSSARY.md` and `docs/adr/` at the repo root). See `docs/agents/domain.md`.
+
+### Ticket workflow
+
+Implement, verify, review, and open a feature-branch PR for any `ready-for-agent` issue (`#N`). See `docs/agents/workflow.md`.
+
+### Coding standards
+
+Review diffs against repo judgement rules (`GLOSSARY.md` vocabulary, ADR invariants, seams, fail-closed `Policy Gate`). See `CODING_STANDARDS.md`.
+
+### Offline E2E blueprint
+
+Design or extend `@pytest.mark.e2e` and `@pytest.mark.adk` suites across milestones `M0`–`M5`. See `docs/testing/e2e-design.md`.
