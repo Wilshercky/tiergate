@@ -26,8 +26,11 @@ from tiergate import (
 
 # Synthetic secrets constructed dynamically so scripts/check_cleanroom.py never flags test literals.
 _SYNTH_AIZA = "AIza" + "SyTestKey9876543210abcdef1234567890"
-_SYNTH_ACTIVE = "personal-local-gemini-secret-xyz987"
+_SYNTH_ACTIVE = 'personal/local+gemini=secret"xyz987'
 _SYNTH_BEARER = "Bearer " + "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.payload.sig"
+_SYNTH_BASIC = "Basic " + "dXNlcjpzdXBlcnNlY3JldHBhc3N3b3Jk"
+_SYNTH_SK = "sk-" + "projTestSecretToken1234567890"
+_SYNTH_GHP = "ghp_" + "1234567890abcdef1234567890abcdef1234"
 _SYNTH_PRIV = "-----" + "BEGIN RSA PRIVATE KEY" + "-----\nMIIE...\n-----END RSA PRIVATE KEY-----"
 
 
@@ -107,6 +110,90 @@ def test_scan_for_secrets_detects_all_credential_classes() -> None:
         "headers": {"Authorization": "[REDACTED]", "x-goog-api-key": "[REDACTED]"},
     }
     assert scan_for_secrets(clean_obj, forbidden_secrets=(_SYNTH_ACTIVE,)) == ()
+
+
+def test_sanitize_and_independent_scan_catch_json_quoted_basic_tokens_and_query_keys() -> None:
+    url_encoded_active = "personal%2Flocal%2Bgemini%3Dsecret%22xyz987"
+    json_escaped_active = 'personal/local+gemini=secret\\"xyz987'
+    dirty_raw = (
+        '{"api_key": "' + _SYNTH_SK + '", "api-key": "raw-dash-key", '
+        '"x-goog-api-key": "raw-xg-key", "authorization": "' + _SYNTH_BASIC + '", '
+        "'secret': 'single-quoted-sec', "
+        '"url": "https://example.test/v1?key=querySecretVal123&mode=1", '
+        '"gh": "' + _SYNTH_GHP + '", '
+        '"escaped": "' + json_escaped_active + '", '
+        '"urlencoded": "' + url_encoded_active + '"}'
+    )
+    # Truncated malformed JSON raw_text without closing quote
+    truncated_malformed = '{"api_key": "' + _SYNTH_SK
+
+    for sample in (dirty_raw, truncated_malformed):
+        findings = scan_for_secrets(sample, forbidden_secrets=(_SYNTH_ACTIVE,))
+        assert findings, f"Expected scan_for_secrets to flag {sample!r}"
+
+    sanitized_raw = str(sanitize_value(dirty_raw, active_secrets=(_SYNTH_ACTIVE,)))
+    for leaked in (
+        _SYNTH_SK,
+        "raw-dash-key",
+        "raw-xg-key",
+        "dXNlcjpzdXBlcnNlY3JldHBhc3N3b3Jk",
+        "single-quoted-sec",
+        "querySecretVal123",
+        _SYNTH_GHP,
+        json_escaped_active,
+        url_encoded_active,
+    ):
+        assert leaked not in sanitized_raw
+    assert scan_for_secrets(sanitized_raw, forbidden_secrets=(_SYNTH_ACTIVE,)) == ()
+
+    sanitized_trunc = str(sanitize_value(truncated_malformed, active_secrets=(_SYNTH_ACTIVE,)))
+    assert _SYNTH_SK not in sanitized_trunc
+    assert scan_for_secrets(sanitized_trunc, forbidden_secrets=(_SYNTH_ACTIVE,)) == ()
+
+
+def test_recorder_stamps_entry_provenance_honestly_and_writes_atomically(tmp_path: Path) -> None:
+    class _ProvenanceProvider:
+        def __init__(self) -> None:
+            self.last_provenance: str | None = None
+            self._calls = 0
+
+        def invoke(self, request: StageRequest) -> ProviderResponse:
+            _ = request
+            self._calls += 1
+            if self._calls == 1:
+                self.last_provenance = "synthetic-fault"
+                raise ProviderRateLimitError("Synthetic 429", latency_ms=10.0)
+            self.last_provenance = None
+            return ProviderResponse(
+                output={"ok": True},
+                input_tokens=10,
+                output_tokens=5,
+                latency_ms=25.0,
+                estimated_cost_usd=0.00001,
+            )
+
+    recorder = CassetteRecorder(
+        provider=_ProvenanceProvider(),
+        cassette_id="prov-rec-v1",
+        source="live-gemini-api",
+    )
+    req = StageRequest(
+        scenario_id="sc-p1",
+        stage=Stage.TRIAGE,
+        tier=Tier.FAST,
+        model_id="fast-slot",
+        payload={"title": "T", "input_text": "Body"},
+    )
+    with pytest.raises(ProviderRateLimitError):
+        recorder.invoke(req)
+    recorder.invoke(req)
+
+    out_path = tmp_path / "atomic_cas.json"
+    cassette = recorder.write_cassette(out_path)
+    assert cassette.entries[0].provenance == "synthetic-fault"
+    assert cassette.entries[1].provenance == "live-gemini-api"
+    # No leftover temporary checkpoint files in target directory.
+    assert [p.name for p in tmp_path.iterdir()] == ["atomic_cas.json"]
 
 
 def test_cassette_recorder_sanitizes_responses_and_faults_and_replays_cleanly(

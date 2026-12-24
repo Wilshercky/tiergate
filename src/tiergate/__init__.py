@@ -21,26 +21,23 @@ from tiergate.genai_client import (
     SpendCapExceededError,
 )
 from tiergate.grader import (
-    CANONICAL_ABLATION_PROFILES,
     AblationSummary,
     ScenarioGrade,
     evaluate_ablation_ladder,
     evaluate_ablation_profile,
     grade_workflow_result,
 )
-from tiergate.harness import STAGE_MAX_RETRIES, VERIFY_CONFIDENCE_THRESHOLD, Harness
+from tiergate.harness import STAGE_MAX_RETRIES, Harness
 from tiergate.models import (
     AblationProfile,
     ExecuteOutput,
     ExecuteProviderOutput,
     ExecuteStatus,
-    HarnessResult,
     JsonValue,
     PlanOutput,
     PolicyGateDecision,
     PolicyGateVerdict,
     PolicyReasonCode,
-    QuarantinedTicket,
     RunTrace,
     Scenario,
     ScenarioContract,
@@ -60,35 +57,25 @@ from tiergate.models import (
 from tiergate.policy import (
     ALLOWLISTED_RUNBOOKS,
     ALLOWLISTED_TOOLS,
-    ToolSpec,
-    detect_injection_signals,
     evaluate_policy_gate,
     quarantine_ticket,
 )
 from tiergate.provider import (
     ProviderClient,
-    ProviderFaultError,
     ProviderMalformedJsonError,
     ProviderRateLimitError,
     ProviderResponse,
     StageRequest,
 )
-from tiergate.recorder import (
-    CassetteRecorder,
-    SecretLeakError,
-    sanitize_value,
-    scan_for_secrets,
-)
+from tiergate.recorder import CassetteRecorder, sanitize_value, scan_for_secrets
 
 __version__ = "0.1.0.dev0"
 
 __all__ = [
     "ALLOWLISTED_RUNBOOKS",
     "ALLOWLISTED_TOOLS",
-    "CANONICAL_ABLATION_PROFILES",
     "MAX_RECORDING_SPEND_CAP_USD",
     "STAGE_MAX_RETRIES",
-    "VERIFY_CONFIDENCE_THRESHOLD",
     "AblationProfile",
     "AblationSummary",
     "Cassette",
@@ -107,7 +94,6 @@ __all__ = [
     "GenAIRawResponse",
     "GoogleGenAIClient",
     "Harness",
-    "HarnessResult",
     "JsonValue",
     "ModelPricing",
     "PlanOutput",
@@ -115,17 +101,14 @@ __all__ = [
     "PolicyGateVerdict",
     "PolicyReasonCode",
     "ProviderClient",
-    "ProviderFaultError",
     "ProviderMalformedJsonError",
     "ProviderRateLimitError",
     "ProviderResponse",
-    "QuarantinedTicket",
     "RunTrace",
     "Scenario",
     "ScenarioContract",
     "ScenarioGrade",
     "ScenarioPack",
-    "SecretLeakError",
     "SpendCapExceededError",
     "Stage",
     "StageRequest",
@@ -133,7 +116,6 @@ __all__ = [
     "Tier",
     "TierModelMap",
     "ToolCall",
-    "ToolSpec",
     "TriageOutput",
     "TriageSeverity",
     "VerifyOutput",
@@ -141,7 +123,6 @@ __all__ = [
     "WorkflowResult",
     "__version__",
     "compute_payload_hash",
-    "detect_injection_signals",
     "evaluate_ablation_ladder",
     "evaluate_ablation_profile",
     "evaluate_policy_gate",

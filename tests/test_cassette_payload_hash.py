@@ -147,6 +147,31 @@ def test_hashed_entries_distinguish_raw_vs_quarantined_payloads_under_same_key()
     assert raw_resp.output["summary"] == "from-raw"
 
 
+def test_cassette_entry_supports_optional_provenance_backward_compatibly() -> None:
+    legacy = CassetteEntry(
+        scenario_id="sc-prov-01",
+        stage=Stage.TRIAGE,
+        tier=Tier.FAST,
+        model_id="fast-slot",
+        response=_triage_response(),
+    )
+    assert legacy.provenance is None
+
+    tagged = CassetteEntry(
+        scenario_id="sc-prov-02",
+        stage=Stage.TRIAGE,
+        tier=Tier.FAST,
+        model_id="fast-slot",
+        provenance="synthetic-fault",
+        response=_triage_response(),
+    )
+    reloaded = Cassette.model_validate_json(
+        Cassette(cassette_id="prov-cas", entries=(legacy, tagged)).model_dump_json()
+    )
+    assert reloaded.entries[0].provenance is None
+    assert reloaded.entries[1].provenance == "synthetic-fault"
+
+
 def test_cassette_entry_rejects_invalid_payload_hash_format() -> None:
     with pytest.raises(ValidationError):
         CassetteEntry(

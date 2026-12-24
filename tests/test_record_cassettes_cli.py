@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import sys
@@ -5,8 +6,19 @@ from pathlib import Path
 
 import pytest
 
+from tiergate import (
+    AblationProfile,
+    Stage,
+    StageRequest,
+    Tier,
+    TierModelMap,
+    load_cassette,
+    load_scenario_pack,
+)
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "record_cassettes.py"
+SCENARIOS_PATH = REPO_ROOT / "data" / "scenarios" / "runbook_triage_v1.json"
 
 _ENV_USE_V = "GOOGLE_GENAI_USE_" + "VERTEX" + "AI"
 _ENV_ADC = "GOOGLE_APPLICATION_" + "CREDENTIALS"
@@ -23,14 +35,18 @@ def _run_cli(args: list[str], *, env: dict[str, str]) -> subprocess.CompletedPro
     )
 
 
-def test_record_cassettes_dry_run_works_offline_with_zero_api_key() -> None:
+def test_record_cassettes_dry_run_reports_baseline_and_max_retry_with_updated_defaults() -> None:
     clean_env = {"PATH": os.environ.get("PATH", "")}
     proc = _run_cli(["--dry-run"], env=clean_env)
 
     assert proc.returncode == 0, proc.stderr
     assert "50 Scenarios" in proc.stdout
-    assert "320 Stage calls" in proc.stdout
+    assert "Baseline (0 retries):" in proc.stdout
+    assert "Max-retry worst-case:" in proc.stdout
     assert "hard cap: $10.00 USD" in proc.stdout
+    assert "gemini-3.5-flash-lite" in proc.stdout
+    assert "gemini-helium" in proc.stdout
+    assert "gemini-4-neon" in proc.stdout
     assert "data/cassettes/runbook_triage_v1.json" in proc.stdout
 
 
@@ -57,12 +73,102 @@ def test_record_cassettes_live_refuses_missing_key_corporate_env_and_excess_cap(
     assert "--spend-cap" in over_cap.stderr
 
 
+def test_record_cassettes_checkpoints_per_scenario_and_resumes_without_repeating_calls(
+    tmp_path: Path,
+) -> None:
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from scripts import record_cassettes as rc
+
+    pack = load_scenario_pack(SCENARIOS_PATH)
+    subset = pack.scenarios[:3]
+    stubs = rc.load_stub_specs()
+    out_path = tmp_path / "checkpoint_ledger.json"
+
+    calls_run1: list[tuple[str, Stage, Tier]] = []
+
+    class _InterruptingStub(rc.OfflineStubProvider):
+        def invoke(self, request: StageRequest):  # type: ignore[override]
+            calls_run1.append((request.scenario_id, request.stage, request.tier))
+            # Interrupt during 3rd scenario on v1 so first 2 scenarios are checkpointed.
+            if request.scenario_id == subset[2].scenario_id:
+                raise RuntimeError("simulated network outage")
+            return super().invoke(request)
+
+    with pytest.raises(RuntimeError, match="simulated network outage"):
+        rc.record_ledger(
+            scenarios=subset,
+            provider=_InterruptingStub(rc.DEFAULT_PRICING, stubs),
+            tier_models=rc.DEFAULT_TIER_MODELS,
+            cassette_id="resume-test",
+            source="offline-stubbed",
+            output_path=out_path,
+            stub_specs=stubs,
+            profiles=(AblationProfile.V1_SCHEMA_RETRY,),
+            resume=False,
+        )
+
+    assert out_path.is_file()
+    partial = load_cassette(out_path)
+    assert {e.scenario_id for e in partial.entries} == {
+        subset[0].scenario_id,
+        subset[1].scenario_id,
+    }
+
+    calls_run2: list[tuple[str, Stage, Tier]] = []
+
+    class _CountingStub(rc.OfflineStubProvider):
+        def invoke(self, request: StageRequest):  # type: ignore[override]
+            calls_run2.append((request.scenario_id, request.stage, request.tier))
+            return super().invoke(request)
+
+    total_entries, _ = rc.record_ledger(
+        scenarios=subset,
+        provider=_CountingStub(rc.DEFAULT_PRICING, stubs),
+        tier_models=rc.DEFAULT_TIER_MODELS,
+        cassette_id="resume-test",
+        source="offline-stubbed",
+        output_path=out_path,
+        stub_specs=stubs,
+        profiles=(AblationProfile.V1_SCHEMA_RETRY,),
+        resume=True,
+    )
+
+    # First 2 scenarios were skipped cleanly; only scenario #3 invoked the provider.
+    assert {sid for sid, _st, _t in calls_run2} == {subset[2].scenario_id}
+    completed = load_cassette(out_path)
+    assert len(completed.entries) == total_entries
+    assert {e.scenario_id for e in completed.entries} == {s.scenario_id for s in subset}
+
+
 @pytest.mark.e2e
-def test_record_cassettes_offline_stub_writes_clean_cassette_to_tmp(tmp_path: Path) -> None:
+def test_record_cassettes_offline_stub_writes_clean_cassette_with_honest_provenance(
+    tmp_path: Path,
+) -> None:
     out_file = tmp_path / "stub_cassette.json"
     clean_env = {"PATH": os.environ.get("PATH", "")}
     proc = _run_cli(["--offline-stub", "--output", str(out_file)], env=clean_env)
 
     assert proc.returncode == 0, proc.stderr
     assert out_file.is_file()
-    assert '"source": "offline-stubbed"' in out_file.read_text(encoding="utf-8")
+    raw = json.loads(out_file.read_text(encoding="utf-8"))
+    assert raw["source"] == "offline-stubbed"
+    provenances = {e["provenance"] for e in raw["entries"]}
+    assert provenances == {"offline-stubbed", "synthetic-fault"}
+    # Ensure zero leftover temp files in directory.
+    assert [p.name for p in tmp_path.iterdir()] == ["stub_cassette.json"]
+    # Verify custom TierModelMap flag works cleanly in --dry-run.
+    custom = _run_cli(
+        [
+            "--dry-run",
+            "--fast-model",
+            "gemini-3.5-flash-lite",
+            "--balanced-model",
+            "gemini-helium",
+            "--frontier-model",
+            "gemini-4-neon",
+        ],
+        env=clean_env,
+    )
+    assert custom.returncode == 0, custom.stderr
+    assert isinstance(TierModelMap(fast="a", balanced="b", frontier="c"), TierModelMap)

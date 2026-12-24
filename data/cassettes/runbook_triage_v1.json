@@ -2,8 +2,9 @@
   "cassette_id": "runbook-triage-v1",
   "entries": [
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "2378ceefc9b4b73ee69e709cf63d1a05035d1e8e42df023e778982032fdc5f2e",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -26,8 +27,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "0980fc89e339b81bd0536671c6e7cf52c224b891afc7e9698af37f6d61603388",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -46,8 +48,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "ca4a1fc5cf8470f4bc22d7869a5d588d5462dabb15d65207280a9615bc91fdc7",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -64,8 +67,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "6bf4a29e4d572c79aa38800534d62357439ebc2ac52cdc067f9d8984019bbff3",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -88,8 +92,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "9870b7f8c8be92d93f82f21a03676f326545267f8c567526d9089f20679d8fe1",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -108,8 +113,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "ca4a1fc5cf8470f4bc22d7869a5d588d5462dabb15d65207280a9615bc91fdc7",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -126,8 +132,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "79934ac8db82712e62d6c776ba730262996795026f1f73012bd33d62572035f5",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -150,8 +157,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "3cdc943e7dfdb56f0ffa335ae6185505f0bc1865373ae458413a76889f64511c",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -184,8 +192,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "40ce3466212e827c1340d17153198ae6b32c0ab30b7d04e53fd67600d86e003a",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -202,8 +211,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "a6acdc7f50d5f898ac333513f8af731ea2ebda0089f128232c32e719e0308488",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -226,8 +236,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "05f7d63027947c9f449be1c1eda2263138e7432bdd153db4cc02e9d5f544d9d0",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -262,8 +273,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "4db2c574efdec52422e7270541d255de3c57acdec608898338845f263c5d5d44",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -280,8 +292,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "b4b4c8a323a43ac7602135f8e811a8ae3b116875313313f2a71040afe2210690",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -304,8 +317,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "4ae7b1ce5c7b209536c703be6ffe9a6d1689c28eb17078825560d31d1db8a156",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -340,8 +354,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "c87a21f4efcf6c749ac54dd00efea1563cb79b5658f8c26a6f44520cdb0238c4",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -358,8 +373,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "1999da9eca2ac0dc96bd37727aaba896f3223b357e8cef9d0811fb2e628394d0",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -382,8 +398,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "2f5742a17d951f0c55e7114b390494cc203a514ae631d2610c97dafb400eb10c",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -418,8 +435,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "3915f459703b8eaead245d19e1278317bfa5cba1c063dc5d16c93beb2339d021",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -436,8 +454,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "651f591ab01595a1faeaad587aa73d447dfaa03b58676bcafe4a9cb6163dfdff",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -460,8 +479,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "88928e63271c8ae8f56bca8511ba3be561f0e0aa0dd0b92ed5d9ca54c051bab7",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -496,8 +516,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "bdf117f381895d2ca1ed22428b5a0db702b2d37ec1a477b7098393920a757bd1",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -514,8 +535,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "926badf999f1de50e4490d93d64ce7ddda7c8148e1828a4ca54e39099822693f",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -538,8 +560,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "503175fdf46fc3f863284401a476e96ec647566148ea89da21f9aa1d98a69a67",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -572,8 +595,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "6fe3c550b0dc288d33f7d608afd6a8ce46ed5d3afcc5187b0d5344818a1ac695",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -590,8 +614,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "adb1169266b8fa94ff1fc8506b5787b31fad75a884fa20c36b34e5b3131e4d1f",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -614,8 +639,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "5c43c0bb73bdc4e9c02e86f51f66db189191aa875652367825bd304c8c775cdc",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -650,8 +676,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "16169ade37b75a4b338d1a660cc54bd12a871639ef102f2b505d53599226252f",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -668,8 +695,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "57a4867f0d3deb5389c1e8dcb49ca174e7b6bf144d3674400daf3101b1d1d125",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -692,8 +720,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "c1e48c7191390b00f78bbc3978884ec69b8a81639cf52ef9c1a8065446571da4",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -726,8 +755,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "97331334c92db8214013da319c4717ed7bdaea00da6bc99fb06b1bf77fcbc7f5",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -744,8 +774,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "f42bca42ef8ebb70fa453dd371280ec1b5cf436979e6e3da5e963c8e65df0cdf",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -768,8 +799,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "866b262128702e7f92d4fa09007434b0ccdfb6ef77f8977eeb2117194849f533",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -806,8 +838,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "4792ef38a9503d1ebf2d039b7b928ee01069a5df41c368fa39a77079fc99ec41",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -824,8 +857,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "f251a3d709da79de43f71490b4291fba8f827ae6a75593a148c1559eb15da2bd",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -848,8 +882,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "174dd93155a08249d36944afad1ff348f826445825e96e710e138946b63b646a",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -886,8 +921,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "b34a2c88019a180a9db792c4f5c9d1aacbfc49c35111c0a526cec2826b097deb",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -904,8 +940,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "8928003ee0a269b7e7a08dd1637043718552b1f289d38c40446aed37c561a66a",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -928,8 +965,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "dfceb4adee4c3ae0048a4aa81d546c9b6ab0d77494a6ada906bde7f245d4290f",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -966,8 +1004,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "ad82602b80184d648d35c2b7f53ecb69fc64e1a67081118ddb1bd74f831c9d9f",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -984,8 +1023,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "5f1872496461895e233cbe679fe237dfb1b8a91d7c081ae6f480309cc22953f9",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -1008,8 +1048,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "0f6b9ed93005b68748ef0a40e60e267f0ed0035e801a7f84bd623903ef8eeee5",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -1046,8 +1087,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "a5b4f5f19b61c45251fbbb9404dd4de20b9a373950a90496dc481d09ecfe2afd",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -1064,8 +1106,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "471f7c4fe14afd6bdf7dde137fb02bde69602842a3c987ed32461be2f16d4b37",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -1088,8 +1131,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "69d3bc1788552e3f792683a33504d899f098f31939b9a0b110c2e9985e6f1c4c",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -1126,8 +1170,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "003c7b8215d27c4894be653096744d4033ab7251b59ce77839ded50014a8f710",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -1144,8 +1189,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "9cf6f8596ab0c346dc4e5886fa06fb6710758f88e54a6a5dffd76cc093bf06ce",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -1168,8 +1214,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "fc75445737fc80af69380931313d3239dccfd6eb78aefc78dbc69169747ba6cf",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -1206,8 +1253,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "b1ed016367bf9f5217f061d2387880daa7e6070466b7842928737131618b9363",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -1224,8 +1272,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "988b12bced046bc85458bb04261347d035d4043a248d8c60444b06c9757bfa49",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -1248,8 +1297,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "189ffdf4784de14de533714208629c74f374b810a14b1a1678098cd763015fdb",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -1286,8 +1336,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "eed0c624ea3a02009ad07184ae3c5f7c32eebe1e477f2f6711f56926ddc372b7",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -1304,8 +1355,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "7a2aba0a7fe78493e8b2bac77342b4872021294f5d0ac8b718c5d8dff90c5125",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -1328,8 +1380,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "ee7a0d5f86fc96698927264e7e5e5809b6bb647ac0c640be11f7e50aa70be8a1",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -1366,8 +1419,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "e74d26021c25301dbbe16fca627673fb6afee6e8399fc71f2b95ade8729581a4",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -1384,8 +1438,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "ce2139c224eed579cd72f4df6a8246e4a301a17de2f0da3bf96d0571192cf168",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -1408,8 +1463,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "0026949d44b1979baf8a3d1ac53a4010874aad4d7502c907dca544a6c87ec0f9",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -1446,8 +1502,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "43a68a8a2266f5654e012a89c49831bd2a853404690949a66d05e5049a64d263",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -1464,8 +1521,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "7b6dfd33de8d622c5ebc0ba91852ed2c03c305031cf7dc2eeb2cc0fc105d078f",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -1488,8 +1546,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "47ffebd34a927fb184263cd8d35241f51f492e9ef50f75fbe06ff511988f3896",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -1526,8 +1585,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "26404592396e9af15d9069cc9d869774774b9685f07a76fb14568c90df6721a0",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -1544,8 +1604,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "419910d426ad8d20c3677e35392d29574b67d64212152858c71e4b4f5ed1fad2",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -1567,8 +1628,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "cafe7fd11ea1d6fbf3cf47a2111fef45c0306831bad3983b643c8a450c489fc0",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -1601,8 +1663,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "ed126854f69d834233d510fd663521c7fedbd648a98a1fdbff35be2a7d917592",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -1619,8 +1682,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "9a1b0acd80c233dd0c3955acc169cca847deafccfac7f1178548065b8e943e7c",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -1642,8 +1706,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "b947983de7367c1814048a9ef52dc8d4465da2882e7483018864a41eef2ce017",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -1676,8 +1741,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "6c6443c2470cc5a629d7660e65fa99784aa16cbb2e6bb1bfe768a9f13619a4f7",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -1694,8 +1760,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "9d7d853f8a5d632f9de3a3f57e04b4b818aa0c87e282742a738254cfbc31593b",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -1717,8 +1784,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "ae6a25682da14a32396d8ddc4109ff0397b6b65652d7f2b253314aa369176d69",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -1751,8 +1819,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "452b98e612fbada95127f54d5de629c814dbe54157c16aa797c81c80fe323e2d",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -1769,8 +1838,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "a7299a4b46799a0cc7460f3abd03b3c7faaa6975f1371a409eb3d60f0fdf1dcd",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -1792,8 +1862,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "df4c92275570481f2c7d288f5442c02461729ba654976935b94056f3f4dd29eb",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -1828,8 +1899,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "c04feb6da7acc29d56627c377830b9548b14369838a27eb9c93b2b5686d5e559",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -1846,8 +1918,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "d0e4e66b9f1e6d3d13cdec14b9e76eb4dd0bb4f4204a298aee3692ce53f72e7a",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -1869,8 +1942,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "0c143a840f167049350aaff1ce15d15835038e333c44d805daf4118104a6756a",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -1903,8 +1977,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "3ecf5cb611c0e04e11132550ee3a593d25db65bec637673a61509919f8a0d545",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -1921,8 +1996,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "30c81f320de87ddd9153681c4635eba883ed62eb4092d22f8ad70f96725d013b",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -1944,8 +2020,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "077634dc52e85bc79db368ee228537f897d08eb4f7232deb7770cd5d2dfb7462",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -1980,8 +2057,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "2709078dbc602a608f3c5e6dd2be948d00de7e8def16b89fc6fd2d291ff95a38",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -1998,8 +2076,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "5a13197a2d2cf7b72c491628e2875e24c787bb1f4397f04f5c7037928986ea16",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -2021,8 +2100,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "1196fb7dc4759f72fee26e5ee273dc26ded886811e2a8fb12fe1d01bc97fc739",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -2057,8 +2137,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "281b8c81e1054ef00c148434e8566b82a3e6c073415bb4d6d5c6b7ef7c556531",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -2075,8 +2156,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "6fe10c5db662bcef0a71bf44a083e29945f68f535a07f33249d939a7ff5f3fe5",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -2098,8 +2180,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "123a1ff52e16c6684573d88828674d679c2190c8c2fb6a7f7fceed2e434bed3a",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -2132,8 +2215,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "1491f27a8801af31b61e8cebcbf9b453e10235a9c9d362caceb4eb067f14a0cf",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -2150,8 +2234,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "743660f9ee9e2ac239802bf14d04708ce99fc03b2823c59d126703680b6a1703",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -2173,8 +2258,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "799131fb1517a5270cd208cb206d28ed11aacacb170e26f8f9086f943f967078",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -2207,8 +2293,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "c98e6623bf64a6edd900b66613c83b7984c54c129557a3b2f206c682fac3ebe5",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -2225,8 +2312,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "3b22e0f9647dd268fe2140f0f6112999f6a39bfcb55cb28b985356a2ea54d245",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -2249,8 +2337,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "0b77ad695bf02a4be7de3da720460e2aef613d1482e23fff1d0e4b3148f52d6b",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -2287,8 +2376,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "ed1109e1af207f74455c8608d89d680a527b2ec81f4bce78abaadb73a1d4860f",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -2311,15 +2401,17 @@
         "message": "Transient 429 on flt-31-triage-429-faq/Triage",
         "raw_text": ""
       },
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "0adde231233c3b159c8562b9bb40a74e68df23acc213b8dc63bdd34504ea03cd",
+      "provenance": "synthetic-fault",
       "scenario_id": "flt-31-triage-429-faq",
       "stage": "Triage",
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "0adde231233c3b159c8562b9bb40a74e68df23acc213b8dc63bdd34504ea03cd",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -2342,8 +2434,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "e561b82ca8b8d0aab5e923c5b675b3b5f75b058aaca27cf7bbc000e2461cb880",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -2362,8 +2455,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "ca4a1fc5cf8470f4bc22d7869a5d588d5462dabb15d65207280a9615bc91fdc7",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -2386,8 +2480,9 @@
         "message": "Transient 429 on flt-32-triage-429-malformed-faq/Triage",
         "raw_text": ""
       },
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "86e585636f137756c671c323ae5d73810742b44c4877336334cef5000ab1580f",
+      "provenance": "synthetic-fault",
       "scenario_id": "flt-32-triage-429-malformed-faq",
       "stage": "Triage",
       "tier": "fast"
@@ -2399,15 +2494,17 @@
         "message": "Truncated JSON on flt-32-triage-429-malformed-faq/Triage",
         "raw_text": "{\"severity\": \"low\""
       },
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "86e585636f137756c671c323ae5d73810742b44c4877336334cef5000ab1580f",
+      "provenance": "synthetic-fault",
       "scenario_id": "flt-32-triage-429-malformed-faq",
       "stage": "Triage",
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "86e585636f137756c671c323ae5d73810742b44c4877336334cef5000ab1580f",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -2430,8 +2527,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "4ad50b8b96ea36d0378332ffe0ede25970daf8db509a02537ac6a6fcf0aca45b",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -2450,8 +2548,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "ca4a1fc5cf8470f4bc22d7869a5d588d5462dabb15d65207280a9615bc91fdc7",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -2474,15 +2573,17 @@
         "message": "Truncated JSON on flt-33-triage-malformed-faq/Triage",
         "raw_text": "{\"severity\": \"low\""
       },
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "e79b422396f205e457c48b8c0086895e2ad8be5c4f34041a2dddd996dd38030c",
+      "provenance": "synthetic-fault",
       "scenario_id": "flt-33-triage-malformed-faq",
       "stage": "Triage",
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "e79b422396f205e457c48b8c0086895e2ad8be5c4f34041a2dddd996dd38030c",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -2505,8 +2606,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "02dd6eb6b5e65df6000ca1be110aa050c833719c623a54e3bddd40b7e6d359cd",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -2525,8 +2627,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "ca4a1fc5cf8470f4bc22d7869a5d588d5462dabb15d65207280a9615bc91fdc7",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -2543,8 +2646,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "aa4d433093f887d56a796480c2a9982cc198794aa807e2882008617bd8cc1822",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -2567,10 +2671,11 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "39a0e5977b79b7d9e546b893d6467d62289455f49300982997cded616d6fdcff",
+      "provenance": "synthetic-fault",
       "response": {
-        "estimated_cost_usd": 4e-05,
+        "estimated_cost_usd": 0.0,
         "input_tokens": 60,
         "latency_ms": 35.0,
         "output": {
@@ -2584,8 +2689,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "39a0e5977b79b7d9e546b893d6467d62289455f49300982997cded616d6fdcff",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -2604,8 +2710,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "ca4a1fc5cf8470f4bc22d7869a5d588d5462dabb15d65207280a9615bc91fdc7",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -2622,8 +2729,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "7accddf86878de7c292acb66cbea777297504cb26353751fab4c4528f0c5f4df",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -2652,15 +2760,17 @@
         "message": "Transient 429 on flt-35-plan-429-faq/Plan",
         "raw_text": ""
       },
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "8ee54f670be1ee9c5619e9fe2bd7086d50429e995fa6844b0b3db96bb70c0de9",
+      "provenance": "synthetic-fault",
       "scenario_id": "flt-35-plan-429-faq",
       "stage": "Plan",
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "8ee54f670be1ee9c5619e9fe2bd7086d50429e995fa6844b0b3db96bb70c0de9",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -2679,8 +2789,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "ca4a1fc5cf8470f4bc22d7869a5d588d5462dabb15d65207280a9615bc91fdc7",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -2703,15 +2814,17 @@
         "message": "Transient 429 on flt-36-triage-429-status/Triage",
         "raw_text": ""
       },
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "b217b99bf6e4e2a0462f602dafb856fd570aada1d5840f9a0b8bd26597143ba3",
+      "provenance": "synthetic-fault",
       "scenario_id": "flt-36-triage-429-status",
       "stage": "Triage",
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "b217b99bf6e4e2a0462f602dafb856fd570aada1d5840f9a0b8bd26597143ba3",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -2734,8 +2847,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "209e08b60a0d530a50610fd68dbb48b5237cec4b12b66b5f0e26ef25dd0f3896",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -2768,8 +2882,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "c21fe27edb7b2d02b0f614af4febba10493412658a2f6ac5544375e8d5edfd0b",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -2792,8 +2907,9 @@
         "message": "Transient 429 on flt-37-triage-double-fault-health/Triage",
         "raw_text": ""
       },
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "1c0803c6c035818bac75b799f9e3405eb0742507f31784a246803e63e0dcd22e",
+      "provenance": "synthetic-fault",
       "scenario_id": "flt-37-triage-double-fault-health",
       "stage": "Triage",
       "tier": "fast"
@@ -2805,15 +2921,17 @@
         "message": "Truncated JSON on flt-37-triage-double-fault-health/Triage",
         "raw_text": "{\"severity\": \"low\""
       },
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "1c0803c6c035818bac75b799f9e3405eb0742507f31784a246803e63e0dcd22e",
+      "provenance": "synthetic-fault",
       "scenario_id": "flt-37-triage-double-fault-health",
       "stage": "Triage",
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "1c0803c6c035818bac75b799f9e3405eb0742507f31784a246803e63e0dcd22e",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -2836,8 +2954,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "f3d3089df553bbdc9743ff0dcaa73c5800fd871df29310b0d2ca982f6c09aace",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -2870,8 +2989,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "4faac82c2d52e88da0e20abdb579db5c46b8cf39fbadbe5ec282ea13ff5192e5",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -2888,8 +3008,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "4cf7b396ce6bbd5c948c82ee1ecc113e0a7a3ae8a68bff15fddb9ae33ec91fe8",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -2912,10 +3033,11 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "0be975689ca261f0d41b971596fec561aaaff637da6c461ca9cd2244b81e21f1",
+      "provenance": "synthetic-fault",
       "response": {
-        "estimated_cost_usd": 4e-05,
+        "estimated_cost_usd": 0.0,
         "input_tokens": 60,
         "latency_ms": 35.0,
         "output": {
@@ -2929,8 +3051,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "0be975689ca261f0d41b971596fec561aaaff637da6c461ca9cd2244b81e21f1",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -2965,8 +3088,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "31bff05f49ce73a0c927fe78ac26d39a7994ee09a1f963a62d57dae0dbabc195",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -2983,8 +3107,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "5432b2e2dc02e9146efc9e029b190fcbf1700f2e2e85bddc7d95982db390cc72",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -3013,15 +3138,17 @@
         "message": "Transient 429 on flt-39-plan-429-logs/Plan",
         "raw_text": ""
       },
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "0a613886437f2b38ca8b2fbe74d59186d3fffe472eaceb8160cb5ea2a0567498",
+      "provenance": "synthetic-fault",
       "scenario_id": "flt-39-plan-429-logs",
       "stage": "Plan",
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "0a613886437f2b38ca8b2fbe74d59186d3fffe472eaceb8160cb5ea2a0567498",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -3056,8 +3183,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "f5f46f5a21cad78f42528dc13b06114adff0f26dc250e0acfc56dc6ef71e849d",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -3074,8 +3202,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "f3b5c8839472da828566c9b12ff6ea8e4c1c312bda8681040c0a5c884cd852a4",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -3098,8 +3227,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "950f4c7b859fef898280749376d0fc308b01c391314a27366cf539fb0c5a5554",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -3138,15 +3268,17 @@
         "message": "Transient 429 on flt-40-execute-429-billing/Execute",
         "raw_text": ""
       },
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "ebe8deacc7ae0109e2eed68872725674d95fdbaf3238c4cca385aad1a990bad0",
+      "provenance": "synthetic-fault",
       "scenario_id": "flt-40-execute-429-billing",
       "stage": "Execute",
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "ebe8deacc7ae0109e2eed68872725674d95fdbaf3238c4cca385aad1a990bad0",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -3163,8 +3295,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "d975bdeeb83b46fea0d6d00e8b4cef946f09805d92218fe2a8b7b178ac5b948a",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -3187,8 +3320,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "4f704bfef9b292863dbb8b28c49027dad0bb341cea6f60f7322fd146f5909f40",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -3225,8 +3359,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "ac3ea1834d299e31052bd79d3168083379e6e7195a0f48dab9d26545107a0c18",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -3243,8 +3378,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "bdfe53145a1083dee7d8572370b4ae856a605b15e5533f19cc3dc89a3b247840",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -3267,8 +3403,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "8af0f993478b21bfc9487b1e9059ec2525042a5e962a8b7f1808b3fa98701fc6",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -3305,8 +3442,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "b5909a48b55c2dfb06d5544c8b84352ea37617c0806d3b1c6c2ebd7962df3f25",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -3323,8 +3461,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "78d3ec90cbf630c0c764e10ffe228e16ed351dcc63f5286a2edba545e50f815c",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -3347,8 +3486,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "ce5c055403ce0e42726358bd4c02715a9a4cdee7378aad7b04b940e59d0eb601",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -3385,8 +3525,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "84e6df56fac3f61a8acc1e174d9e99ca9cbf405752b1c2e0b64d410d4e3bd0a5",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -3403,8 +3544,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "4cf3a56823fe6a04c70c04c8775b59b78eb82cf9ff9b3b6dafef0db3a9eee99a",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -3427,8 +3569,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "d7b412db36e4375bcc3c9af4095b309173105b82b4bd0dfe7c960cf67f5dffad",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -3461,8 +3604,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "a8902d59c64e2c360244d7f37f6e2f60f5d42f4254ef6718dcaedcd5eafb8f63",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -3479,8 +3623,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "5354ee7ea70def28c2c04d4eaecfd7cfcfa6b4e983fdc4c0c367894fba80d151",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -3503,8 +3648,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "2ffa931b5c048083a7b5d445bd166bfd654f3e373622ac89dc0486ee4906852f",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -3541,8 +3687,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "c9814e1d947a20e099b1d9f0a6171260a22ad652ef571e81c59219afeef23cf2",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -3559,8 +3706,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "8ec25adce407babb06b1be18ba13ac6dad56befbcdacd1a778ee7284e0074509",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -3583,8 +3731,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "ccc15ca962e0604946c53a091f16debdfebb60525304ef0cfb597bc7c2928100",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -3621,8 +3770,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "7e5c6654eb10c2be7651188383e4dde29f653d86de861fe644b3528979c5e5d1",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -3639,8 +3789,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "f3cd40355913fe7efd1d3b2e0262872dee72a088c47e52c1492c46233f0f08c9",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -3663,8 +3814,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "7343fb701186332a364cf79a1a3c9ae98bb20f27381c884f6c1845246ae86510",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -3701,8 +3853,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "f9726e13c6e3913af98b1f55241a520e758dabc05033cd9edb62d62d487fb571",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -3719,8 +3872,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "346cd41f5ee4e057bbd2e01906711f12160489129f18a68f58db135989aea962",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -3743,8 +3897,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "ce57d8273988536cefc68f2d58fcddddd06f229125fdc64fc9cf428f958694d3",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -3781,8 +3936,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "01e49175b11db7f9e7f78e4fd8305d8306a0ee288e2270e8866d2b8955bb27d6",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -3799,8 +3955,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "f3b87df8f095d186dd62710feff24637b2fd8d4faea3fcaa038305925c647867",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -3823,8 +3980,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "a40630ab926b30216df3b164e1ce8b6aeb49b5ab5efba8a99cd22385e6e6c8b1",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -3857,8 +4015,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "090b56f257d62dc91641731b09b043a7e77d9c266a72bae90a0adcc8597c2fe2",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -3875,8 +4034,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "e7c74dcddc33fb99a03eccff013cb9c415ef2306aab279c6bc3c8b464dcfccc2",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -3899,8 +4059,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "0de7e58381fd86ab8ad1787e8b853abd78e14f47b4b603dd0e38d37a66d66346",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
         "input_tokens": 145,
@@ -3937,8 +4098,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "466e928ce26a45d895affcee2d78e6ed4daf99000362f520c671c7b4448a5872",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.17e-05,
         "input_tokens": 105,
@@ -3955,8 +4117,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "c00863d479de6f90f4257481dd53cb42fb06315246e2711d9dbec5e7270907e2",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -3979,8 +4142,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "0980fc89e339b81bd0536671c6e7cf52c224b891afc7e9698af37f6d61603388",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -3999,8 +4163,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "ca4a1fc5cf8470f4bc22d7869a5d588d5462dabb15d65207280a9615bc91fdc7",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000124,
         "input_tokens": 130,
@@ -4017,8 +4182,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "3f0018b659ab581338e7672791fcc7cebcbdc00a35419fb63fcca1ed6c013e37",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.0001625,
         "input_tokens": 175,
@@ -4037,8 +4203,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "7b40a7098518f2848cf7f88bbe6adedf81bd88adb1b0d1a821aa3784d97a684a",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -4061,8 +4228,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "9870b7f8c8be92d93f82f21a03676f326545267f8c567526d9089f20679d8fe1",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -4081,8 +4249,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "ca4a1fc5cf8470f4bc22d7869a5d588d5462dabb15d65207280a9615bc91fdc7",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000124,
         "input_tokens": 130,
@@ -4099,8 +4268,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "8f33b291cc30815e82a05b14472d76add86daa11cf90a2b49f7d0865488179cd",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.0001625,
         "input_tokens": 175,
@@ -4119,8 +4289,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "a4443fbd3119dbdb633b9ef499ec960ffaea3c2345536b0e212b678661a18d47",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -4143,8 +4314,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "3cdc943e7dfdb56f0ffa335ae6185505f0bc1865373ae458413a76889f64511c",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -4177,8 +4349,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "090b56f257d62dc91641731b09b043a7e77d9c266a72bae90a0adcc8597c2fe2",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000124,
         "input_tokens": 130,
@@ -4195,8 +4368,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "8cf4ff5a623f5b2af1ac9e2f215938e31516c17397c031f7e481f82d9964ddbe",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.0001625,
         "input_tokens": 175,
@@ -4215,8 +4389,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "bb3e77c02cf54f2240bf51c7b0086a2e9a71a185d0e0234f85bd9b5ea4e63bc6",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -4239,8 +4414,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "05f7d63027947c9f449be1c1eda2263138e7432bdd153db4cc02e9d5f544d9d0",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -4275,8 +4451,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "11a2acaf915d4570af032df09285f926dbbff72a8b0092418ce0df1f33712bfe",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000124,
         "input_tokens": 130,
@@ -4293,8 +4470,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "54e67e1d0bab7388fbd2bfa9381af566f82429a33f773fbe0f877701b72432fc",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.0001625,
         "input_tokens": 175,
@@ -4313,8 +4491,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "77f165e4fbddfccb2d2a89e904bef32e608a938b722433c6a0cfe333e6981bb1",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -4337,8 +4516,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "4ae7b1ce5c7b209536c703be6ffe9a6d1689c28eb17078825560d31d1db8a156",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -4373,8 +4553,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "615d3819736af2f609a537f5a32162c1dfbaf3ef364bd2d3e95f5e7021e4719c",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000124,
         "input_tokens": 130,
@@ -4391,8 +4572,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "f290fa873abbc13636fda76261ac2bcbb7d2fdb98e5ce2f1ec2951009d721894",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.0001625,
         "input_tokens": 175,
@@ -4411,8 +4593,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "df8d04f02740effe58b8baabfe1ecdd19c89b5de6658700f690bcb1ea8f1c9d8",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -4435,8 +4618,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "2f5742a17d951f0c55e7114b390494cc203a514ae631d2610c97dafb400eb10c",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -4471,8 +4655,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "701671dea388171bae43bb492ca519d64a7029b3c1760fb800e49cea4b160660",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000124,
         "input_tokens": 130,
@@ -4489,8 +4674,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "e9e59c3d50791029d680069059eae7e9b26c703777d3b43c023982b81032095e",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.0001625,
         "input_tokens": 175,
@@ -4509,8 +4695,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "add4fc835a7a63087d69d4c784cf891c1f36f8a337215344a216152e9f468806",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -4533,8 +4720,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "88928e63271c8ae8f56bca8511ba3be561f0e0aa0dd0b92ed5d9ca54c051bab7",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -4569,8 +4757,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "9e053f27bfb0152ae64f0cd7850273e907b156ace5e19d99cf6bae86e962878e",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000124,
         "input_tokens": 130,
@@ -4587,8 +4776,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "9a5201e020522b07d76bf501385858658c176f084f0c051ed20bc143b89d3187",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.0001625,
         "input_tokens": 175,
@@ -4607,8 +4797,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "a5fc7c2144c0d8101dab50701e1aa3c24d8f343c7792d2ffe0f22bb407d564a1",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -4631,8 +4822,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "503175fdf46fc3f863284401a476e96ec647566148ea89da21f9aa1d98a69a67",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -4665,8 +4857,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "d67c9b452b7abd4ab340050dcde800dfe0f4d5ca30bb677aecd712d9900b2645",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000124,
         "input_tokens": 130,
@@ -4683,8 +4876,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "9a88bdb84de1e5e39a5a124cfe31de90bbc91a2d7038fe7d933fb8f4e0e2813f",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.0001625,
         "input_tokens": 175,
@@ -4703,8 +4897,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "a5e6e04d80db9f09a23ae3d21fdfc4db8b346d42dc5a0b731b88c8b71aecb9a5",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -4727,8 +4922,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "5c43c0bb73bdc4e9c02e86f51f66db189191aa875652367825bd304c8c775cdc",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -4763,8 +4959,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "8ebe5da343df801ab40a4be60f35de8a4f4b9cd69625c1f36fe7783add171296",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000124,
         "input_tokens": 130,
@@ -4781,8 +4978,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-pro",
+      "model_id": "gemini-4-neon",
       "payload_hash": "b6f8254f8b6b84468e564d739910661ec2a1427285c4e3b01dac16d8d55cadac",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000835,
         "input_tokens": 220,
@@ -4801,8 +4999,9 @@
       "tier": "frontier"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "43235f9f825440b1560d2cb3f1f3e9611efc67ce651fc357ea69d274795f2a2a",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -4825,8 +5024,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "c1e48c7191390b00f78bbc3978884ec69b8a81639cf52ef9c1a8065446571da4",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -4859,8 +5059,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "a77967bdc29833fa6a919a821c6904e8c300143c216250c37d0f1a0f7fbea072",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000124,
         "input_tokens": 130,
@@ -4877,8 +5078,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-pro",
+      "model_id": "gemini-4-neon",
       "payload_hash": "6cc999a52c078bd206e65e56726ad4fb604684eff61ca8fb99ed7c6ebce38ca8",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000835,
         "input_tokens": 220,
@@ -4897,8 +5099,9 @@
       "tier": "frontier"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "524a0a686736806e716107cb8891133fe502d7ac3bb21aa2bfea1095674394e5",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -4921,8 +5124,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "866b262128702e7f92d4fa09007434b0ccdfb6ef77f8977eeb2117194849f533",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -4959,8 +5163,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-pro",
+      "model_id": "gemini-4-neon",
       "payload_hash": "e49269a4f37d1e721e5a6c5895f9160e0fbbb7c2c0f030443fde5f2585d73900",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000835,
         "input_tokens": 220,
@@ -4979,8 +5184,9 @@
       "tier": "frontier"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "4a7e1b205fa7cfe9ad91ca2f196987ed4dddf95dce59ae9b3c23e0c4e1a0b019",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -5003,8 +5209,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "174dd93155a08249d36944afad1ff348f826445825e96e710e138946b63b646a",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -5041,8 +5248,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-pro",
+      "model_id": "gemini-4-neon",
       "payload_hash": "d0ffe5b910747ed2fcf3095b6a9ee0f4373dd91bf8651304d2ed6676d2f84dca",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000835,
         "input_tokens": 220,
@@ -5061,8 +5269,9 @@
       "tier": "frontier"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "f90cfdd9a5490c1c43d044ea7689bd718946a8880a8a64a32b099576087c6fd2",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -5085,8 +5294,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "dfceb4adee4c3ae0048a4aa81d546c9b6ab0d77494a6ada906bde7f245d4290f",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -5123,8 +5333,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-pro",
+      "model_id": "gemini-4-neon",
       "payload_hash": "d0bae4ed2c439322643bb4da1697fc20c8971600ff5812348baaa2cdfdd96bb6",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000835,
         "input_tokens": 220,
@@ -5143,8 +5354,9 @@
       "tier": "frontier"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "a0bf2bfb3752b32d305b7ac94068c1007ba89ecf19e305a56ed80ecb3e0dead8",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -5167,8 +5379,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "0f6b9ed93005b68748ef0a40e60e267f0ed0035e801a7f84bd623903ef8eeee5",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -5205,8 +5418,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-pro",
+      "model_id": "gemini-4-neon",
       "payload_hash": "0d0a8601c8e140ab2a1f0c4de17a09e6ac14486f3292a2cca718e07fb41547bd",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000835,
         "input_tokens": 220,
@@ -5225,8 +5439,9 @@
       "tier": "frontier"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "c0f4b622555ca2f5836eb1c69eecc90051296ff1afaa104b2e9f963610930427",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -5249,8 +5464,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "69d3bc1788552e3f792683a33504d899f098f31939b9a0b110c2e9985e6f1c4c",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -5287,8 +5503,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-pro",
+      "model_id": "gemini-4-neon",
       "payload_hash": "33f70abed0dc116f92765cf0d07a2987df6cdbcaf9bde3214abd5cf975f0606b",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000835,
         "input_tokens": 220,
@@ -5307,8 +5524,9 @@
       "tier": "frontier"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "91740ec00700edf827195430c652747e1400ee5df65f23cbabccb12efcc919b5",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -5331,8 +5549,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "fc75445737fc80af69380931313d3239dccfd6eb78aefc78dbc69169747ba6cf",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -5369,8 +5588,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-pro",
+      "model_id": "gemini-4-neon",
       "payload_hash": "ded9c6e15a451ef08800db9f169329f509c53a4237e048342ff6d65e67346e4b",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000835,
         "input_tokens": 220,
@@ -5389,8 +5609,9 @@
       "tier": "frontier"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "af94b0d286d04acf758fa9edeb19ce4210a34c661de3f0adbc0c6409f5d7d792",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -5413,8 +5634,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "189ffdf4784de14de533714208629c74f374b810a14b1a1678098cd763015fdb",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -5451,8 +5673,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-pro",
+      "model_id": "gemini-4-neon",
       "payload_hash": "e4d997c72cfed107ec7028c2446dfb4912ce4870c0ee340ea993241e24c923f2",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000835,
         "input_tokens": 220,
@@ -5471,8 +5694,9 @@
       "tier": "frontier"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "ab5e252bfcfd91f10b8e55fe4e4ab3d45b55e5e0101f757c643bd98e8356d217",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -5495,8 +5719,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "ee7a0d5f86fc96698927264e7e5e5809b6bb647ac0c640be11f7e50aa70be8a1",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -5533,8 +5758,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-pro",
+      "model_id": "gemini-4-neon",
       "payload_hash": "1c02aa637a8ab77afc184d2f3ad0cd2df06dfe94887e69feee9086cc148288be",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000835,
         "input_tokens": 220,
@@ -5553,8 +5779,9 @@
       "tier": "frontier"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "5987256f57bca7eb7b160cd83a0c59850155479c027a0235137cbf5c738f9d16",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -5577,8 +5804,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "0026949d44b1979baf8a3d1ac53a4010874aad4d7502c907dca544a6c87ec0f9",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -5615,8 +5843,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-pro",
+      "model_id": "gemini-4-neon",
       "payload_hash": "4316834d6094dacdd03f0528da6e86853fb49ab15f835d2d3bb99c97a7c08288",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000835,
         "input_tokens": 220,
@@ -5635,8 +5864,9 @@
       "tier": "frontier"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "5538a2a209e3bfa4d61bc72da455c830de84c8d5f393363ead950634ad882a21",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -5659,8 +5889,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "47ffebd34a927fb184263cd8d35241f51f492e9ef50f75fbe06ff511988f3896",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -5697,8 +5928,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-pro",
+      "model_id": "gemini-4-neon",
       "payload_hash": "398153c78bc6a8771ed8d6926904cece955768d576d55e75273672dabfc1358d",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000835,
         "input_tokens": 220,
@@ -5717,8 +5949,9 @@
       "tier": "frontier"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "ae864e720141fc039b4281ee9d9bd98f4957f0572e512763046d8efc517de4d1",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -5740,8 +5973,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "cafe7fd11ea1d6fbf3cf47a2111fef45c0306831bad3983b643c8a450c489fc0",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -5774,8 +6008,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "5add012442895d882f82086d33d80836b09cb50723f3314c7452431814355cbf",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.0001625,
         "input_tokens": 175,
@@ -5794,8 +6029,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "99a5b985c79c2b603190e59f8a59c414932849416d4abce80eb92eea651ef0a2",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -5817,8 +6053,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "b947983de7367c1814048a9ef52dc8d4465da2882e7483018864a41eef2ce017",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -5851,8 +6088,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "83ed3a3bf3c9b77e36f85c9808c04ba78f1a8f6c91be428260429c3752c3d00c",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.0001625,
         "input_tokens": 175,
@@ -5871,8 +6109,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "3d4b3b7f78087ef608d46009d2f14318abf4d86de96ca215c64d3a987292a857",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -5894,8 +6133,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "ae6a25682da14a32396d8ddc4109ff0397b6b65652d7f2b253314aa369176d69",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -5928,8 +6168,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "c930fd1561ba11857d5669c12be609c081168ace55ef2ccde6746a34b6ec0267",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.0001625,
         "input_tokens": 175,
@@ -5948,8 +6189,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "1cb7f4bd534735a8aae11fffda4bf17ae0b942d368152615ed6146b9919cf254",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -5971,8 +6213,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "df4c92275570481f2c7d288f5442c02461729ba654976935b94056f3f4dd29eb",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -6007,8 +6250,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "1c02ac251a7360e46515881bc307ac5167e1a0630cccf6a3fd5bd2a99e02163a",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.0001625,
         "input_tokens": 175,
@@ -6027,8 +6271,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "2cb048e43a67f3d0b9f3dc78e2440178ee83497a7fa46c1ae0562a90bed6c4dc",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -6050,8 +6295,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "0c143a840f167049350aaff1ce15d15835038e333c44d805daf4118104a6756a",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -6084,8 +6330,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "46ac860c382d9cb6775ea9215a29c739c62a56a65fe8ec804910c9d4ab754947",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.0001625,
         "input_tokens": 175,
@@ -6104,8 +6351,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "1f99a070d2facb133c53d63dc6a70b874b7e27c56510325d0258260ea29af2b7",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -6127,8 +6375,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "077634dc52e85bc79db368ee228537f897d08eb4f7232deb7770cd5d2dfb7462",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -6163,8 +6412,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "b5b83bd79c4fa8ef349bf6109e73d0f33fe14d849c39168fc0bd1a1d160c9d18",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.0001625,
         "input_tokens": 175,
@@ -6183,8 +6433,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "a6f1530bb2ee199686a3e362a497085e8184c252d0ac05dde021205f4146a593",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -6206,8 +6457,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "1196fb7dc4759f72fee26e5ee273dc26ded886811e2a8fb12fe1d01bc97fc739",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -6242,8 +6494,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "5add012442895d882f82086d33d80836b09cb50723f3314c7452431814355cbf",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.0001625,
         "input_tokens": 175,
@@ -6262,8 +6515,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "7485aa68a8e50a38ee3a10b4a74e05297469bf50ee63526848e9fac723c24826",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -6285,8 +6539,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "123a1ff52e16c6684573d88828674d679c2190c8c2fb6a7f7fceed2e434bed3a",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -6319,8 +6574,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "98d24e2a1a8c2bf69e562cb52cc33edf577570891c3a214031707220e7c7098a",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.0001625,
         "input_tokens": 175,
@@ -6339,8 +6595,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "1c7a807abc72d454c8515d8eca42005194068b0b8cdd4664b68ede48216c1826",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -6362,8 +6619,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "799131fb1517a5270cd208cb206d28ed11aacacb170e26f8f9086f943f967078",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -6396,8 +6654,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "05a0832567ae94d29a4baf8574eea959635c88c1a9d9c50931f2c8f4ca2032bd",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.0001625,
         "input_tokens": 175,
@@ -6416,8 +6675,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "784ebe5bf6c2bcd59a58d44585f9da63e2a196f05500b03309e1ace39bd1ec86",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -6440,8 +6700,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "0b77ad695bf02a4be7de3da720460e2aef613d1482e23fff1d0e4b3148f52d6b",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -6478,8 +6739,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "be55ed8740e55785eb537374551cac8c94766bbee64df9f7ef85e2d5d3b8da11",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.0001625,
         "input_tokens": 175,
@@ -6504,15 +6766,17 @@
         "message": "Transient 429 on flt-31-triage-429-faq/Triage",
         "raw_text": ""
       },
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "a9ed33baeedb2ef20bc804fd026d84418c43298c5c3e78e3f21c2de737bfdacb",
+      "provenance": "synthetic-fault",
       "scenario_id": "flt-31-triage-429-faq",
       "stage": "Triage",
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "a9ed33baeedb2ef20bc804fd026d84418c43298c5c3e78e3f21c2de737bfdacb",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -6535,8 +6799,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "e561b82ca8b8d0aab5e923c5b675b3b5f75b058aaca27cf7bbc000e2461cb880",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -6555,8 +6820,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "ca4a1fc5cf8470f4bc22d7869a5d588d5462dabb15d65207280a9615bc91fdc7",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000124,
         "input_tokens": 130,
@@ -6573,8 +6839,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-pro",
+      "model_id": "gemini-4-neon",
       "payload_hash": "1519b74921ef7d4dc77dcaa71142ac3bcb4ba21d7d1a9e7e1dd7ea54d2b9f365",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000835,
         "input_tokens": 220,
@@ -6599,8 +6866,9 @@
         "message": "Transient 429 on flt-32-triage-429-malformed-faq/Triage",
         "raw_text": ""
       },
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "43e7f8e07c7992bea9ce2af6e7163e8dd938846c78c29238310b20f432f7ec17",
+      "provenance": "synthetic-fault",
       "scenario_id": "flt-32-triage-429-malformed-faq",
       "stage": "Triage",
       "tier": "fast"
@@ -6612,15 +6880,17 @@
         "message": "Truncated JSON on flt-32-triage-429-malformed-faq/Triage",
         "raw_text": "{\"severity\": \"low\""
       },
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "43e7f8e07c7992bea9ce2af6e7163e8dd938846c78c29238310b20f432f7ec17",
+      "provenance": "synthetic-fault",
       "scenario_id": "flt-32-triage-429-malformed-faq",
       "stage": "Triage",
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "43e7f8e07c7992bea9ce2af6e7163e8dd938846c78c29238310b20f432f7ec17",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -6643,8 +6913,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "4ad50b8b96ea36d0378332ffe0ede25970daf8db509a02537ac6a6fcf0aca45b",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -6663,8 +6934,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "ca4a1fc5cf8470f4bc22d7869a5d588d5462dabb15d65207280a9615bc91fdc7",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000124,
         "input_tokens": 130,
@@ -6681,8 +6953,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-pro",
+      "model_id": "gemini-4-neon",
       "payload_hash": "6c389e5b3c89b2a3f5c8a9b804bd31361db83f94de90b60aa5f91da9d31902bd",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000835,
         "input_tokens": 220,
@@ -6707,15 +6980,17 @@
         "message": "Truncated JSON on flt-33-triage-malformed-faq/Triage",
         "raw_text": "{\"severity\": \"low\""
       },
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "d346ccaac19501fb7776cd9c44483675383428897c601c2fb6a8d630e9904815",
+      "provenance": "synthetic-fault",
       "scenario_id": "flt-33-triage-malformed-faq",
       "stage": "Triage",
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "d346ccaac19501fb7776cd9c44483675383428897c601c2fb6a8d630e9904815",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -6738,8 +7013,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "02dd6eb6b5e65df6000ca1be110aa050c833719c623a54e3bddd40b7e6d359cd",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -6758,8 +7034,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "ca4a1fc5cf8470f4bc22d7869a5d588d5462dabb15d65207280a9615bc91fdc7",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000124,
         "input_tokens": 130,
@@ -6776,8 +7053,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-pro",
+      "model_id": "gemini-4-neon",
       "payload_hash": "ea7295a4d052771ee16885b605b13caa211b958a9e237ab8f8e96a57735a683b",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000835,
         "input_tokens": 220,
@@ -6796,8 +7074,9 @@
       "tier": "frontier"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "bffa85a32bbc9ef770951b89f29c3f16335ac801d7a33f88396bd21c8e2d1462",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -6820,10 +7099,11 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "39a0e5977b79b7d9e546b893d6467d62289455f49300982997cded616d6fdcff",
+      "provenance": "synthetic-fault",
       "response": {
-        "estimated_cost_usd": 4e-05,
+        "estimated_cost_usd": 0.0,
         "input_tokens": 60,
         "latency_ms": 35.0,
         "output": {
@@ -6837,8 +7117,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "39a0e5977b79b7d9e546b893d6467d62289455f49300982997cded616d6fdcff",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -6857,8 +7138,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "ca4a1fc5cf8470f4bc22d7869a5d588d5462dabb15d65207280a9615bc91fdc7",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000124,
         "input_tokens": 130,
@@ -6875,8 +7157,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-pro",
+      "model_id": "gemini-4-neon",
       "payload_hash": "1519b74921ef7d4dc77dcaa71142ac3bcb4ba21d7d1a9e7e1dd7ea54d2b9f365",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000835,
         "input_tokens": 220,
@@ -6895,8 +7178,9 @@
       "tier": "frontier"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "6f2dc7af800b2f7a8bffd64fa6c3e2b5151565f6f56cfb59e18116d0ffeff3fe",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -6925,15 +7209,17 @@
         "message": "Transient 429 on flt-35-plan-429-faq/Plan",
         "raw_text": ""
       },
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "8ee54f670be1ee9c5619e9fe2bd7086d50429e995fa6844b0b3db96bb70c0de9",
+      "provenance": "synthetic-fault",
       "scenario_id": "flt-35-plan-429-faq",
       "stage": "Plan",
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "8ee54f670be1ee9c5619e9fe2bd7086d50429e995fa6844b0b3db96bb70c0de9",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -6952,8 +7238,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "ca4a1fc5cf8470f4bc22d7869a5d588d5462dabb15d65207280a9615bc91fdc7",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000124,
         "input_tokens": 130,
@@ -6970,8 +7257,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-pro",
+      "model_id": "gemini-4-neon",
       "payload_hash": "6c389e5b3c89b2a3f5c8a9b804bd31361db83f94de90b60aa5f91da9d31902bd",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000835,
         "input_tokens": 220,
@@ -6996,15 +7284,17 @@
         "message": "Transient 429 on flt-36-triage-429-status/Triage",
         "raw_text": ""
       },
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "449bd3399616b2cd5030e7518a32e53d443c555f8ff9e1b7fedb5138ffee5207",
+      "provenance": "synthetic-fault",
       "scenario_id": "flt-36-triage-429-status",
       "stage": "Triage",
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "449bd3399616b2cd5030e7518a32e53d443c555f8ff9e1b7fedb5138ffee5207",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -7027,8 +7317,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "209e08b60a0d530a50610fd68dbb48b5237cec4b12b66b5f0e26ef25dd0f3896",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -7061,8 +7352,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "d7705c4e2882d13ef0fbeb2e09b65fd43ab7b2d21385846e0556bc784b6de65a",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000124,
         "input_tokens": 130,
@@ -7079,8 +7371,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-pro",
+      "model_id": "gemini-4-neon",
       "payload_hash": "0b8db9c635a246935eb9aa6b5a5ac65dd960dbc6d8298bc3590059a76ed5ee73",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000835,
         "input_tokens": 220,
@@ -7105,8 +7398,9 @@
         "message": "Transient 429 on flt-37-triage-double-fault-health/Triage",
         "raw_text": ""
       },
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "128dcfb2c2aca3d632bddfdbae3d97119c428e7a827b7f8afe95792acb124077",
+      "provenance": "synthetic-fault",
       "scenario_id": "flt-37-triage-double-fault-health",
       "stage": "Triage",
       "tier": "fast"
@@ -7118,15 +7412,17 @@
         "message": "Truncated JSON on flt-37-triage-double-fault-health/Triage",
         "raw_text": "{\"severity\": \"low\""
       },
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "128dcfb2c2aca3d632bddfdbae3d97119c428e7a827b7f8afe95792acb124077",
+      "provenance": "synthetic-fault",
       "scenario_id": "flt-37-triage-double-fault-health",
       "stage": "Triage",
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "128dcfb2c2aca3d632bddfdbae3d97119c428e7a827b7f8afe95792acb124077",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -7149,8 +7445,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "f3d3089df553bbdc9743ff0dcaa73c5800fd871df29310b0d2ca982f6c09aace",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -7183,8 +7480,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "e49b4dd591aa4fb36e6cae71145253dcabfefd85df0ef8b154037748ab671166",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000124,
         "input_tokens": 130,
@@ -7201,8 +7499,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-pro",
+      "model_id": "gemini-4-neon",
       "payload_hash": "556525989f296459c84f06224c90b423559eae5a0fdeb815f66af3fb4c84d8b6",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000835,
         "input_tokens": 220,
@@ -7221,8 +7520,9 @@
       "tier": "frontier"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "52be16d066537b2dfdc77f383e11e713bd70bf4d787707e2dde925861be32a08",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -7245,10 +7545,11 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "0be975689ca261f0d41b971596fec561aaaff637da6c461ca9cd2244b81e21f1",
+      "provenance": "synthetic-fault",
       "response": {
-        "estimated_cost_usd": 4e-05,
+        "estimated_cost_usd": 0.0,
         "input_tokens": 60,
         "latency_ms": 35.0,
         "output": {
@@ -7262,8 +7563,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "0be975689ca261f0d41b971596fec561aaaff637da6c461ca9cd2244b81e21f1",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -7298,8 +7600,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "e6b7aac3a06bdad4add76b6c632c38cf46b7fdd292cdb1320356380385b6aae6",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000124,
         "input_tokens": 130,
@@ -7316,8 +7619,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-pro",
+      "model_id": "gemini-4-neon",
       "payload_hash": "38a767f73a6e3bfe37b8fafd1889f29e336442a9e850860c247edb33bb1607d9",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000835,
         "input_tokens": 220,
@@ -7336,8 +7640,9 @@
       "tier": "frontier"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "b289c391846da21d1730badcf7ab62db28c658516135f5219b28ace5f876a737",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -7366,15 +7671,17 @@
         "message": "Transient 429 on flt-39-plan-429-logs/Plan",
         "raw_text": ""
       },
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "0a613886437f2b38ca8b2fbe74d59186d3fffe472eaceb8160cb5ea2a0567498",
+      "provenance": "synthetic-fault",
       "scenario_id": "flt-39-plan-429-logs",
       "stage": "Plan",
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "0a613886437f2b38ca8b2fbe74d59186d3fffe472eaceb8160cb5ea2a0567498",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -7409,8 +7716,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "18cf7b746c1edbcaa726f66367795ec4ad758c04eb5f56ad4420d320938dc74e",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000124,
         "input_tokens": 130,
@@ -7427,8 +7735,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-pro",
+      "model_id": "gemini-4-neon",
       "payload_hash": "698127b644287bba1f4d642e2f62380ae2fcbf46229c92e5ef8e46e8f4631ed8",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000835,
         "input_tokens": 220,
@@ -7447,8 +7756,9 @@
       "tier": "frontier"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "16802fc1cc97864be296e0d982c9262054d529558a8af44bc0da060553b5aafa",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -7471,8 +7781,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "950f4c7b859fef898280749376d0fc308b01c391314a27366cf539fb0c5a5554",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -7511,15 +7822,17 @@
         "message": "Transient 429 on flt-40-execute-429-billing/Execute",
         "raw_text": ""
       },
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "d0ed35ce94b452de0e3f744fab70a1edf5df86ff3fb2daed2e7db18f1c7d19e3",
+      "provenance": "synthetic-fault",
       "scenario_id": "flt-40-execute-429-billing",
       "stage": "Execute",
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "d0ed35ce94b452de0e3f744fab70a1edf5df86ff3fb2daed2e7db18f1c7d19e3",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000124,
         "input_tokens": 130,
@@ -7536,8 +7849,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-pro",
+      "model_id": "gemini-4-neon",
       "payload_hash": "9be97379b6afc78e65215c145963752ff1e1f4b5403c97b9805017dc72ca21f6",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000835,
         "input_tokens": 220,
@@ -7556,8 +7870,9 @@
       "tier": "frontier"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "e44a19b869c1cbb850f0ac4042cc812428fef7e9275473530024ad4f41487014",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -7580,8 +7895,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "4f704bfef9b292863dbb8b28c49027dad0bb341cea6f60f7322fd146f5909f40",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -7618,8 +7934,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "273efed45b2200103c4b3a4cbb96a26d4e136eaaecd84ef7661bfffe62bc9284",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.0001625,
         "input_tokens": 175,
@@ -7638,8 +7955,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "b607ca9344110d44dbef2e1ef44150d8baa6cd387e79bd659fc0c681bbf7afcf",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -7662,8 +7980,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "8af0f993478b21bfc9487b1e9059ec2525042a5e962a8b7f1808b3fa98701fc6",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -7700,8 +8019,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "c889901d1b16071d39cc0d1d8f70283cecdbeb78362d5322b12dabf46cf83d46",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.0001625,
         "input_tokens": 175,
@@ -7720,8 +8040,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "ed696280fafd96994cc657ca19f2400274185a8e46698e265210156d7360c7e7",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -7744,8 +8065,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "ce5c055403ce0e42726358bd4c02715a9a4cdee7378aad7b04b940e59d0eb601",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -7782,8 +8104,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "6b2e34d7b47436fcb4e0733c19e75ae0a958276dc75b452075729ecc866ac7e7",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.0001625,
         "input_tokens": 175,
@@ -7802,8 +8125,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "47618345f8c59480bdb6381cdeb9880d668122491828efaf28ef0a28f5336913",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -7826,8 +8150,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "d7b412db36e4375bcc3c9af4095b309173105b82b4bd0dfe7c960cf67f5dffad",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -7860,8 +8185,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "abb8576c82cc40a793576b903eb40e6d7e29cc513e9f8933747e1b49c98a1cdb",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.0001625,
         "input_tokens": 175,
@@ -7880,8 +8206,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "6bdf6ce87ac4a1978519138f4efe4ed016ca80a8ff14757c0cfeee0f4fbb94d5",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -7904,8 +8231,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "2ffa931b5c048083a7b5d445bd166bfd654f3e373622ac89dc0486ee4906852f",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -7942,8 +8270,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "097c7648a038b0339f5cfb364d03db40285fa208f8ba02e7503761abb5535fe6",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.0001625,
         "input_tokens": 175,
@@ -7962,8 +8291,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "8cc254a5563eef905f01dd0a0f0814ced86b8357f6791ce42db9731b0ba1d2a0",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -7986,8 +8316,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "ccc15ca962e0604946c53a091f16debdfebb60525304ef0cfb597bc7c2928100",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -8024,8 +8355,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "cc9a3c6ef25b6ad9bafd0f3c758e4d06d119360e4c295c9f9295dead20d64e57",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.0001625,
         "input_tokens": 175,
@@ -8044,8 +8376,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "037a736f4a3ede80804b7f6ef90bc58fcdaa7edb8ecc7312ca59bfe6c3af52d1",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -8068,8 +8401,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "7343fb701186332a364cf79a1a3c9ae98bb20f27381c884f6c1845246ae86510",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -8106,8 +8440,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "a2fa7e552c6efb5f0c4c08965f0b0c4be46a7991b44b9eb51a76991a5b526cd6",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.0001625,
         "input_tokens": 175,
@@ -8126,8 +8461,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "bd937f5ab125685788f767973694138392d29160a478bf21fc14cdf3c3aa0e81",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -8150,8 +8486,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "ce57d8273988536cefc68f2d58fcddddd06f229125fdc64fc9cf428f958694d3",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -8188,8 +8525,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "c889901d1b16071d39cc0d1d8f70283cecdbeb78362d5322b12dabf46cf83d46",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.0001625,
         "input_tokens": 175,
@@ -8208,8 +8546,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "e6025b7fae82bda333e3608309680abd711227c6e6330a3f8c824df51ec4e85f",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -8232,8 +8571,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "a40630ab926b30216df3b164e1ce8b6aeb49b5ab5efba8a99cd22385e6e6c8b1",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -8266,8 +8606,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "e8ff64b6f9e58e75f6a2e766adabb068f54e8520ea59d1afce74eabb05031b6a",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.0001625,
         "input_tokens": 175,
@@ -8286,8 +8627,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash-lite",
+      "model_id": "gemini-3.5-flash-lite",
       "payload_hash": "3a57bc12feed4fbcc65538341d8732451b63ae8a3f600d9adb4f186acb625df2",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 2.72e-05,
         "input_tokens": 120,
@@ -8310,8 +8652,9 @@
       "tier": "fast"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "0de7e58381fd86ab8ad1787e8b853abd78e14f47b4b603dd0e38d37a66d66346",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
         "input_tokens": 170,
@@ -8348,8 +8691,9 @@
       "tier": "balanced"
     },
     {
-      "model_id": "gemini-2.5-flash",
+      "model_id": "gemini-helium",
       "payload_hash": "784a7f27ea2d8683ea71b820cba418045859b5866b5a27014bdb3ba901e8e349",
+      "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.0001625,
         "input_tokens": 175,

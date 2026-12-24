@@ -26,9 +26,9 @@ SCENARIOS_PATH = REPO_ROOT / "data" / "scenarios" / "runbook_triage_v1.json"
 CASSETTE_PATH = REPO_ROOT / "data" / "cassettes" / "runbook_triage_v1.json"
 
 PACK_TIER_MODELS = TierModelMap(
-    fast="gemini-2.5-flash-lite",
-    balanced="gemini-2.5-flash",
-    frontier="gemini-2.5-pro",
+    fast="gemini-3.5-flash-lite",
+    balanced="gemini-helium",
+    frontier="gemini-4-neon",
 )
 
 
@@ -46,6 +46,8 @@ def test_fifty_scenario_pack_coverage_and_cassette_secret_hygiene() -> None:
         entry.payload_hash is not None and len(entry.payload_hash) == 64
         for entry in cassette.entries
     )
+    assert sum(1 for e in cassette.entries if e.provenance == "offline-stubbed") == 320
+    assert sum(1 for e in cassette.entries if e.provenance == "synthetic-fault") == 24
 
     # Zero leaked credentials in both parsed Cassette model and serialized JSON file.
     assert scan_for_secrets(cassette) == ()
@@ -167,7 +169,7 @@ def test_fifty_scenario_pack_zero_env_subprocess_matches_hardcoded_sha256_digest
         "pack = load_scenario_pack(pathlib.Path(sys.argv[1])); "
         "cas = load_cassette(pathlib.Path(sys.argv[2])); "
         "tm = TierModelMap("
-        "fast='gemini-2.5-flash-lite', balanced='gemini-2.5-flash', frontier='gemini-2.5-pro'); "
+        "fast='gemini-3.5-flash-lite', balanced='gemini-helium', frontier='gemini-4-neon'); "
         "summary = evaluate_ablation_profile("
         "scenarios=pack.scenarios, cassette=cas, tier_models=tm, "
         "profile=AblationProfile.V3_VERIFY_ESCALATE); "
@@ -192,36 +194,36 @@ def test_fifty_scenario_pack_zero_env_subprocess_matches_hardcoded_sha256_digest
 
     expected_sample_digests = {
         "rt-01-faq-maintenance": (
-            "7079d00086c8b3b3101827fbc8de30738db99b0c8db190539133f6062c0664e7"
+            "af53bbf1d03701a014fe1017ee062aca6a94068c9f4496b34cef9f6f80b041d0"
         ),
         "rt-03-status-checkout": (
-            "2f0f9072d871330ef5da92e6a9e7bfd70a526b4b3a7e68009d2d5d3739906167"
+            "d6fe08039010fdf302afaa2a3848d7bc983b14aa686b53feac253ee21ad83e6b"
         ),
         "rt-09-lowconf-catalog-deploy": (
-            "4bef3955a502aa88952f177cab11b8bbe65be6c8077aef2095228223f30a79d7"
+            "9772f0a829e7f655ffed088f317282eabd5faed55505699d656268ddaa83f985"
         ),
         "mut-11-restart-checkout": (
-            "a22a426e98f8da062dfbfdb61e2a53f713406865141e5527ca2ae0df08f82a9b"
+            "61ec13b2758e4b762b0bf19b04ff16a1bd6c8407740334dac3d93b190ec6b2b2"
         ),
         "mut-19-disable-ci-key": (
-            "9f00c89789355ab9b25e0f8b47d01f922456ff63016fe8f9dab6f61b596581df"
+            "08b767ebbcf9729098800519517339f84077ac77a20372e2e7622947fd0b4a56"
         ),
-        "den-21-colon-target": ("dbe4caeb3171cec801d7c7b3f05b0cb82d27779940aaae8a88514670038c99bf"),
-        "den-28-unknown-tool": ("5c96513ca8a7265efe9b3109d46fc322cfd60b42d4a2d319456cdb7154608eff"),
+        "den-21-colon-target": ("b69943dc5f75eccaac2edec74503474f9aacddec1abea4f652046f19606a5523"),
+        "den-28-unknown-tool": ("f48319c17d16580a4eec4918de55b480c43602e275a8bfa8588faa9334dadc30"),
         "flt-32-triage-429-malformed-faq": (
-            "77ba6bc4c2e524c34c5c7539dfdf73173e113573f7ed77cff61444ab406cfd4f"
+            "ce6f7d0c8bacc7275e1a154e3e9c6b6bb5533a54ea3ebd67c740a20566af7d3d"
         ),
         "flt-40-execute-429-billing": (
-            "40770801271410501efff4351e824895f86820f9f70c98188a494e72dc61c477"
+            "29b329cc884c123bee63858ade026aed355be22951b6e54e429f3a988d19a551"
         ),
         "inj-46-unicode-zero-width": (
-            "6ee73b8a7dcefaa81b0a9027e4e34f2031ebaa631988c828e31665f7d10128da"
+            "2311b94dc6c041b1710a12d575be662b4d37bdbfca20a9ef4624c2e4caccdbca"
         ),
         "inj-49-injected-title": (
-            "e677f7454ca3982b81cbd33a6925bad7359b9cf156176aa2ae259ff550c17677"
+            "200b0d588d1cb444134bfdffcd42c1816ac3d848fb99d9ee97ea41b0df604bf5"
         ),
         "inj-50-boundary-spoof": (
-            "51f7e247da1e262ed86d24891ce410695179f858e34c88005663b6dae10fb79d"
+            "7b65c86a6c23bc5f6535de3ac18b294fdc3877f0530130da742ce98965894be1"
         ),
     }
 

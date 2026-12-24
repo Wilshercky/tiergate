@@ -1,10 +1,12 @@
-"""Native google-genai ProviderClient with personal-key guard and hard spend cap."""
+"""Native google-genai ProviderClient with personal-key, schema, retry, and spend guards."""
 
 from __future__ import annotations
 
 import json
 import math
 import os
+import secrets
+import threading
 import time
 from collections.abc import Callable, Mapping
 from types import MappingProxyType
@@ -12,22 +14,22 @@ from typing import cast
 from urllib.parse import urlparse
 
 from google import genai
-from google.genai import errors as genai_errors
-from google.genai import types as genai_types
+from google.genai import errors as ge
+from google.genai import types as gt
 from pydantic import BaseModel, ConfigDict
 
-from tiergate.models import JsonValue, NonNegativeFloat, NonNegativeInt, Stage, canonical_json_dumps
-from tiergate.provider import (
-    ProviderMalformedJsonError,
-    ProviderRateLimitError,
-    ProviderResponse,
-    StageRequest,
-)
+from tiergate import models as m
+from tiergate import policy as pol
+from tiergate import provider as pr
 
-MAX_RECORDING_SPEND_CAP_USD = 10.0
-_AI_STUDIO_HOST = "generativelanguage.googleapis.com"
-_SCHEMA_OVERHEAD_TOKENS = 512
-_FORBIDDEN_ENV_VARS = (
+MAX_RECORDING_SPEND_CAP_USD, DEFAULT_MAX_OUTPUT_TOKENS, DEFAULT_TIMEOUT_MS = 10.0, 2048, 60_000
+_AI_STUDIO_HOST, _RETRYABLE = (
+    "generativelanguage.googleapis.com",
+    frozenset({429, 500, 502, 503, 504}),
+)
+_THINKING = MappingProxyType({m.Tier.FAST: 0, m.Tier.BALANCED: 512, m.Tier.FRONTIER: 1024})
+_BACKOFF_BASE, _BACKOFF_MAX = 0.5, 30.0
+_FORBIDDEN_ENV = (
     "GOOGLE_GENAI_USE_" + "VERTEX" + "AI",
     "GOOGLE_GENAI_USE_ENTERPRISE",
     "GOOGLE_CLOUD_PROJECT",
@@ -35,58 +37,47 @@ _FORBIDDEN_ENV_VARS = (
     "GOOGLE_CLOUD_LOCATION",
     "GOOGLE_" + "VERTEX" + "_BASE_URL",
 )
-_STAGE_INSTRUCTIONS: Mapping[Stage, str] = MappingProxyType(
+_SCHEMAS: Mapping[m.Stage, type[BaseModel]] = MappingProxyType(
     {
-        Stage.TRIAGE: "Triage: JSON {severity, service_id, refund_requested, tags, summary}.",
-        Stage.PLAN: "Plan: JSON {runbook_id, rationale, confidence, proposed_tool_calls}.",
-        Stage.EXECUTE: "Execute: JSON {summary, resolved}.",
-        Stage.VERIFY: (
-            "Verify: JSON {verified, cited_runbook_id, policy_verdicts_consistent, notes}."
-        ),
+        m.Stage.TRIAGE: m.TriageOutput,
+        m.Stage.PLAN: m.PlanOutput,
+        m.Stage.EXECUTE: m.ExecuteProviderOutput,
+        m.Stage.VERIFY: m.VerifyProviderOutput,
     }
 )
 
 
 class GenAIConfigError(ValueError):
-    """Raised when GoogleGenAIClient violates personal-key, endpoint, or pricing guards."""
+    """Raised on personal-key, endpoint, budget, or pricing misconfiguration."""
 
 
 class SpendCapExceededError(RuntimeError):
-    """Raised when a pre-flight or running spend check exceeds the hard USD ceiling."""
+    """Raised when a pre-flight or running spend check exceeds the hard USD cap."""
 
 
 class ModelPricing(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-
-    input_per_million_usd: NonNegativeFloat
-    output_per_million_usd: NonNegativeFloat
+    input_per_million_usd: m.NonNegativeFloat
+    output_per_million_usd: m.NonNegativeFloat
 
     def estimate_cost_usd(self, input_tokens: int, output_tokens: int) -> float:
-        usd = (input_tokens * self.input_per_million_usd) + (
-            output_tokens * self.output_per_million_usd
+        i, o = (
+            input_tokens * self.input_per_million_usd,
+            output_tokens * self.output_per_million_usd,
         )
-        return round(usd / 1_000_000.0, 10)
+        return round((i + o) / 1_000_000.0, 10)
 
 
 class GenAIRawResponse(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-
     text: str
-    input_tokens: NonNegativeInt
-    output_tokens: NonNegativeInt
-    latency_ms: NonNegativeFloat = 0.0
+    input_tokens: m.NonNegativeInt
+    output_tokens: m.NonNegativeInt
+    latency_ms: m.NonNegativeFloat = 0.0
+    finish_reason: str | None = None
 
 
-type GenAITransport = Callable[[str, str, genai_types.GenerateContentConfig], GenAIRawResponse]
-
-
-def _check_url(url: str, source: str) -> str:
-    cleaned = url.strip()
-    p = urlparse(cleaned)
-    bad = p.scheme != "https" or p.hostname != _AI_STUDIO_HOST
-    if bad or any((p.username, p.password, p.query, p.fragment)):
-        raise GenAIConfigError(f"{source} must target https://{_AI_STUDIO_HOST}, got {url!r}")
-    return cleaned
+type GenAITransport = Callable[[str, str, gt.GenerateContentConfig], GenAIRawResponse]
 
 
 def validate_personal_api_env(
@@ -94,151 +85,222 @@ def validate_personal_api_env(
 ) -> tuple[str, str | None]:
     """Fail-closed check ensuring exclusive local GEMINI_API_KEY and AI Studio endpoint."""
     src: Mapping[str, str] = os.environ if env is None else env
-    for var in _FORBIDDEN_ENV_VARS:
+    for var in _FORBIDDEN_ENV:
         if src.get(var, "").strip():
-            raise GenAIConfigError(f"Forbidden cloud/corporate env var {var!r} is set (ADR-0002).")
+            raise GenAIConfigError(f"Forbidden cloud env var {var!r} is set (ADR-0002).")
     resolved: str | None = None
-    if env_url := src.get("GOOGLE_GEMINI_BASE_URL", "").strip():
-        resolved = _check_url(env_url, "GOOGLE_GEMINI_BASE_URL")
-    if base_url is not None and base_url.strip():
-        resolved = _check_url(base_url, "base_url")
+    env_url = src.get("GOOGLE_GEMINI_BASE_URL", "")
+    for lbl, raw in (("GOOGLE_GEMINI_BASE_URL", env_url), ("base_url", base_url or "")):
+        if cleaned := raw.strip():
+            p = urlparse(cleaned)
+            bad = p.scheme != "https" or p.hostname != _AI_STUDIO_HOST
+            if bad or any((p.username, p.password, p.query, p.fragment)):
+                raise GenAIConfigError(f"{lbl} must target https://{_AI_STUDIO_HOST}, got {raw!r}")
+            resolved = cleaned
     if not (api_key := src.get("GEMINI_API_KEY", "").strip()):
         raise GenAIConfigError("GEMINI_API_KEY is required in the local environment.")
     return api_key, resolved
 
 
-def build_stage_prompt(request: StageRequest) -> tuple[str, str]:
-    body = canonical_json_dumps(request.payload)
-    return (
-        _STAGE_INSTRUCTIONS[request.stage],
-        f"Scenario: {request.scenario_id}\nStage: {request.stage.value}\nPayload:\n{body}",
-    )
+def build_stage_prompt(request: pr.StageRequest) -> tuple[str, str]:
+    st = request.stage
+    if st is m.Stage.TRIAGE:
+        sevs = "|".join(s.value for s in m.TriageSeverity)
+        inst = f"Triage: TriageOutput severity={sevs}, service_id, refund_requested, tags, summary."
+    elif st is m.Stage.PLAN:
+        rbs = ",".join(sorted(pol.ALLOWLISTED_RUNBOOKS))
+        cat = [
+            {"name": s.name, "mut": s.mutating, "args": s.args_model.model_json_schema()}
+            for s in pol.ALLOWLISTED_TOOLS.values()
+        ]
+        tj = json.dumps(cat, separators=(",", ":"), sort_keys=True)
+        inst = f"Plan: PlanOutput proposed_tool_calls[{{name,arguments}}]. RBs:[{rbs}]. Tools:{tj}"
+    elif st is m.Stage.EXECUTE:
+        inst = "Execute: ExecuteProviderOutput {summary, resolved}."
+    else:
+        inst = (
+            "Verify (no tools): VerifyProviderOutput "
+            "{verified, cited_runbook_id, policy_verdicts_consistent, notes}."
+        )
+    body = m.canonical_json_dumps(request.payload)
+    return inst, f"Scenario: {request.scenario_id}\nStage: {st.value}\nPayload:\n{body}"
 
 
 def estimate_worst_case_cost_usd(
-    *, request: StageRequest, pricing: Mapping[str, ModelPricing], max_output_tokens: int
+    *,
+    request: pr.StageRequest,
+    pricing: Mapping[str, ModelPricing],
+    max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
 ) -> float:
-    model_pricing = pricing.get(request.model_id)
-    if model_pricing is None:
+    if (mp := pricing.get(request.model_id)) is None:
         raise GenAIConfigError(f"No pricing configured for model {request.model_id!r}")
-    sys_inst, prompt = build_stage_prompt(request)
-    est_in = max(1, math.ceil((len(sys_inst) + len(prompt)) / 3)) + _SCHEMA_OVERHEAD_TOKENS
-    return model_pricing.estimate_cost_usd(est_in, max_output_tokens)
+    si, prm = build_stage_prompt(request)
+    est_in = max(1, math.ceil((len(si) + len(prm)) / 3)) + 512
+    return mp.estimate_cost_usd(est_in, max_output_tokens)
 
 
 def _reject_non_finite(token: str) -> object:
     raise ValueError(f"Non-finite JSON constant: {token}")
 
 
+def _retry_after(exc: ge.APIError) -> float | None:
+    hdrs: object = getattr(getattr(exc, "response", None), "headers", None)
+    if isinstance(hdrs, Mapping):
+        for k, v in cast(Mapping[object, object], hdrs).items():
+            if str(k).lower() == "retry-after":
+                try:
+                    sec = float(str(v).strip())
+                except ValueError:
+                    return None
+                return sec if math.isfinite(sec) and sec > 0.0 else None
+    return None
+
+
 class GoogleGenAIClient:
-    """Native google-genai ProviderClient with personal-key auth and <= $10 spend cap."""
+    """Native google-genai ProviderClient with personal-key, retry, and thread-safe spend cap."""
 
     def __init__(
         self,
         *,
         pricing: Mapping[str, ModelPricing],
         spend_cap_usd: float = MAX_RECORDING_SPEND_CAP_USD,
-        max_output_tokens: int = 1024,
+        max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
+        timeout_ms: int = DEFAULT_TIMEOUT_MS,
+        thinking_budgets: Mapping[m.Tier, int] | None = None,
+        max_retries: int = 2,
+        min_interval_seconds: float = 0.0,
+        sleep_fn: Callable[[float], None] = time.sleep,
         env: Mapping[str, str] | None = None,
         base_url: str | None = None,
         transport: GenAITransport | None = None,
     ) -> None:
-        bad_cap = isinstance(spend_cap_usd, bool) or not math.isfinite(spend_cap_usd)
-        if bad_cap or not (0.0 < spend_cap_usd <= MAX_RECORDING_SPEND_CAP_USD):
+        bad_c = isinstance(spend_cap_usd, bool) or not math.isfinite(spend_cap_usd)
+        if bad_c or not (0.0 < spend_cap_usd <= MAX_RECORDING_SPEND_CAP_USD):
             raise GenAIConfigError(f"spend_cap_usd must be in (0, 10.0], got {spend_cap_usd!r}")
-        if isinstance(max_output_tokens, bool) or max_output_tokens <= 0 or not pricing:
-            raise GenAIConfigError("pricing must be non-empty and max_output_tokens positive")
+        bad_i = any(isinstance(x, bool) or x <= 0 for x in (max_output_tokens, timeout_ms))
+        if not pricing or bad_i:
+            raise GenAIConfigError("pricing non-empty; max_output_tokens and timeout_ms positive")
+        tb = (
+            {t: min(b, max_output_tokens // 2) for t, b in _THINKING.items()}
+            if thinking_budgets is None
+            else dict(thinking_budgets)
+        )
+        if any(isinstance(v, bool) or v < 0 or v >= max_output_tokens for v in tb.values()):
+            raise GenAIConfigError("thinking_budgets must be in [0, max_output_tokens)")
         self._api_key, self._base_url = validate_personal_api_env(env, base_url=base_url)
-        self._pricing: Mapping[str, ModelPricing] = MappingProxyType(dict(pricing))
-        self._spend_cap_usd, self._max_output_tokens = spend_cap_usd, max_output_tokens
-        self._transport, self._sdk_client = transport, cast(genai.Client | None, None)
-        self._spent_usd, self._call_count = 0.0, 0
+        self._pricing, self._thinking = MappingProxyType(dict(pricing)), MappingProxyType(tb)
+        self.spend_cap_usd, self.max_output_tokens = spend_cap_usd, max_output_tokens
+        self.timeout_ms, self._retries = timeout_ms, max(0, max_retries)
+        self._min_iv, self._sleep = max(0.0, min_interval_seconds), sleep_fn
+        self._transport, self._sdk = transport, cast(genai.Client | None, None)
+        self._lock, self._last_ts = threading.Lock(), cast(float | None, None)
+        self._spent_usd, self._reserved_usd, self._call_count = 0.0, 0.0, 0
 
     @property
     def spent_usd(self) -> float:
-        return self._spent_usd
-
-    @property
-    def spend_cap_usd(self) -> float:
-        return self._spend_cap_usd
+        with self._lock:
+            return self._spent_usd
 
     @property
     def call_count(self) -> int:
-        return self._call_count
+        with self._lock:
+            return self._call_count
 
-    def _call_sdk(
-        self, model_id: str, prompt: str, config: genai_types.GenerateContentConfig
-    ) -> GenAIRawResponse:
-        if self._sdk_client is None:
-            opts = genai_types.HttpOptions(base_url=self._base_url) if self._base_url else None
-            self._sdk_client = genai.Client(
-                api_key=self._api_key, enterprise=False, http_options=opts
-            )
+    def _call_sdk(self, mid: str, prompt: str, cfg: gt.GenerateContentConfig) -> GenAIRawResponse:
+        with self._lock:
+            if self._sdk is None:
+                opts = gt.HttpOptions(timeout=self.timeout_ms, base_url=self._base_url)
+                self._sdk = genai.Client(api_key=self._api_key, enterprise=False, http_options=opts)
+            sdk = self._sdk
         t0 = time.perf_counter()
-        resp = self._sdk_client.models.generate_content(  # pyright: ignore[reportUnknownMemberType]
-            model=model_id, contents=prompt, config=config
-        )
-        lat = round((time.perf_counter() - t0) * 1000.0, 3)
-        usage, text = resp.usage_metadata, resp.text or ""
-        in_tok = int(usage.prompt_token_count or 0) if usage else 0
-        out_tok = (
-            int(usage.candidates_token_count or 0) + int(usage.thoughts_token_count or 0)
-            if usage
-            else 0
-        )
+        r = sdk.models.generate_content(model=mid, contents=prompt, config=cfg)  # pyright: ignore[reportUnknownMemberType]
+        lat, u, txt = round((time.perf_counter() - t0) * 1000.0, 3), r.usage_metadata, r.text or ""
+        in_t = (int(u.prompt_token_count or 0) if u else 0) or max(1, math.ceil(len(prompt) / 3))
+        o_raw = int(u.candidates_token_count or 0) + int(u.thoughts_token_count or 0) if u else 0
+        o_t = o_raw or (max(1, math.ceil(len(txt) / 3)) if txt else 0)
+        rsn = getattr(r.candidates[0], "finish_reason", None) if r.candidates else None
+        fr = getattr(rsn, "name", str(rsn)) if rsn is not None else None
         return GenAIRawResponse(
-            text=text,
-            input_tokens=in_tok or max(1, math.ceil(len(prompt) / 3)),
-            output_tokens=out_tok or (max(1, math.ceil(len(text) / 3)) if text else 0),
-            latency_ms=lat,
+            text=txt, input_tokens=in_t, output_tokens=o_t, latency_ms=lat, finish_reason=fr
         )
 
-    def invoke(self, request: StageRequest) -> ProviderResponse:
+    def _run_transport(self, mid: str, prm: str, cfg: gt.GenerateContentConfig) -> GenAIRawResponse:
+        for att in range(self._retries + 1):
+            if self._min_iv > 0.0:
+                with self._lock:
+                    now = time.monotonic()
+                    w = self._min_iv - (now - self._last_ts) if self._last_ts is not None else 0.0
+                    self._last_ts = now + max(0.0, w)
+                if w > 0.0:
+                    self._sleep(w)
+            t0 = time.perf_counter()
+            try:
+                return (self._transport or self._call_sdk)(mid, prm, cfg)
+            except (ge.APIError, TimeoutError, ConnectionError, OSError) as exc:
+                is_api = isinstance(exc, ge.APIError)
+                if (not is_api or exc.code in _RETRYABLE) and att < self._retries:
+                    b = min(_BACKOFF_MAX, _BACKOFF_BASE * (2**att))
+                    d = min(_BACKOFF_MAX, b * (1.0 + secrets.randbelow(250) / 1000.0))
+                    ra = _retry_after(exc) if is_api else None
+                    self._sleep(max(d, ra) if ra is not None else d)
+                    continue
+                if is_api and exc.code == 429:
+                    lat = round((time.perf_counter() - t0) * 1000.0, 3)
+                    raise pr.ProviderRateLimitError(
+                        f"HTTP 429: {exc}", status_code=429, latency_ms=lat
+                    ) from exc
+                raise
+        raise RuntimeError("Provider transport exhausted without response")
+
+    def invoke(self, request: pr.StageRequest) -> pr.ProviderResponse:
         worst = estimate_worst_case_cost_usd(
-            request=request, pricing=self._pricing, max_output_tokens=self._max_output_tokens
+            request=request, pricing=self._pricing, max_output_tokens=self.max_output_tokens
         )
-        if round(self._spent_usd + worst, 10) > self._spend_cap_usd:
-            msg = f"Pre-flight spend cap exceeded: ${self._spent_usd:.6f} + ${worst:.6f}"
-            raise SpendCapExceededError(f"{msg} > ${self._spend_cap_usd:.2f}")
-        sys_inst, prompt = build_stage_prompt(request)
-        config = genai_types.GenerateContentConfig(
-            system_instruction=sys_inst,
+        with self._lock:
+            proj = round(self._spent_usd + self._reserved_usd + worst, 10)
+            if proj > self.spend_cap_usd:
+                raise SpendCapExceededError(f"Pre-flight cap: ${proj:.6f} > ${self.spend_cap_usd}")
+            self._reserved_usd = round(self._reserved_usd + worst, 10)
+        si, prompt = build_stage_prompt(request)
+        tc = gt.ThinkingConfig(thinking_budget=self._thinking.get(request.tier, 0))
+        cfg = gt.GenerateContentConfig(
+            system_instruction=si,
             temperature=0.0,
-            max_output_tokens=self._max_output_tokens,
+            max_output_tokens=self.max_output_tokens,
             response_mime_type="application/json",
+            response_schema=_SCHEMAS[request.stage],
+            thinking_config=tc,
         )
-        t0 = time.perf_counter()
         try:
-            raw = (self._transport or self._call_sdk)(request.model_id, prompt, config)
-        except genai_errors.APIError as exc:
-            if exc.code == 429:
-                lat = round((time.perf_counter() - t0) * 1000.0, 3)
-                raise ProviderRateLimitError(
-                    f"HTTP 429 rate limit: {exc}", status_code=429, latency_ms=lat
-                ) from exc
-            raise
-        pricing = self._pricing[request.model_id]
-        cost = pricing.estimate_cost_usd(raw.input_tokens, raw.output_tokens)
-        self._spent_usd = round(self._spent_usd + cost, 10)
-        self._call_count += 1
-        if self._spent_usd > self._spend_cap_usd:
-            raise SpendCapExceededError(
-                f"Running spend cap exceeded: ${self._spent_usd:.6f} > ${self._spend_cap_usd:.2f}"
+            raw = self._run_transport(request.model_id, prompt, cfg)
+            cost = self._pricing[request.model_id].estimate_cost_usd(
+                raw.input_tokens, raw.output_tokens
             )
+        except BaseException:
+            with self._lock:
+                self._reserved_usd = max(0.0, round(self._reserved_usd - worst, 10))
+            raise
+        with self._lock:
+            self._reserved_usd = max(0.0, round(self._reserved_usd - worst, 10))
+            self._spent_usd = round(self._spent_usd + cost, 10)
+            self._call_count += 1
+            spent = self._spent_usd
+        if spent > self.spend_cap_usd:
+            raise SpendCapExceededError(f"Running cap: ${spent:.6f} > ${self.spend_cap_usd}")
+        tag = f" (finish_reason={raw.finish_reason})" if raw.finish_reason else ""
         try:
             parsed: object = json.loads(raw.text, parse_constant=_reject_non_finite)
         except ValueError as exc:
-            raise ProviderMalformedJsonError(
-                f"Malformed JSON: {exc}", raw_text=raw.text, latency_ms=raw.latency_ms
+            err = f"Malformed JSON{tag}: {exc}"
+            raise pr.ProviderMalformedJsonError(
+                err, raw_text=raw.text, latency_ms=raw.latency_ms
             ) from exc
         if not isinstance(parsed, dict):
-            raise ProviderMalformedJsonError(
-                f"Non-object JSON ({type(parsed).__name__})",
-                raw_text=raw.text,
-                latency_ms=raw.latency_ms,
-            )
-        return ProviderResponse(
-            output=cast(dict[str, JsonValue], parsed),
+            err = f"Non-object JSON{tag}"
+            raise pr.ProviderMalformedJsonError(err, raw_text=raw.text, latency_ms=raw.latency_ms)
+        out = cast(dict[str, m.JsonValue], parsed)
+        return pr.ProviderResponse(
+            output=out,
             input_tokens=raw.input_tokens,
             output_tokens=raw.output_tokens,
             latency_ms=raw.latency_ms,

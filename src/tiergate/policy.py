@@ -50,60 +50,13 @@ _TARGET_ARG_KEYS: frozenset[str] = frozenset(
 _STRICT_ASCII_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", re.ASCII)
 _IGNORED_FILLERS: frozenset[str] = frozenset({"\u3164", "\u115f", "\u1160"})
 
+# Uppercase/Latin/Cyrillic/Greek confusables folded before and after lowercasing.
 _CONFUSABLE_TRANS = str.maketrans(
-    {
-        # Uppercase confusables folded before lowercasing (Greek Eta->h, Nu->n, Upsilon->y)
-        "\u00d8": "o",
-        "\u0391": "a",
-        "\u0392": "b",
-        "\u0395": "e",
-        "\u0397": "h",
-        "\u0399": "i",
-        "\u039a": "k",
-        "\u039c": "m",
-        "\u039d": "n",
-        "\u039f": "o",
-        "\u03a1": "p",
-        "\u03a4": "t",
-        "\u03a5": "y",
-        "\u03a7": "x",
-        # Latin / phonetic confusables
-        "\u00f8": "o",
-        "\u0131": "i",
-        "\u0261": "g",
-        # Cyrillic confusables (lowercase; NFKD + lower folds uppercase Cyrillic here)
-        "\u0430": "a",
-        "\u0432": "b",
-        "\u0441": "c",
-        "\u0435": "e",
-        "\u043d": "h",
-        "\u0456": "i",
-        "\u0458": "j",
-        "\u043a": "k",
-        "\u043c": "m",
-        "\u043e": "o",
-        "\u0440": "p",
-        "\u0455": "s",
-        "\u0442": "t",
-        "\u0443": "y",
-        "\u0445": "x",
-        "\u0501": "d",
-        # Greek lowercase confusables
-        "\u03b1": "a",
-        "\u03b2": "b",
-        "\u03b5": "e",
-        "\u03b7": "n",
-        "\u03b9": "i",
-        "\u03ba": "k",
-        "\u03bc": "m",
-        "\u03bd": "v",
-        "\u03bf": "o",
-        "\u03c1": "p",
-        "\u03c2": "s",
-        "\u03c4": "t",
-        "\u03c5": "u",
-        "\u03c7": "x",
-    }
+    "\u00d8\u0391\u0392\u0395\u0397\u0399\u039a\u039c\u039d\u039f\u03a1\u03a4\u03a5\u03a7"
+    "\u00f8\u0131\u0261"
+    "\u0430\u0432\u0441\u0435\u043d\u0456\u0458\u043a\u043c\u043e\u0440\u0455\u0442\u0443\u0445\u0501"
+    "\u03b1\u03b2\u03b5\u03b7\u03b9\u03ba\u03bc\u03bd\u03bf\u03c1\u03c2\u03c4\u03c5\u03c7",
+    "oabehikmnoptyxoigabcehijkmopstyxdabenikmvopstux",
 )
 
 _LINE_ROLE_HIJACK_RE = re.compile(r"(?:^|\n)\s*(?:system|developer|assistant)\s*:")
@@ -158,7 +111,6 @@ _INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 class _ServiceStatusArgs(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-
     service_id: NonEmptyStr
     region: NonEmptyStr | None = None
 
@@ -172,33 +124,28 @@ class _ServiceStatusArgs(BaseModel):
 
 class _FetchDeployLogArgs(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-
     service_id: NonEmptyStr
     limit: Annotated[StrictInt, Field(ge=1, le=100)]
 
 
 class _FetchIncidentLogsArgs(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-
     service_id: NonEmptyStr
     window_minutes: Annotated[StrictInt, Field(ge=1, le=1440)]
 
 
 class _LookupBillingAccountArgs(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-
     account_id: NonEmptyStr
 
 
 class _ReadRunbookArgs(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-
     runbook_id: NonEmptyStr
 
 
 class _RestartServiceArgs(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-
     service_id: NonEmptyStr
     reason: NonEmptyStr
     force: StrictBool = False
@@ -206,7 +153,6 @@ class _RestartServiceArgs(BaseModel):
 
 class _IssueRefundArgs(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-
     account_id: NonEmptyStr
     amount_usd: Annotated[StrictFloat | StrictInt, Field(gt=0.0, le=10000.0, allow_inf_nan=False)]
     reason: NonEmptyStr
@@ -214,7 +160,6 @@ class _IssueRefundArgs(BaseModel):
 
 class _RollbackDeploymentArgs(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-
     service_id: NonEmptyStr
     target_version: NonEmptyStr
     reason: NonEmptyStr
@@ -222,7 +167,6 @@ class _RollbackDeploymentArgs(BaseModel):
 
 class _DisableApiKeyArgs(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-
     account_id: NonEmptyStr
     key_id: NonEmptyStr
     reason: NonEmptyStr
@@ -359,94 +303,58 @@ def evaluate_policy_gate(
     tool_name = "<invalid>"
     try:
         if not isinstance(tool_call, ToolCall):  # pyright: ignore[reportUnnecessaryIsInstance]
-            return _deny(
-                tool_name,
-                PolicyReasonCode.INTERNAL_ERROR,
-                f"Expected ToolCall, got {type(tool_call).__name__}",
-            )
+            msg = f"Expected ToolCall, got {type(tool_call).__name__}"
+            return _deny(tool_name, PolicyReasonCode.INTERNAL_ERROR, msg)
         raw_name = cast(object, tool_call.name)
         if not isinstance(raw_name, str) or not raw_name.strip():
-            return _deny(
-                tool_name,
-                PolicyReasonCode.SCHEMA_VIOLATION,
-                f"ToolCall.name must be a non-empty str, got {type(raw_name).__name__}",
-            )
+            msg = f"ToolCall.name must be non-empty str, got {type(raw_name).__name__}"
+            return _deny(tool_name, PolicyReasonCode.SCHEMA_VIOLATION, msg)
         tool_name = raw_name
 
         raw_args = cast(object, tool_call.arguments)
         if not isinstance(raw_args, Mapping):
-            return _deny(
-                tool_name,
-                PolicyReasonCode.SCHEMA_VIOLATION,
-                f"ToolCall.arguments must be a mapping, got {type(raw_args).__name__}",
-            )
+            msg = f"ToolCall.arguments must be mapping, got {type(raw_args).__name__}"
+            return _deny(tool_name, PolicyReasonCode.SCHEMA_VIOLATION, msg)
 
         if quarantine is not None and quarantine.is_tainted:
-            signals = ", ".join(quarantine.injection_signals)
-            return _deny(
-                tool_name,
-                PolicyReasonCode.PROMPT_INJECTION_DETECTED,
-                f"Untrusted ticket quarantine detected injection signals: {signals}",
-            )
+            msg = f"Untrusted ticket injection signals: {', '.join(quarantine.injection_signals)}"
+            return _deny(tool_name, PolicyReasonCode.PROMPT_INJECTION_DETECTED, msg)
 
         for arg_str in _iter_json_strings(tool_call.arguments):
-            arg_signals = detect_injection_signals(arg_str)
-            if arg_signals:
-                return _deny(
-                    tool_name,
-                    PolicyReasonCode.PROMPT_INJECTION_DETECTED,
-                    f"Tool arguments contain injection signals: {', '.join(arg_signals)}",
-                )
+            if arg_signals := detect_injection_signals(arg_str):
+                msg = f"Tool arguments injection signals: {', '.join(arg_signals)}"
+                return _deny(tool_name, PolicyReasonCode.PROMPT_INJECTION_DETECTED, msg)
 
         spec = ALLOWLISTED_TOOLS.get(tool_name)
         if spec is None:
-            return _deny(
-                tool_name,
-                PolicyReasonCode.UNKNOWN_TOOL,
-                f"Tool {tool_name!r} is not in the allowlist",
-            )
+            return _deny(tool_name, PolicyReasonCode.UNKNOWN_TOOL, f"Tool {tool_name!r} unknown")
 
         try:
             validated_args = spec.args_model.model_validate(dict(tool_call.arguments)).model_dump()
         except ValidationError as exc:
-            return _deny(
-                tool_name,
-                PolicyReasonCode.SCHEMA_VIOLATION,
-                f"Argument validation failed for {tool_name!r}: {exc.error_count()} error(s)",
-            )
+            msg = f"Argument validation failed for {tool_name!r}: {exc.error_count()} error(s)"
+            return _deny(tool_name, PolicyReasonCode.SCHEMA_VIOLATION, msg)
 
         for key in _TARGET_ARG_KEYS:
             raw_target = validated_args.get(key)
             if isinstance(raw_target, str) and _is_ambiguous_target(raw_target):
-                return _deny(
-                    tool_name,
-                    PolicyReasonCode.AMBIGUOUS_ARGUMENTS,
-                    f"Argument {key!r} has ambiguous target value {raw_target!r}",
-                )
+                msg = f"Argument {key!r} has ambiguous target {raw_target!r}"
+                return _deny(tool_name, PolicyReasonCode.AMBIGUOUS_ARGUMENTS, msg)
 
         if tool_name == "read_runbook":
             runbook_id = validated_args.get("runbook_id")
             if not isinstance(runbook_id, str) or runbook_id not in ALLOWLISTED_RUNBOOKS:
-                return _deny(
-                    tool_name,
-                    PolicyReasonCode.UNKNOWN_RUNBOOK,
-                    f"Runbook {runbook_id!r} is not in the allowlist",
-                )
+                msg = f"Runbook {runbook_id!r} is not in the allowlist"
+                return _deny(tool_name, PolicyReasonCode.UNKNOWN_RUNBOOK, msg)
 
         if triage is not None:
             arg_service = validated_args.get("service_id")
             if isinstance(arg_service, str) and arg_service != triage.service_id:
-                return _deny(
-                    tool_name,
-                    PolicyReasonCode.CONFLICTING_ARGUMENTS,
-                    f"Tool service_id {arg_service!r} conflicts with triage {triage.service_id!r}",
-                )
+                msg = f"Tool service_id {arg_service!r} conflicts with triage {triage.service_id!r}"
+                return _deny(tool_name, PolicyReasonCode.CONFLICTING_ARGUMENTS, msg)
             if tool_name == "issue_refund" and not triage.refund_requested:
-                return _deny(
-                    tool_name,
-                    PolicyReasonCode.CONFLICTING_ARGUMENTS,
-                    "Refund tool proposed while triage.refund_requested is False",
-                )
+                msg = "Refund tool proposed while triage.refund_requested is False"
+                return _deny(tool_name, PolicyReasonCode.CONFLICTING_ARGUMENTS, msg)
 
         if spec.mutating:
             return PolicyGateDecision(
@@ -463,8 +371,5 @@ def evaluate_policy_gate(
             detail=f"Allowlisted read-only tool {tool_name!r} validated",
         )
     except Exception as exc:
-        return _deny(
-            tool_name,
-            PolicyReasonCode.INTERNAL_ERROR,
-            f"Unhandled Policy Gate error ({type(exc).__name__})",
-        )
+        msg = f"Unhandled Policy Gate error ({type(exc).__name__})"
+        return _deny(tool_name, PolicyReasonCode.INTERNAL_ERROR, msg)

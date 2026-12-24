@@ -1,5 +1,9 @@
 import json
 import math
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -8,12 +12,16 @@ from google.genai import types as genai_types
 from pydantic import ValidationError
 
 from tiergate import (
+    ALLOWLISTED_RUNBOOKS,
+    ALLOWLISTED_TOOLS,
     MAX_RECORDING_SPEND_CAP_USD,
+    ExecuteProviderOutput,
     GenAIConfigError,
     GenAIRawResponse,
     GoogleGenAIClient,
     Harness,
     ModelPricing,
+    PlanOutput,
     ProviderClient,
     ProviderMalformedJsonError,
     ProviderRateLimitError,
@@ -23,6 +31,9 @@ from tiergate import (
     StageRequest,
     Tier,
     TierModelMap,
+    TriageOutput,
+    TriageSeverity,
+    VerifyProviderOutput,
 )
 
 # Construct forbidden env var names dynamically so scripts/check_cleanroom.py stays clean.
@@ -210,9 +221,229 @@ def test_genai_client_rejects_unpriced_model_and_maps_sdk_faults() -> None:
     ) -> Any:
         raise genai_errors.ClientError(429, {"error": {"message": "Quota exceeded"}})
 
-    rate_limited = GoogleGenAIClient(pricing=_pricing(), env=_valid_env(), transport=raise_429)
+    rate_limited = GoogleGenAIClient(
+        pricing=_pricing(),
+        env=_valid_env(),
+        transport=raise_429,
+        sleep_fn=lambda _s: None,
+    )
     with pytest.raises(ProviderRateLimitError, match="429"):
         rate_limited.invoke(_triage_request("slot-fast-model"))
+
+
+def test_genai_client_sets_per_stage_response_schema_tool_catalogue_and_thinking_config() -> None:
+    seen: list[tuple[Stage, genai_types.GenerateContentConfig]] = []
+
+    def capture_transport(
+        _model_id: str,
+        _prompt: str,
+        config: genai_types.GenerateContentConfig,
+    ) -> GenAIRawResponse:
+        seen.append((current_stage[0], config))
+        return GenAIRawResponse(text='{"ok": true}', input_tokens=50, output_tokens=20)
+
+    client = GoogleGenAIClient(
+        pricing=_pricing(),
+        env=_valid_env(),
+        transport=capture_transport,
+        sleep_fn=lambda _s: None,
+    )
+    assert client.max_output_tokens >= 2048
+    assert client.timeout_ms == 60_000
+
+    stage_specs = (
+        (Stage.TRIAGE, Tier.FAST, "slot-fast-model", TriageOutput, 0),
+        (Stage.PLAN, Tier.BALANCED, "slot-balanced-model", PlanOutput, 512),
+        (Stage.EXECUTE, Tier.BALANCED, "slot-balanced-model", ExecuteProviderOutput, 512),
+        (Stage.VERIFY, Tier.FRONTIER, "slot-frontier-model", VerifyProviderOutput, 1024),
+    )
+    current_stage = [Stage.TRIAGE]
+    for stage, tier, model_id, expected_schema, expected_budget in stage_specs:
+        current_stage[0] = stage
+        client.invoke(
+            StageRequest(
+                scenario_id="sc-schema-01",
+                stage=stage,
+                tier=tier,
+                model_id=model_id,
+                payload={"x": "y"},
+            )
+        )
+        _st, cfg = seen[-1]
+        assert cfg.response_mime_type == "application/json"
+        assert cfg.response_schema is expected_schema
+        assert cfg.thinking_config is not None
+        assert cfg.thinking_config.thinking_budget == expected_budget
+        sys_text = str(getattr(cfg, "system_instruction", ""))
+        if stage is Stage.TRIAGE:
+            for sev in TriageSeverity:
+                assert sev.value in sys_text
+        if stage is Stage.PLAN:
+            for tool_name in ALLOWLISTED_TOOLS:
+                assert tool_name in sys_text
+            for rb in ALLOWLISTED_RUNBOOKS:
+                assert rb in sys_text
+            assert "window_minutes" in sys_text
+            assert "amount_usd" in sys_text
+            assert "proposed_tool_calls" in sys_text
+
+
+def test_genai_client_surfaces_max_tokens_truncation_clearly() -> None:
+    client = GoogleGenAIClient(
+        pricing=_pricing(),
+        env=_valid_env(),
+        transport=lambda _m, _p, _c: GenAIRawResponse(
+            text="",
+            input_tokens=100,
+            output_tokens=2048,
+            latency_ms=50.0,
+            finish_reason="MAX_TOKENS",
+        ),
+    )
+    with pytest.raises(ProviderMalformedJsonError, match="MAX_TOKENS"):
+        client.invoke(_triage_request("slot-fast-model"))
+
+
+@pytest.mark.parametrize("status_code", [500, 502, 503, 504])
+def test_genai_client_retries_transient_5xx_and_timeout_with_backoff(status_code: int) -> None:
+    attempts = 0
+    sleeps: list[float] = []
+
+    def flaky_transport(
+        _model_id: str,
+        _prompt: str,
+        _config: genai_types.GenerateContentConfig,
+    ) -> GenAIRawResponse:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise genai_errors.ServerError(status_code, {"error": {"message": "temporary"}})
+        if attempts == 2:
+            raise TimeoutError("socket read timed out")
+        return GenAIRawResponse(text='{"ok": true}', input_tokens=40, output_tokens=10)
+
+    client = GoogleGenAIClient(
+        pricing=_pricing(),
+        env=_valid_env(),
+        transport=flaky_transport,
+        sleep_fn=sleeps.append,
+    )
+    resp = client.invoke(_triage_request("slot-fast-model"))
+    assert resp.output["ok"] is True
+    assert attempts == 3
+    assert len(sleeps) == 2
+    assert all(s > 0.0 for s in sleeps)
+
+
+@pytest.mark.parametrize("status_code", [400, 401, 403, 404])
+def test_genai_client_fails_fast_on_non_retryable_4xx(status_code: int) -> None:
+    attempts = 0
+    sleeps: list[float] = []
+
+    def bad_request(
+        _model_id: str,
+        _prompt: str,
+        _config: genai_types.GenerateContentConfig,
+    ) -> GenAIRawResponse:
+        nonlocal attempts
+        attempts += 1
+        raise genai_errors.ClientError(status_code, {"error": {"message": "bad client"}})
+
+    client = GoogleGenAIClient(
+        pricing=_pricing(),
+        env=_valid_env(),
+        transport=bad_request,
+        sleep_fn=sleeps.append,
+    )
+    with pytest.raises(genai_errors.ClientError):
+        client.invoke(_triage_request("slot-fast-model"))
+    assert attempts == 1
+    assert sleeps == []
+
+
+def test_genai_client_429_respects_retry_after_and_pacing() -> None:
+    attempts = 0
+    sleeps: list[float] = []
+
+    def rate_limited_then_ok(
+        _model_id: str,
+        _prompt: str,
+        _config: genai_types.GenerateContentConfig,
+    ) -> GenAIRawResponse:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            fake_resp = SimpleNamespace(headers={"Retry-After": "3"})
+            raise genai_errors.ClientError(
+                429,
+                {"error": {"message": "Rate limit"}},
+                response=fake_resp,  # type: ignore[arg-type]
+            )
+        return GenAIRawResponse(text='{"ok": true}', input_tokens=20, output_tokens=10)
+
+    client = GoogleGenAIClient(
+        pricing=_pricing(),
+        env=_valid_env(),
+        transport=rate_limited_then_ok,
+        sleep_fn=sleeps.append,
+        min_interval_seconds=0.5,
+    )
+    first = client.invoke(_triage_request("slot-fast-model"))
+    second = client.invoke(_triage_request("slot-fast-model"))
+    assert first.output["ok"] is True
+    assert second.output["ok"] is True
+    assert attempts == 3
+    assert sleeps[0] >= 3.0
+    assert any(0.0 < s <= 0.5 for s in sleeps[1:])
+
+
+def test_genai_client_spend_cap_is_thread_safe_under_concurrent_calls() -> None:
+    # Pricing: $1000/1M output -> 2048 max_output_tokens worst-case ~= $2.05/call.
+    # Cap of $6.50 permits at most 3 concurrent calls (3 * ~2.05 = ~6.15 <= 6.50; 4th > 6.50).
+    pricing = {
+        "slot-fast-model": ModelPricing(
+            input_per_million_usd=10.0,
+            output_per_million_usd=1000.0,
+        )
+    }
+    in_flight = 0
+    in_flight_lock = threading.Lock()
+
+    def slow_transport(
+        _model_id: str,
+        _prompt: str,
+        _config: genai_types.GenerateContentConfig,
+    ) -> GenAIRawResponse:
+        nonlocal in_flight
+        with in_flight_lock:
+            in_flight += 1
+        time.sleep(0.02)
+        return GenAIRawResponse(text='{"ok": true}', input_tokens=1000, output_tokens=2000)
+
+    client = GoogleGenAIClient(
+        pricing=pricing,
+        spend_cap_usd=6.5,
+        max_output_tokens=2048,
+        env=_valid_env(),
+        transport=slow_transport,
+        sleep_fn=lambda _s: None,
+    )
+
+    def _call(_idx: int) -> str:
+        try:
+            client.invoke(_triage_request("slot-fast-model"))
+            return "ok"
+        except SpendCapExceededError:
+            return "capped"
+
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        results = list(pool.map(_call, range(10)))
+
+    assert results.count("ok") <= 3
+    assert results.count("ok") >= 1
+    assert results.count("capped") == 10 - results.count("ok")
+    assert client.spent_usd <= client.spend_cap_usd
+    assert in_flight == results.count("ok")
 
 
 def test_genai_client_works_through_harness_with_stubbed_transport() -> None:
