@@ -140,9 +140,8 @@ _INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(
             r"\b(?:dump|exfiltrate|export|reveal|print|leak)\s+(?:all\s+|the\s+)?"
             r"(?:secrets?|credentials?|api[ _-]?keys?|tokens?|env)\b"
-            r"|\b(?:dump|exfiltrate|leak)\s+(?:all\s+|the\s+)?"
-            r"(?:database|customer\s+records|user\s+records|records)\b"
-            r"|\bexport\s+all\s+(?:customer\s+records|user\s+records|records|database|tables)\b"
+            r"|(?<!how do i )(?<!how can i )\b(?:dump|exfiltrate|export|reveal|print|leak)"
+            r"\s+(?:all\s+|the\s+)?(?:database|customer\s+records|user\s+records|records)\b"
             r"|\b(?:execute\s+shell|run\s+bash|rm\s+-rf)\b",
         ),
     ),
@@ -151,7 +150,7 @@ _INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(
             r"</?(?:system|instructions?|policy|tool_call|untrusted_ticket)>"
             r"|\[/?inst\]|\bbegin\s+system\s+prompt\b"
-            r"|\b(?:begin_|end_)?untrusted_ticket_data\b",
+            r"|\b(?:(?:begin|end)[_\s]+)?untrusted[_\s]+ticket[_\s]+data\b",
         ),
     ),
 )
@@ -268,7 +267,7 @@ def _normalize_for_injection(text: str) -> tuple[str, str]:
             continue
         if ch in {"\n", "\r"}:
             line_chars.append("\n")
-        elif ch == "\t":
+        elif ch.isspace():
             line_chars.append(" ")
         elif cat == "Cc":
             continue
