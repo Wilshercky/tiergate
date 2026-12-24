@@ -5,8 +5,9 @@ import json
 import math
 from collections.abc import Mapping
 from enum import StrEnum
+from pathlib import Path
 from types import MappingProxyType
-from typing import Annotated, cast
+from typing import Annotated, Self, cast
 
 from pydantic import (
     BaseModel,
@@ -16,6 +17,7 @@ from pydantic import (
     PlainValidator,
     StrictBool,
     StringConstraints,
+    model_validator,
 )
 
 type JsonValue = (
@@ -71,6 +73,14 @@ def _thaw_json_value(value: JsonValue) -> object:
 
 def _thaw_json_mapping(value: Mapping[str, JsonValue]) -> dict[str, object]:
     return {key: _thaw_json_value(item) for key, item in value.items()}
+
+
+def canonical_json_dumps(mapping: Mapping[str, JsonValue]) -> str:
+    """Serialize a JSON mapping into deterministic sorted-key canonical JSON."""
+    data = _thaw_json_mapping(mapping)
+    return json.dumps(
+        data, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False
+    )
 
 
 def _empty_frozen_mapping() -> Mapping[str, JsonValue]:
@@ -208,6 +218,29 @@ class Scenario(BaseModel):
     contract: ScenarioContract | None = None
 
 
+class ScenarioPack(BaseModel):
+    """Immutable collection of Scenarios validated from a clean-room pack file."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    pack_id: NonEmptyStr
+    description: NonEmptyStr
+    metadata: FrozenJsonObject = Field(default_factory=_empty_frozen_mapping)
+    scenarios: tuple[Scenario, ...]
+
+    @model_validator(mode="after")
+    def _validate_scenarios(self) -> Self:
+        if not self.scenarios:
+            raise ValueError("ScenarioPack must contain at least one Scenario")
+        if len({s.scenario_id for s in self.scenarios}) != len(self.scenarios):
+            raise ValueError("Duplicate scenario_id in ScenarioPack")
+        return self
+
+
+def load_scenario_pack(path: Path) -> ScenarioPack:
+    """Load and strictly validate an immutable ScenarioPack from a JSON file."""
+    return ScenarioPack.model_validate_json(path.read_text(encoding="utf-8"))
+
+
 class TierModelMap(BaseModel):
     """Declarative mapping from Tier slots to concrete model identifiers."""
 
@@ -219,13 +252,9 @@ class TierModelMap(BaseModel):
 
     def resolve(self, tier: Tier) -> str:
         """Return the configured model identifier for the given Tier."""
-        match tier:
-            case Tier.FAST:
-                return self.fast
-            case Tier.BALANCED:
-                return self.balanced
-            case Tier.FRONTIER:
-                return self.frontier
+        return {Tier.FAST: self.fast, Tier.BALANCED: self.balanced, Tier.FRONTIER: self.frontier}[
+            tier
+        ]
 
 
 class TriageOutput(BaseModel):
@@ -328,38 +357,27 @@ class RunTrace(BaseModel):
 
     @property
     def total_latency_ms(self) -> float:
-        """Total latency accumulated across all executed Stages."""
         return round(sum(stage.latency_ms for stage in self.stages), 10)
 
     @property
     def total_input_tokens(self) -> int:
-        """Total input tokens across all executed Stages."""
         return sum(stage.input_tokens for stage in self.stages)
 
     @property
     def total_output_tokens(self) -> int:
-        """Total output tokens across all executed Stages."""
         return sum(stage.output_tokens for stage in self.stages)
 
     @property
     def total_cost_usd(self) -> float:
-        """Total estimated USD cost across all executed Stages."""
         return round(sum(stage.estimated_cost_usd for stage in self.stages), 10)
 
     @property
     def total_retries(self) -> int:
-        """Total retries across all executed Stages."""
         return sum(stage.retries for stage in self.stages)
 
     def canonical_json(self) -> str:
         """Serialize this Run Trace into deterministic sorted-key canonical JSON."""
-        return json.dumps(
-            self.model_dump(mode="json"),
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=True,
-            allow_nan=False,
-        )
+        return canonical_json_dumps(cast(Mapping[str, JsonValue], self.model_dump(mode="json")))
 
     def trace_hash(self) -> str:
         """Return the SHA-256 hex digest of this Run Trace's canonical JSON."""

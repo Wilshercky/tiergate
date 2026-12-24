@@ -71,9 +71,11 @@ class ProviderMalformedJsonError(ProviderFaultError):
         *,
         raw_text: str = "",
         latency_ms: float = 0.0,
+        retryable: bool = True,
     ) -> None:
         super().__init__(message, latency_ms=latency_ms)
         self.raw_text = raw_text
+        self.retryable = retryable
 
 
 @runtime_checkable

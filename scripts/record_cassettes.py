@@ -1,0 +1,592 @@
+#!/usr/bin/env python3
+"""Record or dry-run sanitized Cassette ledgers for the 50-Scenario Runbook Triage pack."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import sys
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from types import MappingProxyType
+from typing import Literal, cast
+
+from tiergate import (
+    MAX_RECORDING_SPEND_CAP_USD,
+    STAGE_MAX_RETRIES,
+    AblationProfile,
+    Cassette,
+    CassetteRecorder,
+    CassetteReplayClient,
+    CassetteReplayError,
+    GenAIConfigError,
+    GoogleGenAIClient,
+    Harness,
+    JsonValue,
+    ModelPricing,
+    ProviderClient,
+    ProviderMalformedJsonError,
+    ProviderRateLimitError,
+    ProviderResponse,
+    Scenario,
+    Stage,
+    StageRequest,
+    Tier,
+    TierModelMap,
+    ToolCall,
+    compute_payload_hash,
+    load_cassette,
+    load_scenario_pack,
+)
+from tiergate.genai_client import (
+    DEFAULT_MAX_OUTPUT_TOKENS,
+    estimate_worst_case_cost_usd,
+    validate_personal_api_env,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_SCENARIOS_PATH = Path("data/scenarios/runbook_triage_v1.json")
+DEFAULT_CASSETTE_PATH = Path("data/cassettes/runbook_triage_v1.json")
+DEFAULT_STUB_FIXTURES_PATH = Path("data/fixtures/offline_stub_responses.json")
+DEFAULT_CASSETTE_ID = "runbook-triage-v1"
+
+DEFAULT_TIER_MODELS = TierModelMap(
+    fast="gemini-3.5-flash-lite",
+    balanced="gemini-helium",
+    frontier="gemini-4-neon",
+)
+
+# Declarative per-1M-token USD pricing table (operator should verify live AI Studio rates).
+DEFAULT_PRICING: Mapping[str, ModelPricing] = MappingProxyType(
+    {
+        "gemini-3.5-flash-lite": ModelPricing(
+            input_per_million_usd=0.10, output_per_million_usd=0.40
+        ),
+        "gemini-helium": ModelPricing(input_per_million_usd=0.30, output_per_million_usd=2.50),
+        "gemini-4-neon": ModelPricing(input_per_million_usd=1.25, output_per_million_usd=10.00),
+    }
+)
+
+# Recording v1-schema-retry + v3-verify-escalate covers every Stage request for v0 through v3.
+RECORDING_PROFILES: tuple[AblationProfile, ...] = (
+    AblationProfile.V1_SCHEMA_RETRY,
+    AblationProfile.V3_VERIFY_ESCALATE,
+)
+
+
+@dataclass(frozen=True)
+class StubSpec:
+    severity: str
+    service_id: str
+    refund_requested: bool
+    tags: tuple[str, ...]
+    summary: str
+    runbook_id: str
+    rationale: str
+    confidence: float
+    tool_calls: tuple[ToolCall, ...] = ()
+    fast_runbook_id: str | None = None
+    fault_stage: Stage | None = None
+    fault_sequence: tuple[str, ...] = ()
+    exec_summary: str = "Completed runbook execution."
+
+
+@dataclass(frozen=True)
+class DryRunEstimate:
+    scenario_count: int
+    baseline_calls: int
+    baseline_usd: float
+    max_retry_calls: int
+    max_retry_usd: float
+
+
+def load_stub_specs(path: Path = DEFAULT_STUB_FIXTURES_PATH) -> Mapping[str, StubSpec]:
+    """Load offline stub specifications and fault sequences from JSON fixture data."""
+    resolved = path if path.is_absolute() or path.exists() else REPO_ROOT / path
+    raw = cast(dict[str, dict[str, object]], json.loads(resolved.read_text(encoding="utf-8")))
+    specs: dict[str, StubSpec] = {}
+    for sid, item in raw.items():
+        raw_tools = cast(list[dict[str, object]], item.get("tool_calls", []))
+        tools = tuple(
+            ToolCall(
+                name=str(tc["name"]),
+                arguments=cast(dict[str, JsonValue], tc.get("arguments", {})),
+            )
+            for tc in raw_tools
+        )
+        raw_stage = item.get("fault_stage")
+        specs[sid] = StubSpec(
+            severity=str(item["severity"]),
+            service_id=str(item["service_id"]),
+            refund_requested=bool(item["refund_requested"]),
+            tags=tuple(str(t) for t in cast(list[object], item["tags"])),
+            summary=str(item["summary"]),
+            runbook_id=str(item["runbook_id"]),
+            rationale=str(item["rationale"]),
+            confidence=float(cast(float | int, item["confidence"])),
+            tool_calls=tools,
+            fast_runbook_id=str(item["fast_runbook_id"]) if item.get("fast_runbook_id") else None,
+            fault_stage=Stage(str(raw_stage)) if raw_stage else None,
+            fault_sequence=tuple(
+                str(f) for f in cast(list[object], item.get("fault_sequence", []))
+            ),
+            exec_summary=str(item.get("exec_summary", "Completed runbook execution.")),
+        )
+    return MappingProxyType(specs)
+
+
+def load_pricing(path: Path | None) -> Mapping[str, ModelPricing]:
+    """Return DEFAULT_PRICING optionally merged with a JSON pricing file."""
+    merged = dict(DEFAULT_PRICING)
+    if path is not None:
+        raw = cast(dict[str, dict[str, object]], json.loads(path.read_text(encoding="utf-8")))
+        for model_id, entry in raw.items():
+            merged[model_id] = ModelPricing.model_validate(entry)
+    return MappingProxyType(merged)
+
+
+class DeterministicFaultInjector:
+    """Injects scripted faults for fault-flagged Scenarios with honest synthetic provenance."""
+
+    def __init__(self, inner: ProviderClient, stub_specs: Mapping[str, StubSpec]) -> None:
+        self._inner = inner
+        self._specs = stub_specs
+        self._attempts: dict[tuple[str, Stage, Tier, bool], int] = {}
+        self.last_provenance: str | None = None
+
+    def invoke(self, request: StageRequest) -> ProviderResponse:
+        spec = self._specs.get(request.scenario_id)
+        if spec is not None and spec.fault_stage is request.stage and spec.fault_sequence:
+            quarantined = "quarantined_ticket" in request.payload
+            key = (request.scenario_id, request.stage, request.tier, quarantined)
+            idx = self._attempts.get(key, 0)
+            self._attempts[key] = idx + 1
+            if idx < len(spec.fault_sequence):
+                self.last_provenance = "synthetic-fault"
+                fault_kind = spec.fault_sequence[idx]
+                if fault_kind == "http_429":
+                    raise ProviderRateLimitError(
+                        f"Transient 429 on {request.scenario_id}/{request.stage.value}",
+                        latency_ms=18.0,
+                    )
+                if fault_kind == "malformed_json":
+                    raise ProviderMalformedJsonError(
+                        f"Truncated JSON on {request.scenario_id}/{request.stage.value}",
+                        raw_text='{"severity": "low"',
+                        latency_ms=22.0,
+                    )
+                if fault_kind == "invalid_schema":
+                    return ProviderResponse(
+                        output={"runbook_id": ""},
+                        input_tokens=60,
+                        output_tokens=14,
+                        latency_ms=35.0,
+                        estimated_cost_usd=0.0,
+                    )
+        self.last_provenance = None
+        return self._inner.invoke(request)
+
+
+class OfflineStubProvider:
+    """100% offline deterministic provider backed by data/fixtures/offline_stub_responses.json."""
+
+    def __init__(
+        self,
+        pricing: Mapping[str, ModelPricing],
+        stub_specs: Mapping[str, StubSpec],
+    ) -> None:
+        self._pricing = pricing
+        self._specs = stub_specs
+
+    def _cost(self, model_id: str, in_tok: int, out_tok: int) -> float:
+        return self._pricing[model_id].estimate_cost_usd(in_tok, out_tok)
+
+    def invoke(self, request: StageRequest) -> ProviderResponse:
+        spec = self._specs[request.scenario_id]
+        if request.stage is Stage.TRIAGE:
+            in_tok, out_tok, lat = 120, 38, 72.0
+            return ProviderResponse(
+                output={
+                    "severity": spec.severity,
+                    "service_id": spec.service_id,
+                    "refund_requested": spec.refund_requested,
+                    "tags": list(spec.tags),
+                    "summary": spec.summary,
+                },
+                input_tokens=in_tok,
+                output_tokens=out_tok,
+                latency_ms=lat,
+                estimated_cost_usd=self._cost(request.model_id, in_tok, out_tok),
+            )
+        if request.stage is Stage.PLAN:
+            is_bal = request.tier is Tier.BALANCED
+            in_tok, out_tok, lat = (170, 54, 142.0) if is_bal else (145, 44, 84.0)
+            runbook = (
+                spec.runbook_id
+                if (is_bal or spec.fast_runbook_id is None)
+                else spec.fast_runbook_id
+            )
+            return ProviderResponse(
+                output={
+                    "runbook_id": runbook,
+                    "rationale": spec.rationale,
+                    "confidence": spec.confidence,
+                    "proposed_tool_calls": [
+                        {"name": tc.name, "arguments": dict(tc.arguments)} for tc in spec.tool_calls
+                    ],
+                },
+                input_tokens=in_tok,
+                output_tokens=out_tok,
+                latency_ms=lat,
+                estimated_cost_usd=self._cost(request.model_id, in_tok, out_tok),
+                tool_calls=spec.tool_calls,
+            )
+        if request.stage is Stage.EXECUTE:
+            is_bal = request.tier is Tier.BALANCED
+            in_tok, out_tok, lat = (130, 34, 112.0) if is_bal else (105, 28, 68.0)
+            return ProviderResponse(
+                output={"summary": spec.exec_summary, "resolved": True},
+                input_tokens=in_tok,
+                output_tokens=out_tok,
+                latency_ms=lat,
+                estimated_cost_usd=self._cost(request.model_id, in_tok, out_tok),
+            )
+        is_frontier = request.tier is Tier.FRONTIER
+        in_tok, out_tok, lat = (220, 56, 285.0) if is_frontier else (175, 44, 150.0)
+        tier_note = "frontier" if is_frontier else "balanced"
+        return ProviderResponse(
+            output={
+                "verified": True,
+                "cited_runbook_id": spec.runbook_id,
+                "policy_verdicts_consistent": True,
+                "notes": f"Audit verified on {tier_note} Tier for {request.scenario_id}.",
+            },
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            latency_ms=lat,
+            estimated_cost_usd=self._cost(request.model_id, in_tok, out_tok),
+        )
+
+
+def estimate_dry_run(
+    *,
+    scenarios: Sequence[Scenario],
+    tier_models: TierModelMap,
+    pricing: Mapping[str, ModelPricing],
+    stub_specs: Mapping[str, StubSpec],
+    max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
+) -> DryRunEstimate:
+    """Run the real Harness with a counting provider to compute baseline and max-retry estimates."""
+    baseline_calls = 0
+    baseline_usd = 0.0
+    max_retry_calls = 0
+    max_retry_usd = 0.0
+    stub = OfflineStubProvider(pricing, stub_specs)
+
+    class _CountingProvider:
+        def invoke(self, request: StageRequest) -> ProviderResponse:
+            nonlocal baseline_calls, baseline_usd, max_retry_calls, max_retry_usd
+            call_worst = estimate_worst_case_cost_usd(
+                request=request, pricing=pricing, max_output_tokens=max_output_tokens
+            )
+            attempts_max = 1 + STAGE_MAX_RETRIES[request.stage]
+            baseline_calls += 1
+            baseline_usd = round(baseline_usd + call_worst, 10)
+            max_retry_calls += attempts_max
+            max_retry_usd = round(max_retry_usd + (call_worst * attempts_max), 10)
+            return stub.invoke(request)
+
+    harness = Harness(
+        provider=DeterministicFaultInjector(_CountingProvider(), stub_specs),
+        tier_models=tier_models,
+    )
+    for profile in RECORDING_PROFILES:
+        for scenario in scenarios:
+            harness.run(scenario, profile=profile)
+
+    return DryRunEstimate(
+        scenario_count=len(scenarios),
+        baseline_calls=baseline_calls,
+        baseline_usd=round(baseline_usd, 4),
+        max_retry_calls=max_retry_calls,
+        max_retry_usd=round(max_retry_usd, 4),
+    )
+
+
+type _EntryKey = tuple[str, Stage, Tier, str, str]
+type _RecordedStatus = Literal["missing", "succeeded", "failed"]
+
+
+def _probe_recorded_run(
+    existing: Cassette | None,
+    scenario: Scenario,
+    profile: AblationProfile,
+    tier_models: TierModelMap,
+) -> tuple[_RecordedStatus, frozenset[_EntryKey]]:
+    if existing is None:
+        return "missing", frozenset()
+    replay = CassetteReplayClient(existing)
+    consumed: set[_EntryKey] = set()
+
+    class _TrackingReplay:
+        def invoke(self, request: StageRequest) -> ProviderResponse:
+            consumed.add(
+                (
+                    request.scenario_id,
+                    request.stage,
+                    request.tier,
+                    request.model_id,
+                    compute_payload_hash(request.payload),
+                )
+            )
+            return replay.invoke(request)
+
+    try:
+        result = Harness(provider=_TrackingReplay(), tier_models=tier_models).run(
+            scenario, profile=profile
+        )
+    except CassetteReplayError:
+        return "missing", frozenset()
+    return ("succeeded" if result.succeeded else "failed"), frozenset(consumed)
+
+
+def _validate_resume_ledger(existing: Cassette, *, expected_source: str, path: Path) -> None:
+    if existing.source != expected_source:
+        raise ValueError(
+            f"Cannot --resume: existing ledger {path} has source={existing.source!r}, "
+            f"expected {expected_source!r}. Use a separate --output path."
+        )
+    allowed_provenances = {expected_source, "synthetic-fault"}
+    for entry in existing.entries:
+        if entry.provenance not in allowed_provenances:
+            raise ValueError(
+                f"Cannot --resume: existing ledger {path} contains entry with "
+                f"provenance={entry.provenance!r} (allowed: {sorted(allowed_provenances)})."
+            )
+
+
+def record_ledger(
+    *,
+    scenarios: Sequence[Scenario],
+    provider: ProviderClient,
+    tier_models: TierModelMap,
+    cassette_id: str,
+    source: str,
+    output_path: Path,
+    stub_specs: Mapping[str, StubSpec],
+    active_secrets: Sequence[str] = (),
+    profiles: Sequence[AblationProfile] = RECORDING_PROFILES,
+    resume: bool = False,
+    retry_failed: bool = False,
+) -> tuple[int, Path]:
+    """Record profiles with atomic per-Scenario checkpoints, strict --resume, and --retry-failed."""
+    if retry_failed and not resume:
+        raise ValueError("retry_failed=True requires resume=True")
+    existing: Cassette | None = None
+    if resume and output_path.is_file():
+        existing = load_cassette(output_path)
+        _validate_resume_ledger(existing, expected_source=source, path=output_path)
+
+    wrapped = DeterministicFaultInjector(provider, stub_specs)
+    recorder = CassetteRecorder(
+        provider=wrapped,
+        cassette_id=cassette_id,
+        source=source,
+        active_secrets=active_secrets,
+        initial_entries=existing.entries if existing is not None else (),
+    )
+    harness = Harness(provider=recorder, tier_models=tier_models)
+    skipped_ok, skipped_failed = 0, 0
+    for profile in profiles:
+        for scenario in scenarios:
+            status, consumed_keys = _probe_recorded_run(existing, scenario, profile, tier_models)
+            if status == "succeeded":
+                skipped_ok += 1
+                continue
+            if status == "failed":
+                if not retry_failed:
+                    skipped_failed += 1
+                    continue
+                recorder.drop_entries(
+                    lambda e, keys=consumed_keys: (
+                        (
+                            e.scenario_id,
+                            e.stage,
+                            e.tier,
+                            e.model_id,
+                            e.payload_hash or "",
+                        )
+                        in keys
+                    )
+                )
+            harness.run(scenario, profile=profile)
+            recorder.write_cassette(output_path)
+    cassette = recorder.write_cassette(output_path)
+    if skipped_ok or skipped_failed:
+        print(
+            f"Resumed {output_path}: skipped {skipped_ok} succeeded, {skipped_failed} failed "
+            "(pass --retry-failed with --resume to replace failed Scenarios)."
+        )
+    return len(cassette.entries), output_path
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Offline cost and call-count estimate via real Harness (zero network, zero API key).",
+    )
+    mode.add_argument(
+        "--offline-stub",
+        action="store_true",
+        help="Generate deterministic offline-stubbed Cassette via real sanitizing recorder.",
+    )
+    mode.add_argument(
+        "--live",
+        action="store_true",
+        help="Record live Gemini API responses using local GEMINI_API_KEY (<= $10 cap).",
+    )
+    parser.add_argument("--scenarios", type=Path, default=DEFAULT_SCENARIOS_PATH)
+    parser.add_argument("--fixtures", type=Path, default=DEFAULT_STUB_FIXTURES_PATH)
+    parser.add_argument("--output", type=Path, default=DEFAULT_CASSETTE_PATH)
+    parser.add_argument("--cassette-id", default=DEFAULT_CASSETTE_ID)
+    parser.add_argument("--fast-model", default=DEFAULT_TIER_MODELS.fast)
+    parser.add_argument("--balanced-model", default=DEFAULT_TIER_MODELS.balanced)
+    parser.add_argument("--frontier-model", default=DEFAULT_TIER_MODELS.frontier)
+    parser.add_argument("--pricing-file", type=Path, default=None)
+    parser.add_argument("--spend-cap", type=float, default=MAX_RECORDING_SPEND_CAP_USD)
+    parser.add_argument("--max-output-tokens", type=int, default=DEFAULT_MAX_OUTPUT_TOKENS)
+    parser.add_argument("--min-interval", type=float, default=0.0)
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Optional positive cap on number of Scenarios to process (e.g., --limit 1 canary).",
+    )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Resume from a checkpointed Cassette matching the active source.",
+    )
+    parser.add_argument(
+        "--retry-failed",
+        action="store_true",
+        help="With --resume, atomically replace previously recorded failed Scenarios.",
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if (
+        not math.isfinite(args.spend_cap)
+        or args.spend_cap <= 0.0
+        or args.spend_cap > MAX_RECORDING_SPEND_CAP_USD
+    ):
+        print(
+            f"Error: --spend-cap must be in (0, {MAX_RECORDING_SPEND_CAP_USD}], "
+            f"got {args.spend_cap}",
+            file=sys.stderr,
+        )
+        return 2
+    if args.limit is not None and args.limit <= 0:
+        print(f"Error: --limit must be a positive integer, got {args.limit}", file=sys.stderr)
+        return 2
+    if args.retry_failed and not args.resume:
+        print("Error: --retry-failed requires --resume.", file=sys.stderr)
+        return 2
+
+    pack = load_scenario_pack(args.scenarios)
+    scenarios = pack.scenarios[: args.limit] if args.limit is not None else pack.scenarios
+    stub_specs = load_stub_specs(args.fixtures)
+    tier_models = TierModelMap(
+        fast=args.fast_model,
+        balanced=args.balanced_model,
+        frontier=args.frontier_model,
+    )
+    pricing = load_pricing(args.pricing_file)
+
+    if args.dry_run:
+        est = estimate_dry_run(
+            scenarios=scenarios,
+            tier_models=tier_models,
+            pricing=pricing,
+            stub_specs=stub_specs,
+            max_output_tokens=args.max_output_tokens,
+        )
+        print(f"Scenario pack:        {pack.pack_id} ({est.scenario_count} Scenarios)")
+        print(
+            f"Baseline (0 retries): {est.baseline_calls} Stage calls, ${est.baseline_usd:.4f} USD"
+        )
+        print(
+            f"Max-retry worst-case: {est.max_retry_calls} Stage calls, "
+            f"${est.max_retry_usd:.4f} USD (hard cap: ${args.spend_cap:.2f} USD)"
+        )
+        print(
+            f"Tier models:          fast={tier_models.fast}, "
+            f"balanced={tier_models.balanced}, frontier={tier_models.frontier}"
+        )
+        print(f"Target ledger:        {args.output}")
+        if est.max_retry_usd > args.spend_cap:
+            print("Error: max-retry worst-case spend exceeds --spend-cap.", file=sys.stderr)
+            return 1
+        return 0
+
+    if args.offline_stub:
+        try:
+            count, out_path = record_ledger(
+                scenarios=scenarios,
+                provider=OfflineStubProvider(pricing, stub_specs),
+                tier_models=tier_models,
+                cassette_id=args.cassette_id,
+                source="offline-stubbed",
+                output_path=args.output,
+                stub_specs=stub_specs,
+                resume=args.resume,
+                retry_failed=args.retry_failed,
+            )
+        except ValueError as exc:
+            print(f"Resume error: {exc}", file=sys.stderr)
+            return 1
+        print(f"Recorded {count} sanitized offline-stubbed entries -> {out_path}")
+        return 0
+
+    try:
+        api_key, _base_url = validate_personal_api_env(os.environ)
+        client = GoogleGenAIClient(
+            pricing=pricing,
+            spend_cap_usd=args.spend_cap,
+            max_output_tokens=args.max_output_tokens,
+            min_interval_seconds=args.min_interval,
+            env=os.environ,
+        )
+        count, out_path = record_ledger(
+            scenarios=scenarios,
+            provider=client,
+            tier_models=tier_models,
+            cassette_id=args.cassette_id,
+            source="live-gemini-api",
+            output_path=args.output,
+            stub_specs=stub_specs,
+            active_secrets=(api_key,),
+            resume=args.resume,
+            retry_failed=args.retry_failed,
+        )
+    except (GenAIConfigError, ValueError) as exc:
+        print(f"Configuration/resume error: {exc}", file=sys.stderr)
+        return 1
+
+    print(
+        f"Recorded {count} sanitized live-gemini-api entries -> {out_path} "
+        f"(actual spend: ${client.spent_usd:.4f} / ${client.spend_cap_usd:.2f} USD)"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
