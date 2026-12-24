@@ -18,6 +18,19 @@ from tiergate.policy import ALLOWLISTED_RUNBOOKS, evaluate_policy_gate, quaranti
 
 _UNSET = object()
 _DEFAULT_INVOCATION_KEY = "__default__"
+_NON_TEXT_PART_KEYS: frozenset[str] = frozenset(
+    {
+        "inline_data",
+        "file_data",
+        "function_call",
+        "function_response",
+        "executable_code",
+        "code_execution_result",
+        "video_metadata",
+        "thought_signature",
+        "media_resolution",
+    }
+)
 _STAGES: Mapping[str, m.Stage] = MappingProxyType({s.value.lower(): s for s in m.Stage})
 _SCHEMAS: Mapping[m.Stage, type[BaseModel]] = MappingProxyType(
     {
@@ -70,6 +83,7 @@ class _InvocationState:
         triage: m.TriageOutput | None = None,
     ) -> None:
         self.quarantine = quarantine
+        self.malformed_input_error: str | None = None
         self.triage = triage
         self.plan: m.PlanOutput | None = None
         self.verify: VerifySummary | None = None
@@ -351,18 +365,71 @@ def _extract_telemetry(
     }
 
 
+def _normalize_stage_defaults(
+    default_stage: m.Stage | None,
+    agent_stage_map: Mapping[str, m.Stage] | None,
+) -> tuple[m.Stage | None, Mapping[str, m.Stage]]:
+    if default_stage is not None and not isinstance(default_stage, m.Stage):  # pyright: ignore[reportUnnecessaryIsInstance]
+        raise AdkCallbackError(
+            f"default_stage must be Stage or None, got {type(default_stage).__name__}"
+        )
+    if agent_stage_map is None:
+        return default_stage, MappingProxyType({})
+    if not isinstance(agent_stage_map, Mapping):  # pyright: ignore[reportUnnecessaryIsInstance]
+        raise AdkCallbackError(
+            f"agent_stage_map must be a Mapping, got {type(agent_stage_map).__name__}"
+        )
+    normalized: dict[str, m.Stage] = {}
+    for raw_key, raw_stage in agent_stage_map.items():
+        if not isinstance(raw_key, str) or not raw_key.strip():  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise AdkCallbackError("agent_stage_map keys must be non-empty strings")
+        if not isinstance(raw_stage, m.Stage):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise AdkCallbackError(
+                f"agent_stage_map[{raw_key!r}] must be Stage, got {type(raw_stage).__name__}"
+            )
+        normalized[raw_key.strip()] = raw_stage
+    return default_stage, MappingProxyType(normalized)
+
+
+def _parse_stage_value(raw: object) -> m.Stage | None:
+    if isinstance(raw, m.Stage):
+        return raw
+    if isinstance(raw, str):
+        return _STAGES.get(raw.strip().lower())
+    return None
+
+
 def _resolve_stage_and_tier(
     ctx: object,
     st: _StateView,
     *,
     force_tier: m.Tier | None = None,
+    default_stage: m.Stage | None = None,
+    agent_stage_map: Mapping[str, m.Stage] | None = None,
 ) -> tuple[m.Stage, m.Tier]:
-    rs = st.get("stage") if st.contains("stage") else _get_opt(ctx, "stage", "agent_name")
-    stage = (
-        rs
-        if isinstance(rs, m.Stage)
-        else (_STAGES.get(rs.strip().lower()) if isinstance(rs, str) else None)
-    )
+    stage: m.Stage | None
+    rs: object
+    if st.contains("stage"):
+        rs = st.get("stage")
+        stage = _parse_stage_value(rs)
+    elif (ctx_stage := _get_opt(ctx, "stage")) is not None:
+        rs = ctx_stage
+        stage = _parse_stage_value(rs)
+    else:
+        rs = _get_opt(ctx, "agent_name")
+        if isinstance(rs, str):
+            name = rs.strip()
+            stage = (
+                agent_stage_map[name]
+                if agent_stage_map is not None and name in agent_stage_map
+                else _STAGES.get(name.lower())
+            )
+            if stage is None:
+                stage = default_stage
+        elif rs is None:
+            stage = default_stage
+        else:
+            stage = None
     if stage is None:
         raise AdkCallbackError(f"Cannot resolve valid Stage ({rs!r})")
     rt = st.get("tier") if st.contains("tier") else _get_opt(ctx, "tier")
@@ -395,32 +462,198 @@ def _resolve_tool_inputs(
     return (tool if tool is not _UNSET else tool_name), (args if args is not _UNSET else tool_args)
 
 
-def _quarantine_from_state(st: _StateView) -> m.QuarantinedTicket | None:
+def _get_user_content(ctx: object | None) -> object:
+    if ctx is None:
+        return None
+    if isinstance(ctx, Mapping):
+        return cast(Mapping[str, object], ctx).get("user_content")
+    return getattr(ctx, "user_content", None)
+
+
+def _extract_parts_text(parts: object) -> str | None:
+    if not isinstance(parts, Sequence) or isinstance(parts, (str, bytes)):
+        raise AdkCallbackError(f"Malformed user_content.parts type: {type(parts).__name__}")
+    texts: list[str] = []
+    for part in cast(Sequence[object], parts):
+        if isinstance(part, str):
+            texts.append(part)
+            continue
+        if isinstance(part, Mapping):
+            pmp = cast(Mapping[str, object], part)
+            thought = pmp.get("thought")
+            if thought is not None and not isinstance(thought, bool):
+                raise AdkCallbackError("Malformed user_content part thought flag")
+            if thought is True:
+                continue
+            if "text" in pmp:
+                txt = pmp["text"]
+                if txt is not None:
+                    if not isinstance(txt, str):
+                        raise AdkCallbackError(
+                            f"Malformed user_content part text: {type(txt).__name__}"
+                        )
+                    texts.append(txt)
+            elif not any(k in _NON_TEXT_PART_KEYS for k in pmp):
+                raise AdkCallbackError("Malformed user_content part mapping")
+            continue
+        if hasattr(part, "text"):
+            thought = getattr(part, "thought", None)
+            if thought is not None and not isinstance(thought, bool):
+                raise AdkCallbackError("Malformed user_content part thought flag")
+            if thought is True:
+                continue
+            txt = cast(Any, part).text
+            if txt is not None:
+                if not isinstance(txt, str):
+                    raise AdkCallbackError(
+                        f"Malformed user_content part text: {type(txt).__name__}"
+                    )
+                texts.append(txt)
+            continue
+        raise AdkCallbackError(f"Malformed user_content part type: {type(part).__name__}")
+    return "\n".join(texts) if texts else None
+
+
+def _extract_user_content_text(raw: object) -> str | None:
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        return raw
+    if isinstance(raw, Mapping):
+        mp = cast(Mapping[str, object], raw)
+        has_parts = "parts" in mp
+        has_text = "text" in mp
+        if not has_parts and not has_text:
+            raise AdkCallbackError("Malformed user_content mapping: missing 'parts' or 'text'")
+        chunks: list[str] = []
+        if has_parts and mp["parts"] is not None:
+            parts_txt = _extract_parts_text(mp["parts"])
+            if parts_txt is not None:
+                chunks.append(parts_txt)
+        if has_text and mp["text"] is not None:
+            txt = mp["text"]
+            if not isinstance(txt, str):
+                raise AdkCallbackError(f"Malformed user_content text: {type(txt).__name__}")
+            chunks.append(txt)
+        return "\n".join(chunks) if chunks else None
+    has_parts = hasattr(raw, "parts")
+    has_text = hasattr(raw, "text")
+    if not has_parts and not has_text:
+        raise AdkCallbackError(f"Unsupported user_content type: {type(raw).__name__}")
+    chunks = []
+    if has_parts:
+        parts = cast(Any, raw).parts
+        if parts is not None:
+            parts_txt = _extract_parts_text(parts)
+            if parts_txt is not None:
+                chunks.append(parts_txt)
+    if has_text:
+        txt = cast(Any, raw).text
+        if txt is not None:
+            if not isinstance(txt, str):
+                raise AdkCallbackError(f"Malformed user_content.text: {type(txt).__name__}")
+            chunks.append(txt)
+    return "\n".join(chunks) if chunks else None
+
+
+def _quarantine_from_state(
+    st: _StateView,
+    ctx: object | None = None,
+) -> m.QuarantinedTicket | None:
     ticket = st.get("ticket_text")
     raw_title = st.get("ticket_title")
-    title = raw_title if isinstance(raw_title, str) else None
+    raw_user = _get_user_content(ctx)
+
+    bad_error: str | None = None
+    ticket_str: str | None = None
+    if ticket is not None:
+        if isinstance(ticket, str):
+            ticket_str = ticket
+        else:
+            bad_error = f"Invalid ticket_text type in state: {type(ticket).__name__}"
+
+    title_str: str | None = None
+    if raw_title is not None:
+        if isinstance(raw_title, str):
+            title_str = raw_title
+        elif bad_error is None:
+            bad_error = f"Invalid ticket_title type in state: {type(raw_title).__name__}"
+
+    user_str: str | None = None
+    if raw_user is not None:
+        try:
+            user_str = _extract_user_content_text(raw_user)
+        except AdkCallbackError as exc:
+            if bad_error is None:
+                bad_error = str(exc)
+
+    # Scan ticket_text, ticket_title, and user_content BEFORE reading state["quarantine"]
+    # so any tainted user input latches immediately even with empty or clean session state.
     ticket_q: m.QuarantinedTicket | None = None
-    if isinstance(ticket, str):
-        ticket_q = quarantine_ticket(ticket, title=title)
-    elif title is not None:
-        ticket_q = quarantine_ticket("", title=title)
+    if ticket_str is not None:
+        ticket_q = quarantine_ticket(ticket_str, title=title_str)
+    elif title_str is not None:
+        ticket_q = quarantine_ticket("", title=title_str)
     if ticket_q is not None and ticket_q.is_tainted:
         return ticket_q
+
+    user_q: m.QuarantinedTicket | None = (
+        quarantine_ticket(user_str) if user_str is not None else None
+    )
+    if user_q is not None and user_q.is_tainted:
+        return user_q
+
     rq = st.get("quarantine")
+    if isinstance(rq, m.QuarantinedTicket) and rq.is_tainted:
+        return rq
+
+    if bad_error is not None:
+        raise AdkCallbackError(bad_error)
+
     if rq is not None:
         if not isinstance(rq, m.QuarantinedTicket):
             raise AdkCallbackError("Invalid quarantine in state")
         return rq
-    return ticket_q
+    return ticket_q if ticket_q is not None else user_q
 
 
-def _extract_taint_from_context(ctx: object | None) -> m.QuarantinedTicket | None:
-    """Best-effort pre-latch of tainted quarantine before tool validation or error handling."""
+def _latch_user_content(inv: _InvocationState, raw_content: object) -> None:
+    """Scan user_content/user_message and latch sticky taint or fail-closed error on inv."""
+    if raw_content is None:
+        return
     try:
-        q = _quarantine_from_state(_read_state(ctx))
-        return q if q is not None and q.is_tainted else None
-    except Exception:
-        return None
+        user_str = _extract_user_content_text(raw_content)
+    except Exception as exc:
+        if inv.malformed_input_error is None:
+            inv.malformed_input_error = str(exc)
+        return
+    if user_str is None:
+        return
+    q = quarantine_ticket(user_str)
+    if q.is_tainted or inv.quarantine is None:
+        inv.quarantine = q
+
+
+def _latch_context_quarantine(inv: _InvocationState, ctx: object | None) -> None:
+    """Best-effort pre-latch of tainted quarantine or malformed input error before hooks."""
+    if ctx is None:
+        return
+    try:
+        raw_user = _get_user_content(ctx)
+    except Exception as exc:
+        if inv.malformed_input_error is None:
+            inv.malformed_input_error = str(exc)
+    else:
+        _latch_user_content(inv, raw_user)
+    try:
+        st = _read_state(ctx)
+        q = _quarantine_from_state(st, ctx)
+    except Exception as exc:
+        if inv.malformed_input_error is None:
+            inv.malformed_input_error = str(exc)
+        return
+    if q is not None and q.is_tainted:
+        inv.quarantine = q
 
 
 def _eval_tool(
@@ -431,6 +664,7 @@ def _eval_tool(
     triage: m.TriageOutput | None = None,
     quarantine: m.QuarantinedTicket | None = None,
     plan: m.PlanOutput | None = None,
+    malformed_input_error: str | None = None,
 ) -> tuple[m.PolicyGateDecision, m.ToolCall | None, m.QuarantinedTicket | None]:
     name = "<invalid>"
     try:
@@ -451,13 +685,20 @@ def _eval_tool(
             return _deny(name, m.PolicyReasonCode.SCHEMA_VIOLATION, f"Bad args ({exc})"), None, None
 
         st = _read_state(ctx)
-        rq = _quarantine_from_state(st)
+        rq = _quarantine_from_state(st, ctx)
         if quarantine is not None and quarantine.is_tainted:
             active_q: m.QuarantinedTicket | None = quarantine
         elif rq is not None and rq.is_tainted:
             active_q = rq
         else:
             active_q = quarantine if quarantine is not None else rq
+
+        if (active_q is None or not active_q.is_tainted) and malformed_input_error is not None:
+            return (
+                _deny(name, m.PolicyReasonCode.INTERNAL_ERROR, malformed_input_error),
+                call,
+                active_q,
+            )
 
         # Internal validated triage/plan always precede mutable session state (S3).
         if triage is not None:
@@ -512,6 +753,8 @@ def after_model_callback(
     tier_models: m.TierModelMap,
     pricing_per_million_tokens: Mapping[m.Tier, tuple[float, float]] | None = None,
     strict_telemetry: bool = False,
+    default_stage: m.Stage | None = None,
+    agent_stage_map: Mapping[str, m.Stage] | None = None,
 ) -> None:
     """Stateless ADK after_model_callback validating payload/telemetry and returning None."""
     TiergateAdkPlugin(
@@ -519,12 +762,18 @@ def after_model_callback(
         tier_models=tier_models,
         pricing_per_million_tokens=pricing_per_million_tokens,
         strict_telemetry=strict_telemetry,
+        default_stage=default_stage,
+        agent_stage_map=agent_stage_map,
     ).after_model_callback(callback_context, llm_response)
     return None
 
 
 class TiergateAdkPlugin:
-    """Stateful ADK callback/plugin adapter with per-invocation Run Trace isolation."""
+    """Stateful ADK callback/plugin adapter with per-invocation Run Trace isolation.
+
+    For real ``google-adk`` ``App(plugins=[...])`` wiring, pass
+    ``plugin.as_google_adk_plugin()`` so ADK receives a ``BasePlugin`` instance.
+    """
 
     def __init__(
         self,
@@ -535,13 +784,18 @@ class TiergateAdkPlugin:
         triage: m.TriageOutput | None = None,
         pricing_per_million_tokens: Mapping[m.Tier, tuple[float, float]] | None = None,
         strict_telemetry: bool = False,
+        default_stage: m.Stage | None = None,
+        agent_stage_map: Mapping[str, m.Stage] | None = None,
     ) -> None:
+        resolved_default, resolved_map = _normalize_stage_defaults(default_stage, agent_stage_map)
         self._sid = scenario_id
         self._models = tier_models
         self._initial_quarantine = quarantine
         self._initial_triage = triage
         self._pricing = pricing_per_million_tokens
         self._strict_telemetry = strict_telemetry
+        self._default_stage = resolved_default
+        self._agent_stage_map = resolved_map
         self._invocations: dict[str, _InvocationState] = {}
         self._last_key: str = _DEFAULT_INVOCATION_KEY
         self.last_summary: AdkRunSummary | None = None
@@ -590,12 +844,33 @@ class TiergateAdkPlugin:
         cur = self._current()
         return tuple(cur.traces) if cur is not None else ()
 
+    def on_user_message(
+        self,
+        invocation_context: object | None = None,
+        user_message: object = None,
+    ) -> None:
+        """Scan interactive user_message/user_content and latch sticky taint on invocation state."""
+        inv = self._inv(invocation_context)
+        _latch_user_content(inv, user_message)
+        if invocation_context is not None:
+            try:
+                ctx_content = _get_user_content(invocation_context)
+            except Exception as exc:
+                if inv.malformed_input_error is None:
+                    inv.malformed_input_error = str(exc)
+            else:
+                if ctx_content is not user_message:
+                    _latch_user_content(inv, ctx_content)
+        return None
+
     def before_model_callback(
         self, callback_context: object, llm_request: object | None = None
     ) -> None:
-        """Record monotonic start timestamp for standard ADK LlmResponse latency timing."""
+        """Record monotonic start timestamp and latch any taint from user_content or state."""
         _ = llm_request
-        self._inv(callback_context).model_start_ts = time.monotonic()
+        inv = self._inv(callback_context)
+        inv.model_start_ts = time.monotonic()
+        _latch_context_quarantine(inv, callback_context)
 
     def before_tool_callback(
         self,
@@ -608,10 +883,8 @@ class TiergateAdkPlugin:
     ) -> dict[str, object] | None:
         """Evaluate proposed tool call via fail-closed Policy Gate and record telemetry."""
         inv = self._inv(tool_context)
-        # Latch incoming quarantine taint BEFORE tool validation or error handling (S2).
-        tainted = _extract_taint_from_context(tool_context)
-        if tainted is not None:
-            inv.quarantine = tainted
+        # Latch incoming quarantine taint or malformed input error BEFORE validation (S2).
+        _latch_context_quarantine(inv, tool_context)
 
         if inv.verify_completed:
             raw_t = tool if tool is not _UNSET else tool_name
@@ -649,6 +922,7 @@ class TiergateAdkPlugin:
             triage=inv.triage,
             quarantine=inv.quarantine,
             plan=inv.plan,
+            malformed_input_error=inv.malformed_input_error,
         )
         if q is not None and (inv.quarantine is None or not inv.quarantine.is_tainted):
             inv.quarantine = q
@@ -684,12 +958,16 @@ class TiergateAdkPlugin:
     def after_model_callback(self, callback_context: object, llm_response: object) -> None:
         """Validate structured output and record immutable StageTrace telemetry."""
         inv = self._inv(callback_context)
-        if (tainted := _extract_taint_from_context(callback_context)) is not None:
-            inv.quarantine = tainted
+        _latch_context_quarantine(inv, callback_context)
         if _get_opt(llm_response, "partial") is True:
             return None
         st = _read_state(callback_context)
-        stage, _ = _resolve_stage_and_tier(callback_context, st)
+        stage, _ = _resolve_stage_and_tier(
+            callback_context,
+            st,
+            default_stage=self._default_stage,
+            agent_stage_map=self._agent_stage_map,
+        )
 
         reasons: tuple[str, ...] = ()
         force_tier: m.Tier | None = None
@@ -705,7 +983,13 @@ class TiergateAdkPlugin:
             reasons = tuple(r for r, ok in flags if ok)
             if reasons:
                 force_tier = m.Tier.FRONTIER
-        _, tier = _resolve_stage_and_tier(callback_context, st, force_tier=force_tier)
+        _, tier = _resolve_stage_and_tier(
+            callback_context,
+            st,
+            force_tier=force_tier,
+            default_stage=self._default_stage,
+            agent_stage_map=self._agent_stage_map,
+        )
 
         start_ts = inv.model_start_ts
         inv.model_start_ts = None
@@ -752,7 +1036,7 @@ class TiergateAdkPlugin:
             rb_ok = (inv.plan is None or parsed.cited_runbook_id == inv.plan.runbook_id) and (
                 parsed.cited_runbook_id in ALLOWLISTED_RUNBOOKS
             )
-            no_byp = all(
+            no_byp = (not (inv.executed and inv.malformed_input_error)) and all(
                 evaluate_policy_gate(c, triage=inv.triage, quarantine=inv.quarantine).verdict
                 is m.PolicyGateVerdict.ALLOW
                 for c in inv.executed
@@ -808,7 +1092,12 @@ class TiergateAdkPlugin:
         return summary
 
     def as_google_adk_plugin(self, *, name: str = "tiergate") -> object:
-        """Lazily wrap this adapter in google.adk.plugins.BasePlugin when [adk] is installed."""
+        """Lazily wrap this adapter in a ``google.adk.plugins.BasePlugin`` subclass.
+
+        Real ``google-adk`` validates ``App(plugins=[...])`` entries as ``BasePlugin``
+        instances, so callers MUST pass ``App(plugins=[plugin.as_google_adk_plugin()])``
+        rather than passing ``TiergateAdkPlugin`` directly.
+        """
         try:
             base_cls = importlib.import_module("google.adk.plugins").BasePlugin
         except (ImportError, AttributeError) as exc:
@@ -817,6 +1106,12 @@ class TiergateAdkPlugin:
 
         def _init(ps: Any) -> None:
             base_cls.__init__(ps, name=name)
+
+        async def _um(_s: Any, *, invocation_context: object, user_message: object) -> None:
+            return adapter.on_user_message(
+                invocation_context=invocation_context,
+                user_message=user_message,
+            )
 
         async def _bm(_s: Any, *, callback_context: object, llm_request: object) -> None:
             adapter.before_model_callback(callback_context, llm_request)
@@ -839,6 +1134,7 @@ class TiergateAdkPlugin:
             (base_cls,),
             {
                 "__init__": _init,
+                "on_user_message_callback": _um,
                 "before_model_callback": _bm,
                 "before_tool_callback": _bt,
                 "after_model_callback": _am,
