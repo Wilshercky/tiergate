@@ -1,3 +1,4 @@
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -130,3 +131,29 @@ def test_allowed_doc_paths_skip_forbidden_terms_only(tmp_path: Path, rel_path: s
     leak_result = _run_guard(tmp_path, doc)
     assert leak_result.returncode != 0
     assert ":2:" in leak_result.stderr
+
+
+def test_default_discovery_scans_untracked_files_and_skips_gitignored(tmp_path: Path) -> None:
+    git_bin = shutil.which("git")
+    assert git_bin is not None
+    subprocess.run([git_bin, "init", "-q"], cwd=tmp_path, check=True)  # noqa: S603
+
+    (tmp_path / ".gitignore").write_text("ignored_secret.txt\n", encoding="utf-8")
+    synthetic_key = "AIza" + "A1b2C" * 7
+    (tmp_path / "ignored_secret.txt").write_text(f"token = '{synthetic_key}'\n", encoding="utf-8")
+
+    ignored_only = _run_guard(tmp_path)
+    assert ignored_only.returncode == 0
+    assert ignored_only.stderr == ""
+
+    forbidden = "use " + "vertex" + "ai client"
+    (tmp_path / "untracked_draft.py").write_text(
+        f"token = '{synthetic_key}'\n# {forbidden}\n",
+        encoding="utf-8",
+    )
+
+    result = _run_guard(tmp_path)
+    assert result.returncode != 0
+    assert "untracked_draft.py:1:" in result.stderr
+    assert "untracked_draft.py:2:" in result.stderr
+    assert "ignored_secret.txt" not in result.stderr

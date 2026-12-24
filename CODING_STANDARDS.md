@@ -14,7 +14,7 @@ Use the canonical domain terms in code, types, tests, and docs. Replace avoided 
 | `Scenario` | test case, fixture, prompt |
 | `Run Trace` | log, transcript |
 | `Cassette` | mock, snapshot |
-| `Ablation Profile` | variant, experiment, config |
+| `Ablation Profile` | variant, experiment, config (only as an `Ablation Profile` synonym; declarative `Tier` model-mapping configuration is allowed) |
 
 ## Architecture Invariants (`ADR-0001`, `ADR-0002`)
 
@@ -26,7 +26,7 @@ Use the canonical domain terms in code, types, tests, and docs. Replace avoided 
 ## Boundaries & Fail-Closed Defaults
 
 - **Fail-closed `Policy Gate`**: Return `deny` or `require_approval` whenever tool arguments, schemas, or permissions are missing, malformed, or ambiguous. Only explicitly validated tool calls return `allow`.
-- **Frozen boundary models**: Define boundary payloads (`Scenario`, `Run Trace`, `Policy Gate` verdicts, `Cassette` entries, `Ablation Profile`) as frozen Pydantic v2 models (`ConfigDict(frozen=True)`) validated at ingestion.
+- **Deep-immutable boundary payloads**: Validate boundary payloads (`Scenario`, `Run Trace`, `Policy Gate` verdicts, `Cassette` entries, `Ablation Profile`) at ingestion and freeze nested containers (`tuple`, read-only mappings) so `RunTrace` and `Cassette` never share mutable `dict` or `list` references.
 - **Bounded fault handling**: Cap provider retry loops (`429` and malformed JSON) with explicit limits and record retry counts in the `Run Trace`.
 
 ## Single Testing Seam
