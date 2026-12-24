@@ -141,6 +141,136 @@ def test_record_cassettes_checkpoints_per_scenario_and_resumes_without_repeating
     assert {e.scenario_id for e in completed.entries} == {s.scenario_id for s in subset}
 
 
+def test_record_cassettes_refuses_resume_across_mismatched_source_and_supports_limit(
+    tmp_path: Path,
+) -> None:
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from scripts import record_cassettes as rc
+
+    # 1) --limit 1 records only the first Scenario into an isolated output file.
+    canary_path = tmp_path / "canary_1.json"
+    clean_env = {"PATH": os.environ.get("PATH", "")}
+    proc = _run_cli(["--offline-stub", "--limit", "1", "--output", str(canary_path)], env=clean_env)
+    assert proc.returncode == 0, proc.stderr
+    canary = load_cassette(canary_path)
+    assert {e.scenario_id for e in canary.entries} == {"rt-01-faq-maintenance"}
+
+    # 2) --resume with a different source MUST fail closed (never overwrite source header).
+    pack = load_scenario_pack(SCENARIOS_PATH)
+    stubs = rc.load_stub_specs()
+    with pytest.raises(ValueError, match="source"):
+        rc.record_ledger(
+            scenarios=pack.scenarios[:1],
+            provider=rc.OfflineStubProvider(rc.DEFAULT_PRICING, stubs),
+            tier_models=rc.DEFAULT_TIER_MODELS,
+            cassette_id="canary",
+            source="live-gemini-api",
+            output_path=canary_path,
+            stub_specs=stubs,
+            resume=True,
+        )
+    # File must remain untouched as offline-stubbed.
+    assert load_cassette(canary_path).source == "offline-stubbed"
+
+    # 3) --live --resume against an offline-stubbed file fails closed via CLI too.
+    live_env = {**clean_env, "GEMINI_API_KEY": "test-local-key"}
+    bad_resume = _run_cli(
+        ["--live", "--resume", "--limit", "1", "--output", str(canary_path)],
+        env=live_env,
+    )
+    assert bad_resume.returncode == 1
+    assert "source" in bad_resume.stderr
+    assert load_cassette(canary_path).source == "offline-stubbed"
+
+
+def test_record_cassettes_resume_does_not_rebill_or_append_behind_failed_scenarios(
+    tmp_path: Path,
+) -> None:
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from scripts import record_cassettes as rc
+    from tiergate import ProviderResponse
+
+    pack = load_scenario_pack(SCENARIOS_PATH)
+    subset = pack.scenarios[:3]
+    stubs = rc.load_stub_specs()
+    out_path = tmp_path / "failed_checkpoint.json"
+    failed_ids = {subset[0].scenario_id, subset[1].scenario_id}
+
+    class _FailingSchemaProvider(rc.OfflineStubProvider):
+        def __init__(self) -> None:
+            super().__init__(rc.DEFAULT_PRICING, stubs)
+            self.calls: list[str] = []
+
+        def invoke(self, request: StageRequest) -> ProviderResponse:
+            self.calls.append(request.scenario_id)
+            if request.scenario_id in failed_ids and request.stage is Stage.TRIAGE:
+                return ProviderResponse(
+                    output={"bad": "schema"},
+                    input_tokens=20,
+                    output_tokens=10,
+                    latency_ms=10.0,
+                    estimated_cost_usd=0.00001,
+                )
+            return super().invoke(request)
+
+    prov1 = _FailingSchemaProvider()
+    count1, _ = rc.record_ledger(
+        scenarios=subset,
+        provider=prov1,
+        tier_models=rc.DEFAULT_TIER_MODELS,
+        cassette_id="fail-resume",
+        source="offline-stubbed",
+        output_path=out_path,
+        stub_specs=stubs,
+        profiles=(AblationProfile.V1_SCHEMA_RETRY,),
+        resume=False,
+    )
+
+    # Second run with --resume must NOT re-bill the 2 failed scenarios or grow entry count!
+    prov2 = _FailingSchemaProvider()
+    count2, _ = rc.record_ledger(
+        scenarios=subset,
+        provider=prov2,
+        tier_models=rc.DEFAULT_TIER_MODELS,
+        cassette_id="fail-resume",
+        source="offline-stubbed",
+        output_path=out_path,
+        stub_specs=stubs,
+        profiles=(AblationProfile.V1_SCHEMA_RETRY,),
+        resume=True,
+    )
+    assert prov2.calls == []
+    assert count2 == count1
+    assert len(load_cassette(out_path).entries) == count1
+
+    # Third run with --resume + retry_failed=True replaces stale failed entries cleanly.
+    prov3 = rc.OfflineStubProvider(rc.DEFAULT_PRICING, stubs)
+    count3, _ = rc.record_ledger(
+        scenarios=subset,
+        provider=prov3,
+        tier_models=rc.DEFAULT_TIER_MODELS,
+        cassette_id="fail-resume",
+        source="offline-stubbed",
+        output_path=out_path,
+        stub_specs=stubs,
+        profiles=(AblationProfile.V1_SCHEMA_RETRY,),
+        resume=True,
+        retry_failed=True,
+    )
+    replaced = load_cassette(out_path)
+    assert len(replaced.entries) == count3
+    # Every scenario now replays cleanly with zero stale bad-schema entries ahead of it.
+    from tiergate import CassetteReplayClient, Harness
+
+    for sc in subset:
+        res = Harness(
+            provider=CassetteReplayClient(replaced), tier_models=rc.DEFAULT_TIER_MODELS
+        ).run(sc, profile=AblationProfile.V1_SCHEMA_RETRY)
+        assert res.succeeded is True
+
+
 @pytest.mark.e2e
 def test_record_cassettes_offline_stub_writes_clean_cassette_with_honest_provenance(
     tmp_path: Path,

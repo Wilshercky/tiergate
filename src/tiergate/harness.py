@@ -202,7 +202,7 @@ class Harness:
             except ProviderMalformedJsonError as exc:
                 latency += exc.latency_ms
                 last_err = f"malformed_json: {exc}"
-                if retry_schema_faults and attempt < max_retries:
+                if exc.retryable and retry_schema_faults and attempt < max_retries:
                     retries += 1
                     continue
                 break

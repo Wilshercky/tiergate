@@ -6,7 +6,7 @@ import json
 import os
 import re
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import cast
 from urllib.parse import quote
@@ -26,18 +26,20 @@ _S_PBLK = re.compile(
 )
 _S_PHDR = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
 _S_TOK = re.compile(r"\b(?:AIza[0-9A-Za-z_-]{10,}|sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{10,})")
-_S_AUTH = re.compile(r"(?i)\b(Bearer|Basic)\s+(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{4,}")
+_S_AUTH = re.compile(r"(?i)\b(Bearer|Basic)\s+(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{12,}")
 _S_QRY = re.compile(
     r"(?i)([?&](?:key|api[_-]?key|token|access_token)=)(?!\[REDACTED\])([^&\s\"'<>]+)"
 )
 _S_KN = (
     r"authorization|x-(?:goog-)?api-key|api[_-]?key|gemini_api_key|"
-    r"client_secret|access_token|secret|token|password"
+    r"client_secret|access_token|private_key|secret|token|password"
 )
-_S_QUO = re.compile(rf"""(?i)(["'])({_S_KN})\1(\s*[:=]\s*)(["'])([^"']*)(["']?)""")
+_S_QUO = re.compile(
+    rf"""(?i)(\\?)(["'])({_S_KN})\1\2(\s*[:=]\s*)(\1\2)((?:(?!\1\2)[^"'])*)(\1\2)?"""
+)
 _S_INL = re.compile(rf"(?i)\b({_S_KN})(\s*[:=]\s*)([^\s,}}\"']+)")
 _S_KEY = re.compile(
-    rf"^(?:{_S_KN}|apikey|(?:refresh|id|auth|bearer)_token|private_key|passwd|"
+    rf"^(?:{_S_KN}|apikey|(?:refresh|id|auth|bearer)_token|passwd|"
     r"credentials?|(?:set-)?cookie)$|(?:[_-](?:secret|api[_-]?key|token|password))$",
     re.I,
 )
@@ -48,13 +50,14 @@ _X_SIGS = (
     ("provider-token", re.compile(r"(?:sk-[\w-]{8,}|gh[po]_[A-Za-z0-9]{10,}|ya29\.[\w.-]{8,})")),
     ("slack-token", re.compile(r"xox[baprs]-[A-Za-z0-9-]{8,}")),
     ("private-key", re.compile(r"-----\s*BEGIN [A-Z0-9 ]*PRIVATE KEY\s*-----")),
-    ("bearer-token", re.compile(r"(?i)\bBearer\s+(?!\[REDACTED\])[^\s\"',}]+")),
-    ("basic-auth", re.compile(r"(?i)\bBasic\s+(?!\[REDACTED\])[A-Za-z0-9+/=]{6,}")),
+    ("bearer-token", re.compile(r"(?i)\bBearer\s+(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{12,}")),
+    ("basic-auth", re.compile(r"(?i)\bBasic\s+(?!\[REDACTED\])[A-Za-z0-9+/=]{12,}")),
     ("query-secret", re.compile(r"(?i)[?&](?:key|api[_-]?key|token|secret)=(?!\[REDACTED\])\S+")),
 )
 _X_KV = re.compile(
-    r"""(?i)(?:["']?(?:authorization|x-(?:goog-)?api-key|api[_-]?key|gemini_api_key|"""
-    r"""client_secret|access_token|secret|token|password)["']?\s*[:=]\s*)(["']?)([^"'\s,}]+)"""
+    r"""(?i)(?:\\?["']?(?:authorization|x-(?:goog-)?api-key|api[_-]?key|gemini_api_key|"""
+    r"""client_secret|access_token|private_key|secret|token|password)\\?["']?\s*[:=]\s*)"""
+    r"""(?:\\?["'])?([^"'\\\s,}]+)"""
 )
 _X_KEY = re.compile(
     r"(?:authorization|api[_-]?key|apikey|secret|private_key|passw(?:or)?d|"
@@ -85,9 +88,10 @@ def sanitize_text(text: str, *, active_secrets: Sequence[str] = ()) -> str:
     out = _S_QRY.sub(r"\1[REDACTED]", out)
 
     def _sub_q(x: re.Match[str]) -> str:
-        if not x.group(5) or x.group(5) in _SAFE:
+        if not x.group(6) or x.group(6) in _SAFE:
             return x.group(0)
-        return f"{x.group(1)}{x.group(2)}{x.group(1)}{x.group(3)}{x.group(4)}{_R}{x.group(6)}"
+        q, close = f"{x.group(1)}{x.group(2)}", x.group(7) or ""
+        return f"{q}{x.group(3)}{q}{x.group(4)}{x.group(5)}{_R}{close}"
 
     out = _S_QUO.sub(_sub_q, out)
     return _S_INL.sub(
@@ -129,7 +133,7 @@ def scan_for_secrets(value: object, *, forbidden_secrets: Sequence[str] = ()) ->
                 found.append(f"{path}: [active-secret] active credential")
             found.extend(f"{path}: [{lbl}] pattern" for lbl, p in _X_SIGS if p.search(node))
             for mt in _X_KV.finditer(node):
-                if mt.group(2) not in _SAFE and mt.group(2).lower() not in {"bearer", "basic"}:
+                if mt.group(1) not in _SAFE and mt.group(1).lower() not in {"bearer", "basic"}:
                     found.append(f"{path}: [sensitive-header] unredacted")
         elif isinstance(node, Mapping):
             for k, v in cast(Mapping[object, object], node).items():
@@ -161,6 +165,12 @@ class CassetteRecorder:
     ) -> None:
         self._provider, self._cid, self._source = provider, cassette_id, source
         self._secrets, self._entries = tuple(active_secrets), list(initial_entries)
+
+    def drop_entries(self, predicate: Callable[[cas.CassetteEntry], bool]) -> int:
+        kept = [e for e in self._entries if not predicate(e)]
+        dropped = len(self._entries) - len(kept)
+        self._entries = kept
+        return dropped
 
     def _add(
         self,

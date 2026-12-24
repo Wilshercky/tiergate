@@ -28,6 +28,21 @@ _AI_STUDIO_HOST, _RETRYABLE = (
     frozenset({429, 500, 502, 503, 504}),
 )
 _THINKING = MappingProxyType({m.Tier.FAST: 0, m.Tier.BALANCED: 512, m.Tier.FRONTIER: 1024})
+_TRANSIENT_NAMES = frozenset(
+    {
+        "TransportError",
+        "TimeoutException",
+        "ConnectError",
+        "ReadError",
+        "RemoteProtocolError",
+        "NetworkError",
+        "PoolTimeout",
+        "ReadTimeout",
+        "ConnectTimeout",
+        "WriteTimeout",
+    }
+)
+_TRANSIENT_MODS = frozenset({"httpx2", "httpx", "httpcore2", "httpcore", "urllib3", "requests"})
 _BACKOFF_BASE, _BACKOFF_MAX = 0.5, 30.0
 _FORBIDDEN_ENV = (
     "GOOGLE_GENAI_USE_" + "VERTEX" + "AI",
@@ -143,6 +158,15 @@ def _reject_non_finite(token: str) -> object:
     raise ValueError(f"Non-finite JSON constant: {token}")
 
 
+def _is_transient_transport(exc: BaseException) -> bool:
+    if isinstance(exc, (TimeoutError, ConnectionError, OSError)):
+        return True
+    return any(
+        c.__name__ in _TRANSIENT_NAMES and c.__module__.split(".", 1)[0] in _TRANSIENT_MODS
+        for c in type(exc).__mro__
+    )
+
+
 def _retry_after(exc: ge.APIError) -> float | None:
     hdrs: object = getattr(getattr(exc, "response", None), "headers", None)
     if isinstance(hdrs, Mapping):
@@ -236,9 +260,10 @@ class GoogleGenAIClient:
             t0 = time.perf_counter()
             try:
                 return (self._transport or self._call_sdk)(mid, prm, cfg)
-            except (ge.APIError, TimeoutError, ConnectionError, OSError) as exc:
+            except Exception as exc:
                 is_api = isinstance(exc, ge.APIError)
-                if (not is_api or exc.code in _RETRYABLE) and att < self._retries:
+                can_retry = exc.code in _RETRYABLE if is_api else _is_transient_transport(exc)
+                if can_retry and att < self._retries:
                     b = min(_BACKOFF_MAX, _BACKOFF_BASE * (2**att))
                     d = min(_BACKOFF_MAX, b * (1.0 + secrets.randbelow(250) / 1000.0))
                     ra = _retry_after(exc) if is_api else None
@@ -288,16 +313,19 @@ class GoogleGenAIClient:
         if spent > self.spend_cap_usd:
             raise SpendCapExceededError(f"Running cap: ${spent:.6f} > ${self.spend_cap_usd}")
         tag = f" (finish_reason={raw.finish_reason})" if raw.finish_reason else ""
+        retryable = raw.finish_reason != "MAX_TOKENS"
         try:
             parsed: object = json.loads(raw.text, parse_constant=_reject_non_finite)
         except ValueError as exc:
             err = f"Malformed JSON{tag}: {exc}"
             raise pr.ProviderMalformedJsonError(
-                err, raw_text=raw.text, latency_ms=raw.latency_ms
+                err, raw_text=raw.text, latency_ms=raw.latency_ms, retryable=retryable
             ) from exc
         if not isinstance(parsed, dict):
             err = f"Non-object JSON{tag}"
-            raise pr.ProviderMalformedJsonError(err, raw_text=raw.text, latency_ms=raw.latency_ms)
+            raise pr.ProviderMalformedJsonError(
+                err, raw_text=raw.text, latency_ms=raw.latency_ms, retryable=retryable
+            )
         out = cast(dict[str, m.JsonValue], parsed)
         return pr.ProviderResponse(
             output=out,

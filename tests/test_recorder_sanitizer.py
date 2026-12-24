@@ -151,6 +151,32 @@ def test_sanitize_and_independent_scan_catch_json_quoted_basic_tokens_and_query_
     assert scan_for_secrets(sanitized_trunc, forbidden_secrets=(_SYNTH_ACTIVE,)) == ()
 
 
+def test_sanitize_and_scan_handle_escaped_json_private_key_and_benign_bearer_prose() -> None:
+    escaped_raw = (
+        '{\\"api_key\\": \\"raw-escaped-key-999\\", \\"private_key\\": \\"raw-escaped-priv-888\\"}'
+    )
+    quoted_priv = '{"private_key": "raw-quoted-priv-777"}'
+    benign_prose = (
+        "Summary: Bearer of bad news — customer reported slow checkout and basic auth FAQ."
+    )
+
+    assert scan_for_secrets(escaped_raw) != ()
+    assert scan_for_secrets(quoted_priv) != ()
+
+    clean_escaped = str(sanitize_value(escaped_raw))
+    assert "raw-escaped-key-999" not in clean_escaped
+    assert "raw-escaped-priv-888" not in clean_escaped
+    assert scan_for_secrets(clean_escaped) == ()
+
+    clean_priv = str(sanitize_value(quoted_priv))
+    assert "raw-quoted-priv-777" not in clean_priv
+    assert scan_for_secrets(clean_priv) == ()
+
+    # Benign prose containing "Bearer of bad news" must NOT be modified or flagged.
+    assert sanitize_value(benign_prose) == benign_prose
+    assert scan_for_secrets(benign_prose) == ()
+
+
 def test_recorder_stamps_entry_provenance_honestly_and_writes_atomically(tmp_path: Path) -> None:
     class _ProvenanceProvider:
         def __init__(self) -> None:

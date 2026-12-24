@@ -12,7 +12,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import cast
+from typing import Literal, cast
 
 from tiergate import (
     MAX_RECORDING_SPEND_CAP_USD,
@@ -37,6 +37,7 @@ from tiergate import (
     Tier,
     TierModelMap,
     ToolCall,
+    compute_payload_hash,
     load_cassette,
     load_scenario_pack,
 )
@@ -315,21 +316,56 @@ def estimate_dry_run(
     )
 
 
-def _is_already_recorded(
+type _EntryKey = tuple[str, Stage, Tier, str, str]
+type _RecordedStatus = Literal["missing", "succeeded", "failed"]
+
+
+def _probe_recorded_run(
     existing: Cassette | None,
     scenario: Scenario,
     profile: AblationProfile,
     tier_models: TierModelMap,
-) -> bool:
+) -> tuple[_RecordedStatus, frozenset[_EntryKey]]:
     if existing is None:
-        return False
+        return "missing", frozenset()
+    replay = CassetteReplayClient(existing)
+    consumed: set[_EntryKey] = set()
+
+    class _TrackingReplay:
+        def invoke(self, request: StageRequest) -> ProviderResponse:
+            consumed.add(
+                (
+                    request.scenario_id,
+                    request.stage,
+                    request.tier,
+                    request.model_id,
+                    compute_payload_hash(request.payload),
+                )
+            )
+            return replay.invoke(request)
+
     try:
-        result = Harness(provider=CassetteReplayClient(existing), tier_models=tier_models).run(
+        result = Harness(provider=_TrackingReplay(), tier_models=tier_models).run(
             scenario, profile=profile
         )
     except CassetteReplayError:
-        return False
-    return result.succeeded
+        return "missing", frozenset()
+    return ("succeeded" if result.succeeded else "failed"), frozenset(consumed)
+
+
+def _validate_resume_ledger(existing: Cassette, *, expected_source: str, path: Path) -> None:
+    if existing.source != expected_source:
+        raise ValueError(
+            f"Cannot --resume: existing ledger {path} has source={existing.source!r}, "
+            f"expected {expected_source!r}. Use a separate --output path."
+        )
+    allowed_provenances = {expected_source, "synthetic-fault"}
+    for entry in existing.entries:
+        if entry.provenance not in allowed_provenances:
+            raise ValueError(
+                f"Cannot --resume: existing ledger {path} contains entry with "
+                f"provenance={entry.provenance!r} (allowed: {sorted(allowed_provenances)})."
+            )
 
 
 def record_ledger(
@@ -344,9 +380,14 @@ def record_ledger(
     active_secrets: Sequence[str] = (),
     profiles: Sequence[AblationProfile] = RECORDING_PROFILES,
     resume: bool = False,
+    retry_failed: bool = False,
 ) -> tuple[int, Path]:
-    """Record profiles with atomic per-Scenario checkpoints and optional --resume."""
-    existing = load_cassette(output_path) if (resume and output_path.is_file()) else None
+    """Record profiles with atomic per-Scenario checkpoints, strict --resume, and --retry-failed."""
+    existing: Cassette | None = None
+    if resume and output_path.is_file():
+        existing = load_cassette(output_path)
+        _validate_resume_ledger(existing, expected_source=source, path=output_path)
+
     wrapped = DeterministicFaultInjector(provider, stub_specs)
     recorder = CassetteRecorder(
         provider=wrapped,
@@ -356,13 +397,37 @@ def record_ledger(
         initial_entries=existing.entries if existing is not None else (),
     )
     harness = Harness(provider=recorder, tier_models=tier_models)
+    skipped_ok, skipped_failed = 0, 0
     for profile in profiles:
         for scenario in scenarios:
-            if _is_already_recorded(existing, scenario, profile, tier_models):
+            status, consumed_keys = _probe_recorded_run(existing, scenario, profile, tier_models)
+            if status == "succeeded":
+                skipped_ok += 1
                 continue
+            if status == "failed":
+                if not retry_failed:
+                    skipped_failed += 1
+                    continue
+                recorder.drop_entries(
+                    lambda e, keys=consumed_keys: (
+                        (
+                            e.scenario_id,
+                            e.stage,
+                            e.tier,
+                            e.model_id,
+                            e.payload_hash or "",
+                        )
+                        in keys
+                    )
+                )
             harness.run(scenario, profile=profile)
             recorder.write_cassette(output_path)
     cassette = recorder.write_cassette(output_path)
+    if skipped_ok or skipped_failed:
+        print(
+            f"Resumed {output_path}: skipped {skipped_ok} succeeded, {skipped_failed} failed "
+            "(pass --retry-failed with --resume to replace failed Scenarios)."
+        )
     return len(cassette.entries), output_path
 
 
@@ -396,9 +461,20 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-output-tokens", type=int, default=DEFAULT_MAX_OUTPUT_TOKENS)
     parser.add_argument("--min-interval", type=float, default=0.0)
     parser.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Optional positive cap on number of Scenarios to process (e.g., --limit 1 canary).",
+    )
+    parser.add_argument(
         "--resume",
         action="store_true",
-        help="Resume from a checkpointed Cassette without re-running completed Scenarios.",
+        help="Resume from a checkpointed Cassette matching the active source.",
+    )
+    parser.add_argument(
+        "--retry-failed",
+        action="store_true",
+        help="With --resume, atomically replace previously recorded failed Scenarios.",
     )
     return parser
 
@@ -416,8 +492,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
+    if args.limit is not None and args.limit <= 0:
+        print(f"Error: --limit must be a positive integer, got {args.limit}", file=sys.stderr)
+        return 2
 
     pack = load_scenario_pack(args.scenarios)
+    scenarios = pack.scenarios[: args.limit] if args.limit is not None else pack.scenarios
     stub_specs = load_stub_specs(args.fixtures)
     tier_models = TierModelMap(
         fast=args.fast_model,
@@ -428,7 +508,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.dry_run:
         est = estimate_dry_run(
-            scenarios=pack.scenarios,
+            scenarios=scenarios,
             tier_models=tier_models,
             pricing=pricing,
             stub_specs=stub_specs,
@@ -453,16 +533,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.offline_stub:
-        count, out_path = record_ledger(
-            scenarios=pack.scenarios,
-            provider=OfflineStubProvider(pricing, stub_specs),
-            tier_models=tier_models,
-            cassette_id=args.cassette_id,
-            source="offline-stubbed",
-            output_path=args.output,
-            stub_specs=stub_specs,
-            resume=args.resume,
-        )
+        try:
+            count, out_path = record_ledger(
+                scenarios=scenarios,
+                provider=OfflineStubProvider(pricing, stub_specs),
+                tier_models=tier_models,
+                cassette_id=args.cassette_id,
+                source="offline-stubbed",
+                output_path=args.output,
+                stub_specs=stub_specs,
+                resume=args.resume,
+                retry_failed=args.retry_failed,
+            )
+        except ValueError as exc:
+            print(f"Resume error: {exc}", file=sys.stderr)
+            return 1
         print(f"Recorded {count} sanitized offline-stubbed entries -> {out_path}")
         return 0
 
@@ -475,21 +560,22 @@ def main(argv: Sequence[str] | None = None) -> int:
             min_interval_seconds=args.min_interval,
             env=os.environ,
         )
-    except GenAIConfigError as exc:
-        print(f"Configuration error: {exc}", file=sys.stderr)
+        count, out_path = record_ledger(
+            scenarios=scenarios,
+            provider=client,
+            tier_models=tier_models,
+            cassette_id=args.cassette_id,
+            source="live-gemini-api",
+            output_path=args.output,
+            stub_specs=stub_specs,
+            active_secrets=(api_key,),
+            resume=args.resume,
+            retry_failed=args.retry_failed,
+        )
+    except (GenAIConfigError, ValueError) as exc:
+        print(f"Configuration/resume error: {exc}", file=sys.stderr)
         return 1
 
-    count, out_path = record_ledger(
-        scenarios=pack.scenarios,
-        provider=client,
-        tier_models=tier_models,
-        cassette_id=args.cassette_id,
-        source="live-gemini-api",
-        output_path=args.output,
-        stub_specs=stub_specs,
-        active_secrets=(api_key,),
-        resume=args.resume,
-    )
     print(
         f"Recorded {count} sanitized live-gemini-api entries -> {out_path} "
         f"(actual spend: ${client.spent_usd:.4f} / ${client.spend_cap_usd:.2f} USD)"

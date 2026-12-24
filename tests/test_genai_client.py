@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import Any
 
+import httpx2
 import pytest
 from google.genai import errors as genai_errors
 from google.genai import types as genai_types
@@ -288,20 +289,90 @@ def test_genai_client_sets_per_stage_response_schema_tool_catalogue_and_thinking
             assert "proposed_tool_calls" in sys_text
 
 
-def test_genai_client_surfaces_max_tokens_truncation_clearly() -> None:
-    client = GoogleGenAIClient(
-        pricing=_pricing(),
-        env=_valid_env(),
-        transport=lambda _m, _p, _c: GenAIRawResponse(
+def test_genai_client_surfaces_max_tokens_truncation_and_does_not_burn_harness_retries() -> None:
+    calls = 0
+
+    def truncated_transport(
+        _m: str, _p: str, _c: genai_types.GenerateContentConfig
+    ) -> GenAIRawResponse:
+        nonlocal calls
+        calls += 1
+        return GenAIRawResponse(
             text="",
             input_tokens=100,
             output_tokens=2048,
             latency_ms=50.0,
             finish_reason="MAX_TOKENS",
+        )
+
+    client = GoogleGenAIClient(
+        pricing=_pricing(),
+        env=_valid_env(),
+        transport=truncated_transport,
+        sleep_fn=lambda _s: None,
+    )
+    with pytest.raises(ProviderMalformedJsonError, match="MAX_TOKENS") as exc_info:
+        client.invoke(_triage_request("slot-fast-model"))
+    assert exc_info.value.retryable is False
+    assert calls == 1
+
+    # Running through Harness under V1_SCHEMA_RETRY (retries enabled) must make ONLY 1 call.
+    calls = 0
+    from tiergate import AblationProfile
+
+    harness = Harness(
+        provider=client,
+        tier_models=TierModelMap(
+            fast="slot-fast-model", balanced="slot-balanced-model", frontier="slot-frontier-model"
         ),
     )
-    with pytest.raises(ProviderMalformedJsonError, match="MAX_TOKENS"):
-        client.invoke(_triage_request("slot-fast-model"))
+    res = harness.run(
+        Scenario(scenario_id="sc-maxtok", title="T", input_text="Body"),
+        profile=AblationProfile.V1_SCHEMA_RETRY,
+    )
+    assert res.succeeded is False
+    assert calls == 1
+    assert res.trace.total_retries == 0
+
+
+@pytest.mark.parametrize(
+    "exc_factory",
+    [
+        lambda: httpx2.ReadTimeout("read timed out"),
+        lambda: httpx2.ConnectTimeout("connect timed out"),
+        lambda: httpx2.ConnectError("connection refused"),
+        lambda: httpx2.RemoteProtocolError("server disconnected"),
+        lambda: httpx2.ReadError("socket reset"),
+    ],
+)
+def test_genai_client_retries_httpx2_transport_and_timeout_errors(
+    exc_factory: Any,
+) -> None:
+    attempts = 0
+    sleeps: list[float] = []
+
+    def flaky_httpx2(
+        _model_id: str,
+        _prompt: str,
+        _config: genai_types.GenerateContentConfig,
+    ) -> GenAIRawResponse:
+        nonlocal attempts
+        attempts += 1
+        if attempts <= 2:
+            raise exc_factory()
+        return GenAIRawResponse(text='{"ok": true}', input_tokens=30, output_tokens=10)
+
+    client = GoogleGenAIClient(
+        pricing=_pricing(),
+        env=_valid_env(),
+        transport=flaky_httpx2,
+        sleep_fn=sleeps.append,
+    )
+    resp = client.invoke(_triage_request("slot-fast-model"))
+    assert resp.output["ok"] is True
+    assert attempts == 3
+    assert len(sleeps) == 2
+    assert all(s > 0.0 for s in sleeps)
 
 
 @pytest.mark.parametrize("status_code", [500, 502, 503, 504])
