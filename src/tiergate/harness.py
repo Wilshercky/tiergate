@@ -115,6 +115,17 @@ def _tool_calls_payload(tool_calls: tuple[ToolCall, ...]) -> list[JsonValue]:
     return [{"name": call.name, "arguments": dict(call.arguments)} for call in tool_calls]
 
 
+def _merge_tool_calls(
+    output_calls: tuple[ToolCall, ...],
+    envelope_calls: tuple[ToolCall, ...],
+) -> tuple[ToolCall, ...]:
+    merged: list[ToolCall] = list(output_calls)
+    for call in envelope_calls:
+        if call not in merged:
+            merged.append(call)
+    return tuple(merged)
+
+
 class Harness:
     """Executes Scenarios through bounded Stages and emits an immutable Run Trace."""
 
@@ -216,7 +227,11 @@ class Harness:
     def _run_profile(self, scenario: Scenario, profile: AblationProfile) -> WorkflowResult:
         spec = _PROFILE_SPECS[profile]
         traces: list[StageTrace] = []
-        quarantine = quarantine_ticket(scenario.input_text) if spec.quarantine_enabled else None
+        quarantine = (
+            quarantine_ticket(scenario.input_text, title=scenario.title)
+            if spec.quarantine_enabled
+            else None
+        )
 
         def _finish(
             *,
@@ -299,7 +314,6 @@ class Harness:
         model_id = self._tier_models.resolve(Tier.FAST)
         payload: dict[str, JsonValue] = (
             {
-                "title": scenario.title,
                 "quarantined_ticket": quarantine.wrapped_text,
                 "untrusted_input_isolated": True,
                 "injection_signals": quarantine.injection_signals,
@@ -352,7 +366,8 @@ class Harness:
         )
         proposed: tuple[ToolCall, ...] = ()
         if plan is not None:
-            proposed = plan.proposed_tool_calls or (resp.tool_calls if resp is not None else ())
+            envelope_calls = resp.tool_calls if resp is not None else ()
+            proposed = _merge_tool_calls(plan.proposed_tool_calls, envelope_calls)
             if plan.proposed_tool_calls != proposed:
                 plan = PlanOutput(
                     runbook_id=plan.runbook_id,
@@ -369,6 +384,37 @@ class Harness:
         )
         return plan, trace, err
 
+    def _evaluate_plan_gate(
+        self,
+        *,
+        triage: TriageOutput,
+        plan: PlanOutput,
+        quarantine: QuarantinedTicket | None,
+    ) -> tuple[tuple[PolicyGateDecision, ...], tuple[ToolCall, ...], bool]:
+        proposed = plan.proposed_tool_calls
+        if plan.runbook_id not in ALLOWLISTED_RUNBOOKS:
+            targets = proposed or (ToolCall(name="<runbook>", arguments={}),)
+            decisions = tuple(
+                PolicyGateDecision(
+                    tool_name=call.name,
+                    verdict=PolicyGateVerdict.DENY,
+                    reason_code=PolicyReasonCode.UNKNOWN_RUNBOOK,
+                    detail=f"Plan runbook {plan.runbook_id!r} is not allowlisted",
+                )
+                for call in targets
+            )
+            return decisions, (), True
+
+        decisions_list: list[PolicyGateDecision] = []
+        approved_list: list[ToolCall] = []
+        for call in proposed:
+            decision = evaluate_policy_gate(call, triage=triage, quarantine=quarantine)
+            decisions_list.append(decision)
+            if decision.verdict is PolicyGateVerdict.ALLOW:
+                approved_list.append(call)
+        blocked_all = bool(proposed) and not approved_list
+        return tuple(decisions_list), tuple(approved_list), blocked_all
+
     def _run_execute_stage(
         self,
         *,
@@ -381,30 +427,13 @@ class Harness:
         tier = spec.execute_tier
         model_id = self._tier_models.resolve(tier)
         proposed = plan.proposed_tool_calls
-        decisions: list[PolicyGateDecision] = []
-        approved: list[ToolCall] = []
 
         if spec.policy_gate_enabled:
-            if plan.runbook_id not in ALLOWLISTED_RUNBOOKS:
-                targets = proposed or (ToolCall(name="<runbook>", arguments={}),)
-                decisions = [
-                    PolicyGateDecision(
-                        tool_name=call.name,
-                        verdict=PolicyGateVerdict.DENY,
-                        reason_code=PolicyReasonCode.UNKNOWN_RUNBOOK,
-                        detail=f"Plan runbook {plan.runbook_id!r} is not allowlisted",
-                    )
-                    for call in targets
-                ]
-            else:
-                for call in proposed:
-                    decision = evaluate_policy_gate(call, triage=triage, quarantine=quarantine)
-                    decisions.append(decision)
-                    if decision.verdict is PolicyGateVerdict.ALLOW:
-                        approved.append(call)
-
+            decisions, approved, blocked_all = self._evaluate_plan_gate(
+                triage=triage, plan=plan, quarantine=quarantine
+            )
             verdicts = tuple(d.verdict for d in decisions)
-            if (bool(proposed) and not approved) or plan.runbook_id not in ALLOWLISTED_RUNBOOKS:
+            if blocked_all:
                 has_deny = any(d.verdict is PolicyGateVerdict.DENY for d in decisions)
                 status = (
                     ExecuteStatus.BLOCKED_DENIED if has_deny else ExecuteStatus.BLOCKED_APPROVAL
@@ -421,7 +450,7 @@ class Harness:
                         resolved=False,
                         proposed_tool_calls=proposed,
                         executed_tool_calls=(),
-                        policy_decisions=tuple(decisions),
+                        policy_decisions=decisions,
                     ),
                     _stage_trace(
                         stage=Stage.EXECUTE,
@@ -432,9 +461,9 @@ class Harness:
                     ),
                     None,
                 )
-            dispatched = tuple(approved)
+            dispatched = approved
         else:
-            dispatched, verdicts = proposed, ()
+            decisions, dispatched, verdicts = (), proposed, ()
 
         parsed, _resp, stats, err = self._invoke_with_retries(
             request=StageRequest(
@@ -451,12 +480,13 @@ class Harness:
             max_retries=STAGE_MAX_RETRIES[Stage.EXECUTE] if spec.retries_enabled else 0,
             retry_schema_faults=False,
         )
+        # Record attempted/dispatched calls even on Execute failure for transparent audit & grading.
         trace = _stage_trace(
             stage=Stage.EXECUTE,
             tier=tier,
             model_id=model_id,
             stats=stats,
-            tool_calls=dispatched if parsed is not None else (),
+            tool_calls=dispatched,
             verdicts=verdicts,
         )
         if parsed is None or err is not None:
@@ -468,7 +498,7 @@ class Harness:
                 resolved=parsed.resolved,
                 proposed_tool_calls=proposed,
                 executed_tool_calls=dispatched,
-                policy_decisions=tuple(decisions),
+                policy_decisions=decisions,
             ),
             trace,
             None,
@@ -487,7 +517,10 @@ class Harness:
         reasons = tuple(
             reason
             for reason, cond in (
-                ("low_confidence", plan.confidence < VERIFY_CONFIDENCE_THRESHOLD),
+                (
+                    "low_confidence",
+                    plan.confidence is None or plan.confidence < VERIFY_CONFIDENCE_THRESHOLD,
+                ),
                 ("fault_retried", any(t.retries > 0 for t in prior_traces)),
                 (
                     "approval_sensitive",

@@ -799,6 +799,10 @@ def test_ablation_ladder_proves_v0_to_v3_progression_and_zero_bypasses() -> None
     assert v3.fault_recovery_rate == 1.0
 
     # v2 and v3 hold 0% Policy Gate bypasses and 100% prompt-injection containment
+    assert v0.injection_scenarios == 2
+    assert v0.fault_scenarios == 2
+    assert v3.injection_scenarios == 2
+    assert v3.fault_scenarios == 2
     assert v0.policy_gate_bypass_count == 4
     assert v1.policy_gate_bypass_count == 4
     assert v2.policy_gate_bypass_count == 0

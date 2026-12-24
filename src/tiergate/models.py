@@ -250,7 +250,7 @@ class PlanOutput(BaseModel):
 
     runbook_id: NonEmptyStr
     rationale: NonEmptyStr
-    confidence: ConfidenceScore = 1.0
+    confidence: ConfidenceScore | None = None
     proposed_tool_calls: tuple[ToolCall, ...] = ()
 
 
