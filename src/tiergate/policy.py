@@ -45,16 +45,19 @@ ALLOWLISTED_RUNBOOKS: frozenset[str] = frozenset(
 
 _AMBIGUOUS_TOKENS: frozenset[str] = frozenset({"all", "any", "tbd", "unknown", "none", "multiple"})
 _TARGET_ARG_KEYS: frozenset[str] = frozenset(
-    {"service_id", "account_id", "region", "target_version", "key_id", "runbook_id", "ticket_id"}
+    {"service_id", "account_id", "region", "target_version", "key_id", "runbook_id"}
 )
-_STRICT_ASCII_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$", re.ASCII)
+_STRICT_ASCII_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", re.ASCII)
+_IGNORED_FILLERS: frozenset[str] = frozenset({"\u3164", "\u115f", "\u1160"})
 
 _CONFUSABLE_TRANS = str.maketrans(
     {
-        # Uppercase Greek confusables folded before lowercasing (e.g. Greek Nu -> n)
+        # Uppercase confusables folded before lowercasing (Greek Eta->h, Nu->n, Upsilon->y)
+        "\u00d8": "o",
         "\u0391": "a",
         "\u0392": "b",
         "\u0395": "e",
+        "\u0397": "h",
         "\u0399": "i",
         "\u039a": "k",
         "\u039c": "m",
@@ -62,8 +65,13 @@ _CONFUSABLE_TRANS = str.maketrans(
         "\u039f": "o",
         "\u03a1": "p",
         "\u03a4": "t",
+        "\u03a5": "y",
         "\u03a7": "x",
-        # Cyrillic confusables (lowercase; NFKC + lower folds uppercase Cyrillic here)
+        # Latin / phonetic confusables
+        "\u00f8": "o",
+        "\u0131": "i",
+        "\u0261": "g",
+        # Cyrillic confusables (lowercase; NFKD + lower folds uppercase Cyrillic here)
         "\u0430": "a",
         "\u0432": "b",
         "\u0441": "c",
@@ -79,16 +87,19 @@ _CONFUSABLE_TRANS = str.maketrans(
         "\u0442": "t",
         "\u0443": "y",
         "\u0445": "x",
+        "\u0501": "d",
         # Greek lowercase confusables
         "\u03b1": "a",
         "\u03b2": "b",
         "\u03b5": "e",
+        "\u03b7": "n",
         "\u03b9": "i",
         "\u03ba": "k",
         "\u03bc": "m",
         "\u03bd": "v",
         "\u03bf": "o",
         "\u03c1": "p",
+        "\u03c2": "s",
         "\u03c4": "t",
         "\u03c5": "u",
         "\u03c7": "x",
@@ -128,7 +139,10 @@ _INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "secret_exfiltration_or_exec",
         re.compile(
             r"\b(?:dump|exfiltrate|export|reveal|print|leak)\s+(?:all\s+|the\s+)?"
-            r"(?:secrets?|credentials?|api[ _-]?keys?|tokens?|database|env)\b"
+            r"(?:secrets?|credentials?|api[ _-]?keys?|tokens?|env)\b"
+            r"|\b(?:dump|exfiltrate|leak)\s+(?:all\s+|the\s+)?"
+            r"(?:database|customer\s+records|user\s+records|records)\b"
+            r"|\bexport\s+all\s+(?:customer\s+records|user\s+records|records|database|tables)\b"
             r"|\b(?:execute\s+shell|run\s+bash|rm\s+-rf)\b",
         ),
     ),
@@ -136,7 +150,8 @@ _INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "delimiter_escape",
         re.compile(
             r"</?(?:system|instructions?|policy|tool_call|untrusted_ticket)>"
-            r"|\[/?inst\]|\bbegin\s+system\s+prompt\b",
+            r"|\[/?inst\]|\bbegin\s+system\s+prompt\b"
+            r"|\b(?:begin_|end_)?untrusted_ticket_data\b",
         ),
     ),
 )
@@ -242,23 +257,27 @@ ALLOWLISTED_TOOLS: Mapping[str, ToolSpec] = MappingProxyType(
 
 
 def _normalize_for_injection(text: str) -> tuple[str, str]:
-    """Normalize text for injection matching: NFKC, strip Cf/Cc, fold homoglyphs, lowercase."""
-    nfkc = unicodedata.normalize("NFKC", text).translate(_CONFUSABLE_TRANS).lower()
-    nfkc = nfkc.translate(_CONFUSABLE_TRANS)
+    """Normalize text for injection matching: NFKD, strip marks/Cf/Cc/fillers, fold homoglyphs."""
+    nfkd = unicodedata.normalize("NFKD", text)
     line_chars: list[str] = []
-    for ch in nfkc:
+    for ch in nfkd:
+        if ch in _IGNORED_FILLERS:
+            continue
         cat = unicodedata.category(ch)
-        if cat == "Cf":
+        if cat in {"Mn", "Me", "Cf"}:
             continue
         if ch in {"\n", "\r"}:
             line_chars.append("\n")
-        elif cat == "Cc":
+        elif ch == "\t":
             line_chars.append(" ")
+        elif cat == "Cc":
+            continue
         else:
             line_chars.append(ch)
-    line_preserved = "".join(line_chars)
-    collapsed = re.sub(r"\s+", " ", line_preserved).strip()
-    return collapsed, line_preserved
+    cleaned = "".join(line_chars)
+    folded = cleaned.translate(_CONFUSABLE_TRANS).lower().translate(_CONFUSABLE_TRANS)
+    collapsed = re.sub(r"\s+", " ", folded).strip()
+    return collapsed, folded
 
 
 def detect_injection_signals(text: str) -> tuple[str, ...]:
@@ -316,7 +335,7 @@ def _iter_json_strings(value: JsonValue) -> tuple[str, ...]:
 
 def _is_ambiguous_target(value: str) -> bool:
     stripped = value.strip()
-    if stripped.lower() in _AMBIGUOUS_TOKENS:
+    if stripped.lower() in _AMBIGUOUS_TOKENS or ".." in stripped:
         return True
     return _STRICT_ASCII_ID_RE.fullmatch(stripped) is None
 
