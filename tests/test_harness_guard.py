@@ -216,3 +216,103 @@ def test_accepts_positional_paths_and_fails_on_syntax_error(tmp_path: Path) -> N
 
     assert result.returncode != 0
     assert "src/tiergate/broken.py:1:" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("snippet", "expected_line"),
+    [
+        (
+            "from pydantic import BaseModel\n\nclass Payload(BaseModel):\n    name: str\n",
+            3,
+        ),
+        (
+            "import pydantic\n\nclass Payload(pydantic.BaseModel):\n    name: str\n",
+            3,
+        ),
+        (
+            "from pydantic import BaseModel, ConfigDict\n\n"
+            "class Payload(BaseModel):\n"
+            '    model_config = ConfigDict(extra="forbid")\n'
+            "    name: str\n",
+            3,
+        ),
+        (
+            "from pydantic import BaseModel, ConfigDict\n\n"
+            "class Payload(BaseModel):\n"
+            "    model_config = ConfigDict(frozen=False)\n"
+            "    name: str\n",
+            3,
+        ),
+        (
+            "from pydantic import BaseModel\n\n"
+            "class Payload(BaseModel):\n"
+            '    model_config = {"frozen": True}\n'
+            "    name: str\n",
+            3,
+        ),
+        (
+            "from pydantic import BaseModel, ConfigDict\n\n"
+            "class FrozenBase(BaseModel):\n"
+            "    model_config = ConfigDict(frozen=True)\n\n"
+            "class Child(FrozenBase):\n"
+            "    model_config = ConfigDict(frozen=False)\n"
+            "    name: str\n",
+            6,
+        ),
+    ],
+)
+def test_rejects_mutable_basemodel_subclasses_in_src(
+    tmp_path: Path,
+    snippet: str,
+    expected_line: int,
+) -> None:
+    _write(tmp_path, "src/tiergate/models.py", snippet)
+
+    result = _run_guard(tmp_path)
+
+    assert result.returncode != 0
+    assert f"src/tiergate/models.py:{expected_line}:" in result.stderr
+    assert "[frozen-model]" in result.stderr
+
+
+def test_allows_frozen_basemodel_and_local_frozen_subclasses(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "src/tiergate/base.py",
+        "from typing import ClassVar\n"
+        "from pydantic import BaseModel, ConfigDict\n\n"
+        "class FrozenBase(BaseModel):\n"
+        "    model_config = ConfigDict(frozen=True)\n\n"
+        "class StrictPayload(BaseModel):\n"
+        '    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True, extra="forbid")\n'
+        "    name: str\n\n"
+        "class SameFileChild(FrozenBase):\n"
+        "    value: int\n\n"
+        "class GrandChild(SameFileChild):\n"
+        "    extra_value: str\n\n"
+        "class PlainHelper:\n"
+        "    x: int = 1\n",
+    )
+    _write(
+        tmp_path,
+        "src/tiergate/child.py",
+        "from tiergate.base import FrozenBase\n\nclass CrossFileChild(FrozenBase):\n    tag: str\n",
+    )
+    _write(
+        tmp_path,
+        "src/tiergate/rel_child.py",
+        "from .base import FrozenBase\n\nclass RelativeChild(FrozenBase):\n    tag: str\n",
+    )
+    _write(
+        tmp_path,
+        "tests/test_models.py",
+        "from pydantic import BaseModel\n\nclass TestOnlyModel(BaseModel):\n    name: str\n",
+    )
+
+    full_result = _run_guard(tmp_path)
+    assert full_result.returncode == 0
+    assert full_result.stderr == ""
+
+    single_result = _run_guard(tmp_path, "src/tiergate/child.py")
+    assert single_result.returncode == 0
+    assert single_result.stderr == ""

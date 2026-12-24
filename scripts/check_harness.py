@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AST-based agent harness guard for ADR-0001 isolation, LOC budget, stubs, and skips."""
+"""AST-based agent harness guard for ADR-0001 isolation, LOC, frozen models, stubs, and skips."""
 
 from __future__ import annotations
 
@@ -7,13 +7,17 @@ import argparse
 import ast
 import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 CORE_LOC_WARN = 2000
 CORE_LOC_MAX = 2500
 
 _ISSUE_REF = re.compile(r"#\d+")
 _SKIP_NAMES = frozenset({"skip", "xfail"})
+_BASE_MODEL_MODULES = frozenset({"pydantic", "pydantic.main"})
+_CONFIG_DICT_MODULES = frozenset({"pydantic", "pydantic.config"})
 
 
 def _relative_to_root(path: Path, root: Path) -> Path:
@@ -242,10 +246,263 @@ class _SkipVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
 
+ConfigState = Literal["frozen", "none", "invalid"]
+
+
+@dataclass(frozen=True)
+class _ModuleScope:
+    mod_name: str
+    symbol_aliases: dict[str, tuple[str, str]]
+    module_aliases: dict[str, str]
+
+
+@dataclass(frozen=True)
+class _ClassRecord:
+    rel: Path
+    lineno: int
+    name: str
+    bases: tuple[tuple[str, str], ...]
+    config_state: ConfigState
+
+
+def _module_info(rel: Path) -> tuple[str, tuple[str, ...]]:
+    parts = rel.with_suffix("").parts[1:]
+    if parts[-1] == "__init__":
+        return ".".join(parts[:-1]), parts[:-1]
+    return ".".join(parts), parts[:-1]
+
+
+def _build_module_scope(rel: Path, tree: ast.AST) -> _ModuleScope:
+    mod_name, pkg_parts = _module_info(rel)
+    symbol_aliases: dict[str, tuple[str, str]] = {}
+    module_aliases: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname:
+                    module_aliases[alias.asname] = alias.name
+                else:
+                    top = alias.name.split(".", 1)[0]
+                    module_aliases[top] = top
+        elif isinstance(node, ast.ImportFrom):
+            if node.level == 0:
+                target_mod = node.module or ""
+            else:
+                trim = node.level - 1
+                if trim > len(pkg_parts):
+                    continue
+                base_parts = pkg_parts if trim == 0 else pkg_parts[:-trim]
+                sub_parts = tuple(node.module.split(".")) if node.module else ()
+                target_mod = ".".join((*base_parts, *sub_parts))
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                local_name = alias.asname or alias.name
+                symbol_aliases[local_name] = (target_mod, alias.name)
+                if target_mod:
+                    module_aliases[local_name] = f"{target_mod}.{alias.name}"
+    return _ModuleScope(
+        mod_name=mod_name,
+        symbol_aliases=symbol_aliases,
+        module_aliases=module_aliases,
+    )
+
+
+def _dotted_name(expr: ast.expr) -> list[str] | None:
+    parts: list[str] = []
+    current: ast.expr = expr
+    while isinstance(current, ast.Attribute):
+        parts.append(current.attr)
+        current = current.value
+    if not isinstance(current, ast.Name):
+        return None
+    parts.append(current.id)
+    parts.reverse()
+    return parts
+
+
+def _resolve_symbol(expr: ast.expr, scope: _ModuleScope) -> tuple[str, str] | None:
+    target = expr.value if isinstance(expr, ast.Subscript) else expr
+    parts = _dotted_name(target)
+    if not parts:
+        return None
+    if len(parts) == 1:
+        name = parts[0]
+        if name in scope.symbol_aliases:
+            return scope.symbol_aliases[name]
+        if name == "BaseModel":
+            return ("pydantic", "BaseModel")
+        return (scope.mod_name, name)
+    prefix = scope.module_aliases.get(parts[0], parts[0])
+    target_mod = ".".join([prefix, *parts[1:-1]])
+    return (target_mod, parts[-1])
+
+
+def _is_pydantic_base_model(ref: tuple[str, str]) -> bool:
+    return ref[1] == "BaseModel" and ref[0] in _BASE_MODEL_MODULES
+
+
+def _is_config_dict_frozen(value: ast.expr, scope: _ModuleScope) -> bool:
+    if not isinstance(value, ast.Call):
+        return False
+    resolved = _resolve_symbol(value.func, scope)
+    is_unaliased_name = (
+        isinstance(value.func, ast.Name)
+        and value.func.id == "ConfigDict"
+        and "ConfigDict" not in scope.symbol_aliases
+    )
+    is_config_dict = (
+        resolved is not None and resolved[1] == "ConfigDict" and resolved[0] in _CONFIG_DICT_MODULES
+    ) or is_unaliased_name
+    if not is_config_dict:
+        return False
+    return any(
+        kw.arg == "frozen" and isinstance(kw.value, ast.Constant) and kw.value.value is True
+        for kw in value.keywords
+    )
+
+
+def _model_config_state(node: ast.ClassDef, scope: _ModuleScope) -> ConfigState:
+    rhs: ast.expr | None = None
+    for stmt in node.body:
+        if isinstance(stmt, ast.Assign):
+            if any(isinstance(t, ast.Name) and t.id == "model_config" for t in stmt.targets):
+                rhs = stmt.value
+        elif (
+            isinstance(stmt, ast.AnnAssign)
+            and isinstance(stmt.target, ast.Name)
+            and stmt.target.id == "model_config"
+            and stmt.value is not None
+        ):
+            rhs = stmt.value
+    if rhs is None:
+        return "none"
+    if _is_config_dict_frozen(rhs, scope):
+        return "frozen"
+    return "invalid"
+
+
+def _build_class_record(rel: Path, node: ast.ClassDef, scope: _ModuleScope) -> _ClassRecord:
+    bases = tuple(
+        resolved for base in node.bases if (resolved := _resolve_symbol(base, scope)) is not None
+    )
+    return _ClassRecord(
+        rel=rel,
+        lineno=node.lineno,
+        name=node.name,
+        bases=bases,
+        config_state=_model_config_state(node, scope),
+    )
+
+
+def _iter_class_defs(node: ast.AST) -> list[ast.ClassDef]:
+    classes: list[ast.ClassDef] = []
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, ast.ClassDef):
+            classes.append(child)
+        classes.extend(_iter_class_defs(child))
+    return classes
+
+
+def _check_frozen_models(
+    root: Path,
+    target_src_trees: dict[Path, ast.AST],
+) -> list[str]:
+    if not target_src_trees:
+        return []
+
+    all_src_trees: dict[Path, ast.AST] = dict(target_src_trees)
+    src_root = root / "src" / "tiergate"
+    if src_root.exists():
+        for candidate in sorted(src_root.rglob("*.py")):
+            rel = _relative_to_root(candidate, root)
+            if rel in all_src_trees:
+                continue
+            try:
+                all_src_trees[rel] = ast.parse(
+                    candidate.read_text(encoding="utf-8"),
+                    filename=str(rel),
+                )
+            except SyntaxError:
+                continue
+
+    module_imports: dict[str, dict[str, tuple[str, str]]] = {}
+    class_index: dict[tuple[str, str], _ClassRecord] = {}
+    target_classes: list[_ClassRecord] = []
+
+    for rel, tree in all_src_trees.items():
+        scope = _build_module_scope(rel, tree)
+        module_imports[scope.mod_name] = scope.symbol_aliases
+
+        if isinstance(tree, ast.Module):
+            for stmt in tree.body:
+                if isinstance(stmt, ast.ClassDef):
+                    class_index[(scope.mod_name, stmt.name)] = _build_class_record(rel, stmt, scope)
+
+        if rel in target_src_trees:
+            for cls_node in _iter_class_defs(tree):
+                target_classes.append(_build_class_record(rel, cls_node, scope))
+
+    def _follow_ref(ref: tuple[str, str]) -> tuple[str, str]:
+        current = ref
+        seen: set[tuple[str, str]] = set()
+        while (
+            current not in class_index
+            and not _is_pydantic_base_model(current)
+            and current not in seen
+        ):
+            seen.add(current)
+            next_ref = module_imports.get(current[0], {}).get(current[1])
+            if next_ref is None:
+                break
+            current = next_ref
+        return current
+
+    def _is_basemodel(record: _ClassRecord, visiting: frozenset[tuple[str, str]]) -> bool:
+        for base in record.bases:
+            resolved = _follow_ref(base)
+            if _is_pydantic_base_model(resolved):
+                return True
+            if (
+                resolved in class_index
+                and resolved not in visiting
+                and _is_basemodel(class_index[resolved], visiting | {resolved})
+            ):
+                return True
+        return False
+
+    def _is_frozen(record: _ClassRecord, visiting: frozenset[tuple[str, str]]) -> bool:
+        if record.config_state == "frozen":
+            return True
+        if record.config_state == "invalid":
+            return False
+        has_frozen_parent = False
+        for base in record.bases:
+            resolved = _follow_ref(base)
+            if resolved in class_index and resolved not in visiting:
+                parent = class_index[resolved]
+                next_visiting = visiting | {resolved}
+                if _is_basemodel(parent, next_visiting):
+                    if not _is_frozen(parent, next_visiting):
+                        return False
+                    has_frozen_parent = True
+        return has_frozen_parent
+
+    findings: list[str] = []
+    for cls in target_classes:
+        if _is_basemodel(cls, frozenset()) and not _is_frozen(cls, frozenset()):
+            findings.append(
+                f"{cls.rel}:{cls.lineno}: [frozen-model] "
+                f"BaseModel subclass {cls.name} must define model_config = ConfigDict(frozen=True)"
+            )
+    return findings
+
+
 def check_paths(root: Path, raw_paths: list[str]) -> tuple[list[str], list[str]]:
     errors: list[str] = []
     warnings: list[str] = []
     core_loc = 0
+    target_src_trees: dict[Path, ast.AST] = {}
 
     for path in _collect_py_files(root, raw_paths):
         rel = _relative_to_root(path, root)
@@ -262,6 +519,7 @@ def check_paths(root: Path, raw_paths: list[str]) -> tuple[list[str], list[str]]
             errors.extend(_check_adk_imports(tree, rel))
 
         if _is_src(rel):
+            target_src_trees[rel] = tree
             stub_visitor = _StubVisitor(rel)
             stub_visitor.visit(tree)
             errors.extend(stub_visitor.findings)
@@ -270,6 +528,8 @@ def check_paths(root: Path, raw_paths: list[str]) -> tuple[list[str], list[str]]
             skip_visitor = _SkipVisitor(rel)
             skip_visitor.visit(tree)
             errors.extend(skip_visitor.findings)
+
+    errors.extend(_check_frozen_models(root, target_src_trees))
 
     if core_loc > CORE_LOC_MAX:
         errors.append(

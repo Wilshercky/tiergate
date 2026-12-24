@@ -4,10 +4,10 @@ Canonical execution loop for implementing one `ready-for-agent` GitHub issue (`#
 
 ## 1. Branch & Clean-Room Setup
 
-1. Run `git fetch origin` in a fresh child worktree and create or rebase your feature branch directly onto `origin/main`.
+1. Run `git fetch origin` in a fresh child worktree, create or rebase your feature branch directly onto `origin/main`, and run `make sync` so `.venv` exists before editor lint runs.
 2. Keep all edits strictly inside this repository with zero credentials or external account access.
 
-- **Done when**: `git rev-parse HEAD` equals `origin/main`, `git branch --show-current` is a feature branch (never `main`), and `git status --short` is empty.
+- **Done when**: `git rev-parse HEAD` equals `origin/main`, `git branch --show-current` is a feature branch (never `main`), `.venv` is synced, and `git status --short` is empty.
 
 ## 2. Spec & Domain Grounding
 
@@ -25,7 +25,7 @@ Canonical execution loop for implementing one `ready-for-agent` GitHub issue (`#
 
 ## 4. Local Verification Gate
 
-Run `make check` and `uv run --frozen pre-commit run --all-files`.
+Run `make check`, stage any newly created files (`git add`), and run `uv run --frozen pre-commit run --all-files` (pre-commit only inspects tracked or staged files).
 
 - **Done when**: Both commands exit `0` with zero lint, format, clean-room, harness-guard, strict pyright, or offline test failures.
 
@@ -34,7 +34,7 @@ Run `make check` and `uv run --frozen pre-commit run --all-files`.
 Run two-axis `code-review` against `origin/main...HEAD`:
 - **Standards axis**: Review against `CODING_STANDARDS.md` and the Fowler smell baseline; resolve every hard violation and justified smell.
 - **Spec axis**: Review against issue `#N` and parent spec `#2`; close missing requirements and trim unrequested scope.
-- **High-risk slices (`M2`, `M3a`, `M5`)**: The coordinator spawns an independent blind reviewer on the diff before merge.
+- **Blind PR review gate**: The coordinator runs Claude Opus 5.6 as the independent blind review gate on PR diffs before merge (including high-risk slices `M2`, `M3a`, `M5`).
 
 - **Done when**: Both review axes report zero unresolved blockers and `make check` exits `0` after any review edits.
 

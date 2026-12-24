@@ -51,12 +51,12 @@ def _skip_forbidden_terms(rel_path: Path) -> bool:
     return rel_path in _ALLOWED_FORBIDDEN_TERM_FILES or rel_path.parts[:2] == ("docs", "adr")
 
 
-def _git_tracked_files(root: Path) -> list[Path]:
+def _git_repo_files(root: Path) -> list[Path]:
     git_bin = shutil.which("git")
     if git_bin is None:
         raise RuntimeError("git executable not found on PATH")
     result = subprocess.run(  # noqa: S603
-        [git_bin, "ls-files", "-z"],
+        [git_bin, "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
         cwd=root,
         capture_output=True,
         check=True,
@@ -102,7 +102,7 @@ def scan_file(path: Path, root: Path) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     root = Path.cwd()
-    paths = [Path(arg) for arg in args] if args else _git_tracked_files(root)
+    paths = [Path(arg) for arg in args] if args else _git_repo_files(root)
 
     findings: list[str] = []
     for path in paths:
