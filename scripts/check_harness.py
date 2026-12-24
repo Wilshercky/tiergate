@@ -362,9 +362,24 @@ def _is_config_dict_frozen(value: ast.expr, scope: _ModuleScope) -> bool:
     )
 
 
+def _has_unsafe_class_keywords(node: ast.ClassDef) -> bool:
+    for kw in node.keywords:
+        if kw.arg is None:
+            return True
+        if kw.arg == "frozen" and not (
+            isinstance(kw.value, ast.Constant) and kw.value.value is True
+        ):
+            return True
+    return False
+
+
 def _model_config_state(node: ast.ClassDef, scope: _ModuleScope) -> ConfigState:
+    if _has_unsafe_class_keywords(node):
+        return "invalid"
     rhs: ast.expr | None = None
     for stmt in node.body:
+        if isinstance(stmt, ast.ClassDef) and stmt.name == "Config":
+            return "invalid"
         if isinstance(stmt, ast.Assign):
             if any(isinstance(t, ast.Name) and t.id == "model_config" for t in stmt.targets):
                 rhs = stmt.value

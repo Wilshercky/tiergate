@@ -259,6 +259,58 @@ def test_accepts_positional_paths_and_fails_on_syntax_error(tmp_path: Path) -> N
             "    name: str\n",
             6,
         ),
+        (
+            "from pydantic import BaseModel, ConfigDict\n\n"
+            "class FrozenBase(BaseModel):\n"
+            "    model_config = ConfigDict(frozen=True)\n\n"
+            "class Child(FrozenBase, frozen=False):\n"
+            "    name: str\n",
+            6,
+        ),
+        (
+            "from pydantic import BaseModel, ConfigDict\n\n"
+            "class FrozenBase(BaseModel):\n"
+            "    model_config = ConfigDict(frozen=True)\n\n"
+            "class Child(FrozenBase, frozen=False):\n"
+            "    model_config = ConfigDict(frozen=True)\n"
+            "    name: str\n",
+            6,
+        ),
+        (
+            "from pydantic import BaseModel, ConfigDict\n\n"
+            "class Model(BaseModel, frozen=False):\n"
+            "    model_config = ConfigDict(frozen=True)\n"
+            "    name: str\n",
+            3,
+        ),
+        (
+            "from pydantic import BaseModel, ConfigDict\n\n"
+            "FLAG = True\n\n"
+            "class FrozenBase(BaseModel):\n"
+            "    model_config = ConfigDict(frozen=True)\n\n"
+            "class Child(FrozenBase, frozen=FLAG):\n"
+            "    name: str\n",
+            8,
+        ),
+        (
+            "from pydantic import BaseModel, ConfigDict\n\n"
+            "kw = {'frozen': True}\n\n"
+            "class FrozenBase(BaseModel):\n"
+            "    model_config = ConfigDict(frozen=True)\n\n"
+            "class Child(FrozenBase, **kw):\n"
+            "    name: str\n",
+            8,
+        ),
+        (
+            "from pydantic import BaseModel, ConfigDict\n\n"
+            "class FrozenBase(BaseModel):\n"
+            "    model_config = ConfigDict(frozen=True)\n\n"
+            "class Child(FrozenBase):\n"
+            "    class Config:\n"
+            "        frozen = False\n"
+            "    name: str\n",
+            6,
+        ),
     ],
 )
 def test_rejects_mutable_basemodel_subclasses_in_src(
