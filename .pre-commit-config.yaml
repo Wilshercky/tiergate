@@ -34,6 +34,14 @@ repos:
         types: [text]
         stages: [pre-commit]
 
+      - id: harness-guard
+        name: harness & ADR-0001 guard
+        entry: uv run --frozen python scripts/check_harness.py
+        language: system
+        pass_filenames: false
+        types_or: [python, pyi]
+        stages: [pre-commit]
+
       - id: pytest-offline
         name: pytest (offline)
         entry: env -u GEMINI_API_KEY uv run --frozen pytest -q
