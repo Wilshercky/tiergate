@@ -16,7 +16,7 @@ dependencies = [
 
 [project.optional-dependencies]
 adk = [
-    "google-adk>=1.0.0",
+    "google-adk>=1.14.0",
 ]
 
 [dependency-groups]

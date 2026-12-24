@@ -39,7 +39,7 @@ from tiergate import (
     evaluate_policy_gate,
     quarantine_ticket,
 )
-from tiergate.adk import AdkRunSummary, TiergateAdkPlugin
+from tiergate.adapters.adk import AdkRunSummary, TiergateAdkPlugin
 
 
 def _triage_resp(
@@ -852,7 +852,7 @@ def test_adk_parity_zero_key_zero_adk_subprocess_matches_hardcoded_hashes(tmp_pa
         "    Cassette, CassetteReplayClient, PlanOutput, Scenario, Stage,\n"
         "    StageRequest, Tier, TierModelMap, quarantine_ticket,\n"
         ")\n"
-        "from tiergate.adk import TiergateAdkPlugin\n"
+        "from tiergate.adapters.adk import TiergateAdkPlugin\n"
         "cassette = Cassette.model_validate_json("
         "pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))\n"
         "scenarios = [Scenario.model_validate(x) for x in json.loads("
