@@ -5,7 +5,7 @@ from typing import Protocol, runtime_checkable
 from pydantic import BaseModel, ConfigDict
 
 from tiergate.models import (
-    JsonValue,
+    FrozenJsonObject,
     NonEmptyStr,
     NonNegativeFloat,
     NonNegativeInt,
@@ -24,7 +24,7 @@ class StageRequest(BaseModel):
     stage: Stage
     tier: Tier
     model_id: NonEmptyStr
-    payload: dict[str, JsonValue]
+    payload: FrozenJsonObject
 
 
 class ProviderResponse(BaseModel):
@@ -32,11 +32,11 @@ class ProviderResponse(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    output: dict[str, JsonValue]
+    output: FrozenJsonObject
     input_tokens: NonNegativeInt
     output_tokens: NonNegativeInt
     latency_ms: NonNegativeFloat
-    estimated_cost_usd: NonNegativeFloat = 0.0
+    estimated_cost_usd: NonNegativeFloat
     tool_calls: tuple[ToolCall, ...] = ()
 
 

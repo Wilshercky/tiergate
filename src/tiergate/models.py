@@ -2,16 +2,85 @@
 
 import hashlib
 import json
+import math
+from collections.abc import Mapping
 from enum import StrEnum
-from typing import Annotated
+from types import MappingProxyType
+from typing import Annotated, cast
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PlainSerializer,
+    PlainValidator,
+    StringConstraints,
+)
 
-type JsonValue = dict[str, JsonValue] | list[JsonValue] | str | int | float | bool | None
+type JsonValue = (
+    Mapping[str, JsonValue]
+    | tuple[JsonValue, ...]
+    | list[JsonValue]
+    | str
+    | int
+    | float
+    | bool
+    | None
+)
 
 NonEmptyStr = Annotated[str, StringConstraints(min_length=1, strip_whitespace=True)]
 NonNegativeInt = Annotated[int, Field(ge=0)]
 NonNegativeFloat = Annotated[float, Field(ge=0.0, allow_inf_nan=False)]
+
+
+def _freeze_json_value(value: object) -> JsonValue:
+    if value is None or isinstance(value, (bool, str, int)):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("Non-finite float values (NaN, inf, -inf) are not allowed")
+        return value
+    if isinstance(value, Mapping):
+        return _freeze_json_mapping(cast(Mapping[object, object], value))
+    if isinstance(value, (list, tuple)):
+        raw_items = cast(list[object] | tuple[object, ...], value)
+        return tuple(_freeze_json_value(item) for item in raw_items)
+    raise ValueError(f"Unsupported JSON value type: {type(value).__name__}")
+
+
+def _freeze_json_mapping(value: object) -> Mapping[str, JsonValue]:
+    if not isinstance(value, Mapping):
+        raise ValueError(f"Expected a JSON object mapping, got {type(value).__name__}")
+    raw_mapping = cast(Mapping[object, object], value)
+    frozen: dict[str, JsonValue] = {}
+    for key, item in raw_mapping.items():
+        if not isinstance(key, str):
+            raise ValueError(f"JSON object keys must be str, got {type(key).__name__}")
+        frozen[key] = _freeze_json_value(item)
+    return MappingProxyType(frozen)
+
+
+def _thaw_json_value(value: JsonValue) -> object:
+    if isinstance(value, Mapping):
+        return {key: _thaw_json_value(item) for key, item in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [_thaw_json_value(item) for item in value]
+    return value
+
+
+def _thaw_json_mapping(value: Mapping[str, JsonValue]) -> dict[str, object]:
+    return {key: _thaw_json_value(item) for key, item in value.items()}
+
+
+def _empty_frozen_mapping() -> Mapping[str, JsonValue]:
+    return MappingProxyType({})
+
+
+FrozenJsonObject = Annotated[
+    Mapping[str, JsonValue],
+    PlainValidator(_freeze_json_mapping),
+    PlainSerializer(_thaw_json_mapping, return_type=dict[str, object]),
+]
 
 
 class Stage(StrEnum):
@@ -54,7 +123,7 @@ class ToolCall(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     name: NonEmptyStr
-    arguments: dict[str, JsonValue] = Field(default_factory=dict[str, JsonValue])
+    arguments: FrozenJsonObject = Field(default_factory=_empty_frozen_mapping)
 
 
 class Scenario(BaseModel):
@@ -92,8 +161,10 @@ class TriageOutput(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    category: NonEmptyStr
     severity: TriageSeverity
+    service_id: NonEmptyStr
+    refund_requested: bool
+    tags: tuple[NonEmptyStr, ...]
     summary: NonEmptyStr
 
 
@@ -129,6 +200,7 @@ class RunTrace(BaseModel):
             sort_keys=True,
             separators=(",", ":"),
             ensure_ascii=True,
+            allow_nan=False,
         )
 
     def trace_hash(self) -> str:

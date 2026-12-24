@@ -1,4 +1,3 @@
-import hashlib
 import json
 import os
 import subprocess
@@ -18,6 +17,7 @@ from tiergate import (
     Tier,
     TierModelMap,
     ToolCall,
+    TriageSeverity,
 )
 
 
@@ -55,8 +55,10 @@ def test_zero_key_subprocess_cassette_replay_produces_identical_hashes(tmp_path:
                 model_id="configured-fast-model",
                 response=ProviderResponse(
                     output={
-                        "category": "auth-outage",
                         "severity": "critical",
+                        "service_id": "auth-edge",
+                        "refund_requested": False,
+                        "tags": ["auth-outage", "eu-west-1"],
                         "summary": "OAuth token verification failing with 503 across EU nodes.",
                     },
                     input_tokens=210,
@@ -90,7 +92,7 @@ def test_zero_key_subprocess_cassette_replay_produces_identical_hashes(tmp_path:
         '"name":"query_service_health"}]'
         "}]}"
     )
-    expected_hash = hashlib.sha256(expected_canonical.encode("utf-8")).hexdigest()
+    expected_hash = "b43d1800a39dd0930c5c417e0ee3ed83172271251e3fb8e628bab64f9fa19c26"
 
     script = (
         "import json, pathlib, sys; "
@@ -143,8 +145,10 @@ def test_offline_replay_roundtrip_respects_tier_model_map_under_socket_guard() -
                     "model_id": "slot-override-fast",
                     "response": {
                         "output": {
-                            "category": "disk-pressure",
                             "severity": "medium",
+                            "service_id": "worker-04",
+                            "refund_requested": False,
+                            "tags": ["disk-pressure", "storage"],
                             "summary": "Worker node /var reached 92% utilization.",
                         },
                         "input_tokens": 88,
@@ -185,10 +189,12 @@ def test_offline_replay_roundtrip_respects_tier_model_map_under_socket_guard() -
         '"tool_calls":[]'
         "}]}"
     )
-    expected_hash = hashlib.sha256(expected_canonical.encode("utf-8")).hexdigest()
+    expected_hash = "482a1114c48d6b64e8dd05d21e2cfe98087bb76da21ea36725dce09c5117159c"
 
-    assert result.triage.category == "disk-pressure"
-    assert result.triage.severity == "medium"
+    assert result.triage.severity is TriageSeverity.MEDIUM
+    assert result.triage.service_id == "worker-04"
+    assert result.triage.refund_requested is False
+    assert result.triage.tags == ("disk-pressure", "storage")
     assert result.trace.stages[0].model_id == "slot-override-fast"
     assert result.trace.stages[0].tier is Tier.FAST
     assert result.trace.canonical_json() == expected_canonical

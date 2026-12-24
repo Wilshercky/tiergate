@@ -1,4 +1,4 @@
-import hashlib
+import math
 
 import pytest
 from pydantic import ValidationError
@@ -11,7 +11,7 @@ from tiergate import (
     CassetteReplayClient,
     CassetteReplayError,
     Harness,
-    PolicyGateVerdict,
+    JsonValue,
     ProviderClient,
     ProviderResponse,
     Scenario,
@@ -48,8 +48,10 @@ def test_harness_executes_triage_stage_offline_and_emits_frozen_run_trace() -> N
                 model_id="model-fast-v1",
                 response=ProviderResponse(
                     output={
-                        "category": "latency-regression",
                         "severity": "high",
+                        "service_id": "checkout-api",
+                        "refund_requested": False,
+                        "tags": ["latency-regression", "post-deploy"],
                         "summary": "Checkout API p99 spiked 20x immediately post-deploy.",
                     },
                     input_tokens=140,
@@ -74,8 +76,10 @@ def test_harness_executes_triage_stage_offline_and_emits_frozen_run_trace() -> N
     harness = Harness(provider=replay_client, tier_models=tier_models)
     result = harness.run(scenario)
 
-    assert result.triage.category == "latency-regression"
     assert result.triage.severity is TriageSeverity.HIGH
+    assert result.triage.service_id == "checkout-api"
+    assert result.triage.refund_requested is False
+    assert result.triage.tags == ("latency-regression", "post-deploy")
     assert result.triage.summary == "Checkout API p99 spiked 20x immediately post-deploy."
 
     assert result.trace.scenario_id == "inc-001"
@@ -96,9 +100,6 @@ def test_harness_executes_triage_stage_offline_and_emits_frozen_run_trace() -> N
         ),
     )
     assert stage_trace.policy_gate_verdicts == ()
-    assert PolicyGateVerdict.ALLOW == "allow"
-    assert PolicyGateVerdict.DENY == "deny"
-    assert PolicyGateVerdict.REQUIRE_APPROVAL == "require_approval"
 
     with pytest.raises(ValidationError):
         result.trace.scenario_id = "mutated"  # type: ignore[misc]
@@ -123,8 +124,10 @@ def test_run_trace_canonical_json_and_sha256_hash_are_byte_identical_across_repl
                 model_id="model-fast-v1",
                 response=ProviderResponse(
                     output={
-                        "category": "resource-exhaustion",
                         "severity": "critical",
+                        "service_id": "redis-primary",
+                        "refund_requested": False,
+                        "tags": ["resource-exhaustion", "redis"],
                         "summary": "Redis primary hit max client connections.",
                     },
                     input_tokens=95,
@@ -152,8 +155,10 @@ def test_run_trace_canonical_json_and_sha256_hash_are_byte_identical_across_repl
                 response=ProviderResponse(
                     output={
                         "summary": "Redis primary hit max client connections.",
+                        "tags": ["resource-exhaustion", "redis"],
+                        "refund_requested": False,
+                        "service_id": "redis-primary",
                         "severity": "critical",
-                        "category": "resource-exhaustion",
                     },
                     input_tokens=95,
                     output_tokens=32,
@@ -195,7 +200,7 @@ def test_run_trace_canonical_json_and_sha256_hash_are_byte_identical_across_repl
         '"name":"read_pool_metrics"}]'
         "}]}"
     )
-    expected_hash = hashlib.sha256(expected_canonical.encode("utf-8")).hexdigest()
+    expected_hash = "478236f03411e26b27d24a2a3c7f985f96e811971d9285b2fd32da7d50416d72"
 
     assert first.trace.canonical_json() == expected_canonical
     assert second.trace.canonical_json() == expected_canonical
@@ -230,8 +235,10 @@ def test_tier_slots_resolve_model_identifiers_from_configuration() -> None:
                 model_id="custom-fast-2026",
                 response=ProviderResponse(
                     output={
-                        "category": "certificate-expiry",
                         "severity": "medium",
+                        "service_id": "ingress-gateway",
+                        "refund_requested": False,
+                        "tags": ["certificate-expiry", "tls"],
                         "summary": "Ingress TLS certificate expires in 12h.",
                     },
                     input_tokens=60,
@@ -268,13 +275,16 @@ def test_cassette_replay_raises_clear_error_on_missing_entry() -> None:
                 model_id="different-fast-model",
                 response=ProviderResponse(
                     output={
-                        "category": "mismatch",
                         "severity": "low",
+                        "service_id": "mismatch-svc",
+                        "refund_requested": False,
+                        "tags": ["mismatch"],
                         "summary": "Recorded under a different model identifier.",
                     },
                     input_tokens=10,
                     output_tokens=10,
                     latency_ms=10.0,
+                    estimated_cost_usd=0.00002,
                 ),
             ),
         ),
@@ -304,8 +314,10 @@ def test_cassette_replay_raises_clear_error_on_exhausted_entry() -> None:
                 model_id="model-fast-v1",
                 response=ProviderResponse(
                     output={
-                        "category": "alert-noise",
                         "severity": "low",
+                        "service_id": "alert-router",
+                        "refund_requested": False,
+                        "tags": ["alert-noise"],
                         "summary": "Transient alert cleared automatically.",
                     },
                     input_tokens=50,
@@ -345,13 +357,16 @@ def test_harness_rejects_malformed_triage_output_from_cassette() -> None:
                 model_id="model-fast-v1",
                 response=ProviderResponse(
                     output={
-                        "category": "database",
                         "severity": "sev-zero-invalid",
+                        "service_id": "payments-db",
+                        "refund_requested": True,
+                        "tags": ["database"],
                         "summary": "Invalid severity enum.",
                     },
                     input_tokens=40,
                     output_tokens=15,
                     latency_ms=50.0,
+                    estimated_cost_usd=0.00005,
                 ),
             ),
         ),
@@ -359,4 +374,190 @@ def test_harness_rejects_malformed_triage_output_from_cassette() -> None:
     harness = Harness(provider=CassetteReplayClient(cassette), tier_models=tier_models)
 
     with pytest.raises(ValidationError):
+        harness.run(scenario)
+
+
+def test_run_trace_and_cassette_deep_freeze_nested_mappings_and_sequences() -> None:
+    tier_models = _default_tier_models()
+    scenario = Scenario(
+        scenario_id="inc-freeze",
+        title="Nested payload immutability",
+        input_text="Verify deep immutability across Cassette and Run Trace.",
+    )
+    raw_filters: list[JsonValue] = ["eu-west-1", "checkout"]
+    raw_nested_args: dict[str, JsonValue] = {"filters": raw_filters, "limit": 5}
+    raw_tool_args: dict[str, JsonValue] = {"service": "checkout-api", "options": raw_nested_args}
+    raw_output: dict[str, JsonValue] = {
+        "severity": "high",
+        "service_id": "checkout-api",
+        "refund_requested": True,
+        "tags": ["latency", "deploy"],
+        "summary": "Checkout API latency spiked after deploy.",
+    }
+    response = ProviderResponse(
+        output=raw_output,
+        input_tokens=100,
+        output_tokens=40,
+        latency_ms=120.0,
+        estimated_cost_usd=0.0003,
+        tool_calls=(ToolCall(name="fetch_deploy_log", arguments=raw_tool_args),),
+    )
+    cassette = Cassette(
+        cassette_id="m1-deep-freeze",
+        entries=(
+            CassetteEntry(
+                scenario_id="inc-freeze",
+                stage=Stage.TRIAGE,
+                tier=Tier.FAST,
+                model_id="model-fast-v1",
+                response=response,
+            ),
+        ),
+    )
+
+    first = Harness(provider=CassetteReplayClient(cassette), tier_models=tier_models).run(scenario)
+    original_hash = first.trace.trace_hash()
+
+    # Mutating the caller's original containers must not affect stored Cassette or RunTrace.
+    raw_tool_args["service"] = "tampered-service"
+    raw_nested_args["limit"] = 999
+    raw_filters.append("tampered-region")
+    raw_output["service_id"] = "tampered-output"
+
+    second = Harness(provider=CassetteReplayClient(cassette), tier_models=tier_models).run(scenario)
+    assert second.trace.trace_hash() == original_hash
+    assert second.triage.service_id == "checkout-api"
+
+    stored_args = first.trace.stages[0].tool_calls[0].arguments
+    with pytest.raises(TypeError):
+        stored_args["service"] = "mutated"  # type: ignore[index]
+
+    nested_options = stored_args["options"]
+    assert not isinstance(nested_options, dict)
+    with pytest.raises(TypeError):
+        nested_options["limit"] = 999  # type: ignore[index]
+
+    nested_filters = nested_options["filters"]  # type: ignore[index]
+    assert isinstance(nested_filters, tuple)
+    with pytest.raises(TypeError):
+        nested_filters[0] = "mutated"  # type: ignore[index]
+
+    with pytest.raises(TypeError):
+        response.output["service_id"] = "mutated"  # type: ignore[index]
+
+
+@pytest.mark.parametrize("bad_float", [math.nan, math.inf, -math.inf])
+def test_non_finite_floats_are_rejected_in_json_payloads_and_metrics(bad_float: float) -> None:
+    with pytest.raises(ValidationError):
+        ToolCall(name="read_metric", arguments={"threshold": bad_float})
+
+    with pytest.raises(ValidationError):
+        ToolCall(name="read_metric", arguments={"nested": {"values": [1.0, bad_float]}})
+
+    with pytest.raises(ValidationError):
+        ProviderResponse(
+            output={"score": bad_float},
+            input_tokens=10,
+            output_tokens=10,
+            latency_ms=10.0,
+            estimated_cost_usd=0.001,
+        )
+
+    with pytest.raises(ValidationError):
+        ProviderResponse(
+            output={"ok": True},
+            input_tokens=10,
+            output_tokens=10,
+            latency_ms=bad_float,
+            estimated_cost_usd=0.001,
+        )
+
+    with pytest.raises(ValidationError):
+        ProviderResponse(
+            output={"ok": True},
+            input_tokens=10,
+            output_tokens=10,
+            latency_ms=10.0,
+            estimated_cost_usd=bad_float,
+        )
+
+
+def test_provider_response_requires_explicit_estimated_cost_usd() -> None:
+    with pytest.raises(ValidationError):
+        ProviderResponse.model_validate(
+            {
+                "output": {"ok": True},
+                "input_tokens": 10,
+                "output_tokens": 10,
+                "latency_ms": 10.0,
+            }
+        )
+
+
+def test_cassette_replay_preserves_strict_fifo_order_for_same_key() -> None:
+    tier_models = _default_tier_models()
+    scenario = Scenario(
+        scenario_id="inc-fifo",
+        title="Sequential replay entries",
+        input_text="Two distinct responses queued under the same replay key.",
+    )
+    cassette = Cassette(
+        cassette_id="m1-fifo",
+        entries=(
+            CassetteEntry(
+                scenario_id="inc-fifo",
+                stage=Stage.TRIAGE,
+                tier=Tier.FAST,
+                model_id="model-fast-v1",
+                response=ProviderResponse(
+                    output={
+                        "severity": "low",
+                        "service_id": "billing-api",
+                        "refund_requested": False,
+                        "tags": ["first"],
+                        "summary": "First queued triage response.",
+                    },
+                    input_tokens=40,
+                    output_tokens=15,
+                    latency_ms=55.0,
+                    estimated_cost_usd=0.0001,
+                ),
+            ),
+            CassetteEntry(
+                scenario_id="inc-fifo",
+                stage=Stage.TRIAGE,
+                tier=Tier.FAST,
+                model_id="model-fast-v1",
+                response=ProviderResponse(
+                    output={
+                        "severity": "critical",
+                        "service_id": "billing-api",
+                        "refund_requested": True,
+                        "tags": ["second", "escalated"],
+                        "summary": "Second queued triage response.",
+                    },
+                    input_tokens=45,
+                    output_tokens=20,
+                    latency_ms=65.0,
+                    estimated_cost_usd=0.0002,
+                ),
+            ),
+        ),
+    )
+    harness = Harness(provider=CassetteReplayClient(cassette), tier_models=tier_models)
+
+    first = harness.run(scenario)
+    second = harness.run(scenario)
+
+    assert first.triage.severity is TriageSeverity.LOW
+    assert first.triage.refund_requested is False
+    assert first.triage.tags == ("first",)
+    assert first.trace.stages[0].latency_ms == 55.0
+
+    assert second.triage.severity is TriageSeverity.CRITICAL
+    assert second.triage.refund_requested is True
+    assert second.triage.tags == ("second", "escalated")
+    assert second.trace.stages[0].latency_ms == 65.0
+
+    with pytest.raises(CassetteExhaustedError, match=r"exhausted.*inc-fifo"):
         harness.run(scenario)
