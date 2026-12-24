@@ -5,8 +5,9 @@ import json
 import math
 from collections.abc import Mapping
 from enum import StrEnum
+from pathlib import Path
 from types import MappingProxyType
-from typing import Annotated, cast
+from typing import Annotated, Self, cast
 
 from pydantic import (
     BaseModel,
@@ -16,6 +17,7 @@ from pydantic import (
     PlainValidator,
     StrictBool,
     StringConstraints,
+    model_validator,
 )
 
 type JsonValue = (
@@ -71,6 +73,17 @@ def _thaw_json_value(value: JsonValue) -> object:
 
 def _thaw_json_mapping(value: Mapping[str, JsonValue]) -> dict[str, object]:
     return {key: _thaw_json_value(item) for key, item in value.items()}
+
+
+def canonical_json_dumps(mapping: Mapping[str, JsonValue]) -> str:
+    """Serialize a JSON mapping into deterministic sorted-key canonical JSON."""
+    return json.dumps(
+        _thaw_json_mapping(mapping),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+        allow_nan=False,
+    )
 
 
 def _empty_frozen_mapping() -> Mapping[str, JsonValue]:
@@ -206,6 +219,33 @@ class Scenario(BaseModel):
     title: NonEmptyStr
     input_text: NonEmptyStr
     contract: ScenarioContract | None = None
+
+
+class ScenarioPack(BaseModel):
+    """Immutable collection of Scenarios validated from a clean-room pack file."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    pack_id: NonEmptyStr
+    description: NonEmptyStr
+    metadata: FrozenJsonObject = Field(default_factory=_empty_frozen_mapping)
+    scenarios: tuple[Scenario, ...]
+
+    @model_validator(mode="after")
+    def _validate_scenarios(self) -> Self:
+        if not self.scenarios:
+            raise ValueError("ScenarioPack must contain at least one Scenario")
+        seen: set[str] = set()
+        for scenario in self.scenarios:
+            if scenario.scenario_id in seen:
+                raise ValueError(f"Duplicate scenario_id in ScenarioPack: {scenario.scenario_id!r}")
+            seen.add(scenario.scenario_id)
+        return self
+
+
+def load_scenario_pack(path: Path) -> ScenarioPack:
+    """Load and strictly validate an immutable ScenarioPack from a JSON file."""
+    return ScenarioPack.model_validate_json(path.read_text(encoding="utf-8"))
 
 
 class TierModelMap(BaseModel):

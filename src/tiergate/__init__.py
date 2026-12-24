@@ -9,6 +9,16 @@ from tiergate.cassette import (
     CassetteReplayClient,
     CassetteReplayError,
     FaultKind,
+    compute_payload_hash,
+    load_cassette,
+)
+from tiergate.genai_client import (
+    MAX_RECORDING_SPEND_CAP_USD,
+    GenAIConfigError,
+    GenAIRawResponse,
+    GoogleGenAIClient,
+    ModelPricing,
+    SpendCapExceededError,
 )
 from tiergate.grader import (
     CANONICAL_ABLATION_PROFILES,
@@ -34,6 +44,7 @@ from tiergate.models import (
     RunTrace,
     Scenario,
     ScenarioContract,
+    ScenarioPack,
     Stage,
     StageTrace,
     Tier,
@@ -44,6 +55,7 @@ from tiergate.models import (
     VerifyOutput,
     VerifyProviderOutput,
     WorkflowResult,
+    load_scenario_pack,
 )
 from tiergate.policy import (
     ALLOWLISTED_RUNBOOKS,
@@ -61,6 +73,12 @@ from tiergate.provider import (
     ProviderResponse,
     StageRequest,
 )
+from tiergate.recorder import (
+    CassetteRecorder,
+    SecretLeakError,
+    sanitize_value,
+    scan_for_secrets,
+)
 
 __version__ = "0.1.0.dev0"
 
@@ -68,6 +86,7 @@ __all__ = [
     "ALLOWLISTED_RUNBOOKS",
     "ALLOWLISTED_TOOLS",
     "CANONICAL_ABLATION_PROFILES",
+    "MAX_RECORDING_SPEND_CAP_USD",
     "STAGE_MAX_RETRIES",
     "VERIFY_CONFIDENCE_THRESHOLD",
     "AblationProfile",
@@ -77,15 +96,20 @@ __all__ = [
     "CassetteExhaustedError",
     "CassetteFault",
     "CassetteMissError",
+    "CassetteRecorder",
     "CassetteReplayClient",
     "CassetteReplayError",
     "ExecuteOutput",
     "ExecuteProviderOutput",
     "ExecuteStatus",
     "FaultKind",
+    "GenAIConfigError",
+    "GenAIRawResponse",
+    "GoogleGenAIClient",
     "Harness",
     "HarnessResult",
     "JsonValue",
+    "ModelPricing",
     "PlanOutput",
     "PolicyGateDecision",
     "PolicyGateVerdict",
@@ -100,6 +124,9 @@ __all__ = [
     "Scenario",
     "ScenarioContract",
     "ScenarioGrade",
+    "ScenarioPack",
+    "SecretLeakError",
+    "SpendCapExceededError",
     "Stage",
     "StageRequest",
     "StageTrace",
@@ -113,10 +140,15 @@ __all__ = [
     "VerifyProviderOutput",
     "WorkflowResult",
     "__version__",
+    "compute_payload_hash",
     "detect_injection_signals",
     "evaluate_ablation_ladder",
     "evaluate_ablation_profile",
     "evaluate_policy_gate",
     "grade_workflow_result",
+    "load_cassette",
+    "load_scenario_pack",
     "quarantine_ticket",
+    "sanitize_value",
+    "scan_for_secrets",
 ]
