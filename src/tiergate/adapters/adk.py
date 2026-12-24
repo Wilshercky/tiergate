@@ -1,0 +1,847 @@
+"""Optional Google ADK callback and plugin adapter with offline Replay parity (ADR-0001)."""
+
+from __future__ import annotations
+
+import importlib
+import json
+import math
+import time
+from collections.abc import Mapping, Sequence
+from types import MappingProxyType
+from typing import Any, cast
+
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+from tiergate import models as m
+from tiergate.harness import VERIFY_CONFIDENCE_THRESHOLD
+from tiergate.policy import ALLOWLISTED_RUNBOOKS, evaluate_policy_gate, quarantine_ticket
+
+_UNSET = object()
+_DEFAULT_INVOCATION_KEY = "__default__"
+_STAGES: Mapping[str, m.Stage] = MappingProxyType({s.value.lower(): s for s in m.Stage})
+_SCHEMAS: Mapping[m.Stage, type[BaseModel]] = MappingProxyType(
+    {
+        m.Stage.TRIAGE: m.TriageOutput,
+        m.Stage.PLAN: m.PlanOutput,
+        m.Stage.EXECUTE: m.ExecuteProviderOutput,
+        m.Stage.VERIFY: m.VerifyProviderOutput,
+    }
+)
+_TIERS = MappingProxyType(
+    {m.Stage.TRIAGE: m.Tier.FAST, m.Stage.PLAN: m.Tier.BALANCED, m.Stage.EXECUTE: m.Tier.BALANCED}
+)
+VerifySummary = m.VerifyOutput
+
+
+class AdkCallbackError(ValueError):
+    """Invalid Stage, Tier, or context inputs in an ADK callback."""
+
+
+class AdkSchemaValidationError(AdkCallbackError):
+    """Structured model output failed JSON decoding or schema validation."""
+
+
+class AdkTelemetryError(AdkCallbackError):
+    """Model telemetry missing, malformed, negative, overflowing, or non-finite."""
+
+
+class AdkRunSummary(BaseModel):
+    """Immutable after_run summary pairing canonical Run Trace with Policy Gate and Verify data."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    trace: m.RunTrace
+    policy_decisions: tuple[m.PolicyGateDecision, ...] = ()
+    proposed_tool_calls: tuple[m.ToolCall, ...] = ()
+    executed_tool_calls: tuple[m.ToolCall, ...] = ()
+    verify: VerifySummary | None = None
+
+    def canonical_json(self) -> str:
+        return self.trace.canonical_json()
+
+    def trace_hash(self) -> str:
+        return self.trace.trace_hash()
+
+
+class _InvocationState:
+    def __init__(
+        self,
+        *,
+        quarantine: m.QuarantinedTicket | None = None,
+        triage: m.TriageOutput | None = None,
+    ) -> None:
+        self.quarantine = quarantine
+        self.triage = triage
+        self.plan: m.PlanOutput | None = None
+        self.verify: VerifySummary | None = None
+        self.verify_completed = False
+        self.model_start_ts: float | None = None
+        self.traces: list[m.StageTrace] = []
+        self.decisions: list[m.PolicyGateDecision] = []
+        self.proposed: list[m.ToolCall] = []
+        self.executed: list[m.ToolCall] = []
+        self.pending: list[tuple[m.PolicyGateVerdict, m.ToolCall | None]] = []
+
+
+class _StateView:
+    """Read-only facade over Mapping, ADK State (.to_dict()), or duck-typed State."""
+
+    def __init__(
+        self,
+        mapping: Mapping[str, object] | None = None,
+        *,
+        duck: object | None = None,
+    ) -> None:
+        self._map = mapping
+        self._duck = duck
+
+    def contains(self, key: str) -> bool:
+        if self._map is not None:
+            return key in self._map
+        return bool(self._duck is not None and key in cast(Any, self._duck))
+
+    def get(self, key: str, default: object = None) -> object:
+        if self._map is not None:
+            return self._map.get(key, default)
+        if self._duck is not None and key in cast(Any, self._duck):
+            return cast(Any, self._duck)[key]
+        return default
+
+
+def _read_state(ctx: object | None) -> _StateView:
+    """Read context.state fail-closed: only ctx=None is empty; corrupted contexts raise."""
+    if ctx is None:
+        return _StateView(MappingProxyType({}))
+    if isinstance(ctx, Mapping):
+        return _StateView(cast(Mapping[str, object], ctx))
+    if not hasattr(ctx, "state"):
+        raise AdkCallbackError(f"Corrupted context missing .state attribute ({type(ctx).__name__})")
+    raw = cast(object, cast(Any, ctx).state)
+    if raw is None:
+        raise AdkCallbackError("Corrupted context: .state is None")
+    if isinstance(raw, Mapping):
+        return _StateView(cast(Mapping[str, object], raw))
+    to_dict = getattr(raw, "to_dict", None)
+    if callable(to_dict):
+        data = to_dict()
+        if not isinstance(data, Mapping):
+            raise AdkCallbackError(f"State.to_dict() must return Mapping, got {type(data)}")
+        return _StateView(cast(Mapping[str, object], data))
+    has_duck = (
+        callable(getattr(raw, "get", None))
+        and hasattr(raw, "__contains__")
+        and hasattr(raw, "__getitem__")
+    )
+    if has_duck:
+        return _StateView(None, duck=raw)
+    raise AdkCallbackError(f"Unsupported context.state type: {type(raw).__name__}")
+
+
+def _get_opt(obj: object, *keys: str) -> object:
+    if isinstance(obj, _StateView):
+        for k in keys:
+            if obj.contains(k) and (v := obj.get(k)) is not None:
+                return v
+        return None
+    if isinstance(obj, Mapping):
+        mp = cast(Mapping[str, object], obj)
+        return next((mp[k] for k in keys if k in mp and mp[k] is not None), None)
+    return next((v for k in keys if (v := getattr(obj, k, None)) is not None), None)
+
+
+def _lookup_field(sources: tuple[object, ...], *keys: str) -> object:
+    """Return first non-None value, None if explicitly present as None, or _UNSET if absent."""
+    saw_none = False
+    for src in sources:
+        for key in keys:
+            if isinstance(src, _StateView):
+                if src.contains(key):
+                    val = src.get(key)
+                    if val is not None:
+                        return val
+                    saw_none = True
+            elif isinstance(src, Mapping):
+                mp = cast(Mapping[str, object], src)
+                if key in mp:
+                    val = mp[key]
+                    if val is not None:
+                        return val
+                    saw_none = True
+            elif hasattr(src, key):
+                val = getattr(src, key)
+                if val is not None:
+                    return val
+                saw_none = True
+    return None if saw_none else _UNSET
+
+
+def _num(val: object, name: str, *, is_int: bool = False) -> float | int:
+    if isinstance(val, bool) or (is_int and not isinstance(val, int)):
+        raise AdkTelemetryError(f"Invalid telemetry {name!r}")
+    if not isinstance(val, (int, float)):
+        raise AdkTelemetryError(f"Telemetry {name!r} must be numeric")
+    if is_int:
+        if val < 0:
+            raise AdkTelemetryError(f"Negative telemetry {name!r}")
+        return int(val)
+    try:
+        num = float(val)
+    except OverflowError as exc:
+        raise AdkTelemetryError(f"Overflow in telemetry {name!r}") from exc
+    if not math.isfinite(num) or num < 0.0:
+        raise AdkTelemetryError(f"Non-finite or negative telemetry {name!r}")
+    return round(num, 10)
+
+
+def _deny(name: str, code: m.PolicyReasonCode, detail: str) -> m.PolicyGateDecision:
+    return m.PolicyGateDecision(
+        tool_name=name, verdict=m.PolicyGateVerdict.DENY, reason_code=code, detail=detail
+    )
+
+
+def _block(d: m.PolicyGateDecision) -> dict[str, object]:
+    st = "approval_required" if d.verdict is m.PolicyGateVerdict.REQUIRE_APPROVAL else "blocked"
+    return {
+        "status": st,
+        "verdict": d.verdict.value,
+        "reason_code": d.reason_code.value,
+        "tool_name": d.tool_name,
+        "detail": d.detail,
+    }
+
+
+def _bad_json(tok: str) -> object:
+    raise AdkSchemaValidationError(f"Non-finite JSON constant: {tok}")
+
+
+def _extract_payload(resp: object) -> tuple[bool, object]:
+    if (out := _get_opt(resp, "output")) is not None:
+        return True, out.model_dump(mode="json") if isinstance(out, BaseModel) else out
+    text = _get_opt(resp, "text")
+    parts = _get_opt(_get_opt(resp, "content"), "parts")
+    if text is None and isinstance(parts, Sequence) and not isinstance(parts, (str, bytes)):
+        seq = cast(Sequence[object], parts)
+        texts = [
+            t
+            for p in seq
+            if _get_opt(p, "thought") is not True and isinstance(t := _get_opt(p, "text"), str)
+        ]
+        text = "".join(texts) if texts else None
+    if text is None:
+        return False, None
+    if not isinstance(text, str):
+        raise AdkSchemaValidationError("llm_response text must be a str")
+    try:
+        return True, json.loads(text, parse_constant=_bad_json)
+    except (json.JSONDecodeError, AdkSchemaValidationError) as exc:
+        raise AdkSchemaValidationError(f"Malformed JSON in llm_response: {exc}") from exc
+
+
+def _extract_tool_calls(resp: object) -> tuple[m.ToolCall, ...]:
+    calls: list[m.ToolCall] = []
+    rc = _get_opt(resp, "tool_calls")
+    if isinstance(rc, Sequence) and not isinstance(rc, (str, bytes)):
+        try:
+            for item in cast(Sequence[object], rc):
+                call = item if isinstance(item, m.ToolCall) else m.ToolCall.model_validate(item)
+                if call not in calls:
+                    calls.append(call)
+        except ValidationError as exc:
+            raise AdkSchemaValidationError("Malformed tool_calls in llm_response") from exc
+    parts = _get_opt(_get_opt(resp, "content"), "parts")
+    if isinstance(parts, Sequence) and not isinstance(parts, (str, bytes)):
+        for part in cast(Sequence[object], parts):
+            fn = _get_opt(part, "function_call")
+            if fn is None:
+                continue
+            fn_name = _get_opt(fn, "name")
+            fn_args = _get_opt(fn, "args", "arguments")
+            try:
+                call = m.ToolCall(
+                    name=cast(str, fn_name),
+                    arguments=cast(Mapping[str, Any], {} if fn_args is None else fn_args),
+                )
+            except (ValidationError, ValueError, TypeError) as exc:
+                raise AdkSchemaValidationError("Malformed function_call in llm_response") from exc
+            if call not in calls:
+                calls.append(call)
+    return tuple(calls)
+
+
+def _resolve_token_count(
+    direct_sources: tuple[object, ...],
+    usage: object | None,
+    direct_key: str,
+    usage_key: str,
+    *,
+    strict: bool,
+) -> int:
+    direct = _lookup_field(direct_sources, direct_key)
+    if direct is not _UNSET and direct is not None:
+        return int(_num(direct, direct_key, is_int=True))
+    if usage is not None:
+        usage_val = _lookup_field((usage,), usage_key, direct_key)
+        if usage_val is not _UNSET:
+            # Gemini can return None for candidates_token_count/prompt_token_count; treat as 0.
+            return 0 if usage_val is None else int(_num(usage_val, direct_key, is_int=True))
+    if direct is None:
+        raise AdkTelemetryError(f"Invalid telemetry {direct_key!r}")
+    if strict:
+        raise AdkTelemetryError(f"Missing numeric telemetry {direct_key!r}")
+    return 0
+
+
+def _extract_telemetry(
+    resp: object,
+    st: _StateView,
+    tier: m.Tier,
+    *,
+    start_ts: float | None = None,
+    pricing: Mapping[m.Tier, tuple[float, float]] | None = None,
+    strict: bool = False,
+) -> dict[str, Any]:
+    usage = _get_opt(resp, "usage_metadata")
+    custom = _get_opt(resp, "custom_metadata")
+    direct_sources = tuple(s for s in (resp, custom, st) if s is not None)
+    all_sources = tuple(s for s in (resp, usage, custom, st) if s is not None)
+
+    in_tok = _resolve_token_count(
+        direct_sources, usage, "input_tokens", "prompt_token_count", strict=strict
+    )
+    out_tok = _resolve_token_count(
+        direct_sources, usage, "output_tokens", "candidates_token_count", strict=strict
+    )
+    lat_raw = _lookup_field(all_sources, "latency_ms")
+    cost_raw = _lookup_field(all_sources, "estimated_cost_usd")
+    ret_raw = _lookup_field(all_sources, "retries")
+
+    if lat_raw is _UNSET:
+        if start_ts is not None:
+            latency_ms = round(max(0.0, (time.monotonic() - start_ts) * 1000.0), 10)
+        elif strict:
+            raise AdkTelemetryError("Missing numeric telemetry 'latency_ms'")
+        else:
+            latency_ms = 0.0
+    else:
+        latency_ms = float(_num(lat_raw, "latency_ms"))
+
+    if cost_raw is _UNSET:
+        if pricing is not None and tier in pricing:
+            in_rate = float(_num(pricing[tier][0], "pricing_input_rate"))
+            out_rate = float(_num(pricing[tier][1], "pricing_output_rate"))
+            try:
+                cost_usd = round((in_tok * in_rate + out_tok * out_rate) / 1_000_000.0, 10)
+            except OverflowError as exc:
+                raise AdkTelemetryError("Overflow computing 'estimated_cost_usd'") from exc
+            if not math.isfinite(cost_usd):
+                raise AdkTelemetryError("Non-finite computed 'estimated_cost_usd'")
+        elif strict:
+            raise AdkTelemetryError("Missing numeric telemetry 'estimated_cost_usd'")
+        else:
+            cost_usd = 0.0
+    else:
+        cost_usd = float(_num(cost_raw, "estimated_cost_usd"))
+
+    retries = 0 if ret_raw is _UNSET else int(_num(ret_raw, "retries", is_int=True))
+    return {
+        "latency_ms": latency_ms,
+        "input_tokens": in_tok,
+        "output_tokens": out_tok,
+        "estimated_cost_usd": cost_usd,
+        "retries": retries,
+    }
+
+
+def _resolve_stage_and_tier(
+    ctx: object,
+    st: _StateView,
+    *,
+    force_tier: m.Tier | None = None,
+) -> tuple[m.Stage, m.Tier]:
+    rs = st.get("stage") if st.contains("stage") else _get_opt(ctx, "stage", "agent_name")
+    stage = (
+        rs
+        if isinstance(rs, m.Stage)
+        else (_STAGES.get(rs.strip().lower()) if isinstance(rs, str) else None)
+    )
+    if stage is None:
+        raise AdkCallbackError(f"Cannot resolve valid Stage ({rs!r})")
+    rt = st.get("tier") if st.contains("tier") else _get_opt(ctx, "tier")
+    if rt is None:
+        resolved_tier = _TIERS.get(stage, m.Tier.BALANCED)
+    elif isinstance(rt, m.Tier):
+        resolved_tier = rt
+    elif isinstance(rt, str):
+        try:
+            resolved_tier = m.Tier(rt.strip().lower())
+        except ValueError as exc:
+            raise AdkCallbackError(f"Invalid Tier value: {rt!r}") from exc
+    else:
+        raise AdkCallbackError(f"Invalid Tier type: {type(rt).__name__}")
+    if stage is m.Stage.VERIFY and resolved_tier is m.Tier.FAST:
+        resolved_tier = m.Tier.BALANCED
+    return stage, (force_tier if force_tier is not None else resolved_tier)
+
+
+def _resolve_tool_inputs(
+    tool: object,
+    args: object,
+    tool_name: object,
+    tool_args: object,
+) -> tuple[object, object]:
+    if tool is not _UNSET and tool_name is not _UNSET:
+        raise AdkCallbackError("Ambiguous tool argument: specify either tool or tool_name")
+    if args is not _UNSET and tool_args is not _UNSET:
+        raise AdkCallbackError("Ambiguous args argument: specify either args or tool_args")
+    return (tool if tool is not _UNSET else tool_name), (args if args is not _UNSET else tool_args)
+
+
+def _quarantine_from_state(st: _StateView) -> m.QuarantinedTicket | None:
+    ticket = st.get("ticket_text")
+    raw_title = st.get("ticket_title")
+    title = raw_title if isinstance(raw_title, str) else None
+    ticket_q: m.QuarantinedTicket | None = None
+    if isinstance(ticket, str):
+        ticket_q = quarantine_ticket(ticket, title=title)
+    elif title is not None:
+        ticket_q = quarantine_ticket("", title=title)
+    if ticket_q is not None and ticket_q.is_tainted:
+        return ticket_q
+    rq = st.get("quarantine")
+    if rq is not None:
+        if not isinstance(rq, m.QuarantinedTicket):
+            raise AdkCallbackError("Invalid quarantine in state")
+        return rq
+    return ticket_q
+
+
+def _extract_taint_from_context(ctx: object | None) -> m.QuarantinedTicket | None:
+    """Best-effort pre-latch of tainted quarantine before tool validation or error handling."""
+    try:
+        q = _quarantine_from_state(_read_state(ctx))
+        return q if q is not None and q.is_tainted else None
+    except Exception:
+        return None
+
+
+def _eval_tool(
+    raw_tool: object,
+    raw_args: object,
+    ctx: object | None,
+    *,
+    triage: m.TriageOutput | None = None,
+    quarantine: m.QuarantinedTicket | None = None,
+    plan: m.PlanOutput | None = None,
+) -> tuple[m.PolicyGateDecision, m.ToolCall | None, m.QuarantinedTicket | None]:
+    name = "<invalid>"
+    try:
+        if raw_tool is _UNSET or raw_args is _UNSET:
+            return _deny(name, m.PolicyReasonCode.SCHEMA_VIOLATION, "Missing tool/args"), None, None
+        raw_name = raw_tool if isinstance(raw_tool, str) else getattr(raw_tool, "name", None)
+        if (
+            not isinstance(raw_name, str)
+            or not raw_name.strip()
+            or not isinstance(raw_args, Mapping)
+        ):
+            bad = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else name
+            return _deny(bad, m.PolicyReasonCode.SCHEMA_VIOLATION, "Bad tool/args"), None, None
+        name = raw_name.strip()
+        try:
+            call = m.ToolCall(name=name, arguments=cast(Mapping[str, Any], raw_args))
+        except (ValidationError, ValueError, TypeError) as exc:
+            return _deny(name, m.PolicyReasonCode.SCHEMA_VIOLATION, f"Bad args ({exc})"), None, None
+
+        st = _read_state(ctx)
+        rq = _quarantine_from_state(st)
+        if quarantine is not None and quarantine.is_tainted:
+            active_q: m.QuarantinedTicket | None = quarantine
+        elif rq is not None and rq.is_tainted:
+            active_q = rq
+        else:
+            active_q = quarantine if quarantine is not None else rq
+
+        # Internal validated triage/plan always precede mutable session state (S3).
+        if triage is not None:
+            active_tr: m.TriageOutput | None = triage
+        else:
+            rtr = st.get("triage")
+            if rtr is None:
+                active_tr = None
+            elif isinstance(rtr, m.TriageOutput):
+                active_tr = rtr
+            else:
+                active_tr = m.TriageOutput.model_validate(rtr)
+
+        if plan is not None:
+            active_pl: m.PlanOutput | None = plan
+        else:
+            rpl = st.get("plan")
+            if rpl is not None and not isinstance(rpl, m.PlanOutput):
+                raise AdkCallbackError("Invalid plan in state")
+            active_pl = rpl
+
+        if active_pl is not None and active_pl.runbook_id not in ALLOWLISTED_RUNBOOKS:
+            return _deny(name, m.PolicyReasonCode.UNKNOWN_RUNBOOK, "Runbook denied"), call, active_q
+        return evaluate_policy_gate(call, triage=active_tr, quarantine=active_q), call, active_q
+    except Exception as exc:
+        return _deny(name, m.PolicyReasonCode.INTERNAL_ERROR, f"ADK error ({exc})"), None, None
+
+
+def before_tool_callback(
+    tool: object = _UNSET,
+    args: object = _UNSET,
+    tool_context: object | None = None,
+    *,
+    tool_name: object = _UNSET,
+    tool_args: object = _UNSET,
+    triage: m.TriageOutput | None = None,
+    quarantine: m.QuarantinedTicket | None = None,
+) -> dict[str, object] | None:
+    """Stateless fail-closed ADK before_tool_callback supporting agent and plugin kwargs."""
+    try:
+        r_tool, r_args = _resolve_tool_inputs(tool, args, tool_name, tool_args)
+    except AdkCallbackError as exc:
+        return _block(_deny("<invalid>", m.PolicyReasonCode.SCHEMA_VIOLATION, str(exc)))
+    d, _, _ = _eval_tool(r_tool, r_args, tool_context, triage=triage, quarantine=quarantine)
+    return None if d.verdict is m.PolicyGateVerdict.ALLOW else _block(d)
+
+
+def after_model_callback(
+    callback_context: object,
+    llm_response: object,
+    *,
+    tier_models: m.TierModelMap,
+    pricing_per_million_tokens: Mapping[m.Tier, tuple[float, float]] | None = None,
+    strict_telemetry: bool = False,
+) -> None:
+    """Stateless ADK after_model_callback validating payload/telemetry and returning None."""
+    TiergateAdkPlugin(
+        scenario_id="_stateless",
+        tier_models=tier_models,
+        pricing_per_million_tokens=pricing_per_million_tokens,
+        strict_telemetry=strict_telemetry,
+    ).after_model_callback(callback_context, llm_response)
+    return None
+
+
+class TiergateAdkPlugin:
+    """Stateful ADK callback/plugin adapter with per-invocation Run Trace isolation."""
+
+    def __init__(
+        self,
+        *,
+        scenario_id: str,
+        tier_models: m.TierModelMap,
+        quarantine: m.QuarantinedTicket | None = None,
+        triage: m.TriageOutput | None = None,
+        pricing_per_million_tokens: Mapping[m.Tier, tuple[float, float]] | None = None,
+        strict_telemetry: bool = False,
+    ) -> None:
+        self._sid = scenario_id
+        self._models = tier_models
+        self._initial_quarantine = quarantine
+        self._initial_triage = triage
+        self._pricing = pricing_per_million_tokens
+        self._strict_telemetry = strict_telemetry
+        self._invocations: dict[str, _InvocationState] = {}
+        self._last_key: str = _DEFAULT_INVOCATION_KEY
+        self.last_summary: AdkRunSummary | None = None
+
+    def _inv_key(self, ctx: object | None) -> str:
+        inv_id = _get_opt(ctx, "invocation_id") if ctx is not None else None
+        return inv_id if isinstance(inv_id, str) and inv_id else _DEFAULT_INVOCATION_KEY
+
+    def _inv(self, ctx: object | None) -> _InvocationState:
+        key = self._inv_key(ctx)
+        self._last_key = key
+        inv = self._invocations.get(key)
+        if inv is None:
+            inv = _InvocationState(
+                quarantine=self._initial_quarantine,
+                triage=self._initial_triage,
+            )
+            self._invocations[key] = inv
+        return inv
+
+    def _current(self) -> _InvocationState | None:
+        return self._invocations.get(self._last_key)
+
+    @property
+    def triage(self) -> m.TriageOutput | None:
+        cur = self._current()
+        return cur.triage if cur is not None else self._initial_triage
+
+    @property
+    def decisions(self) -> tuple[m.PolicyGateDecision, ...]:
+        cur = self._current()
+        return tuple(cur.decisions) if cur is not None else ()
+
+    @property
+    def proposed_tool_calls(self) -> tuple[m.ToolCall, ...]:
+        cur = self._current()
+        return tuple(cur.proposed) if cur is not None else ()
+
+    @property
+    def executed_tool_calls(self) -> tuple[m.ToolCall, ...]:
+        cur = self._current()
+        return tuple(cur.executed) if cur is not None else ()
+
+    @property
+    def stage_traces(self) -> tuple[m.StageTrace, ...]:
+        cur = self._current()
+        return tuple(cur.traces) if cur is not None else ()
+
+    def before_model_callback(
+        self, callback_context: object, llm_request: object | None = None
+    ) -> None:
+        """Record monotonic start timestamp for standard ADK LlmResponse latency timing."""
+        _ = llm_request
+        self._inv(callback_context).model_start_ts = time.monotonic()
+
+    def before_tool_callback(
+        self,
+        tool: object = _UNSET,
+        args: object = _UNSET,
+        tool_context: object | None = None,
+        *,
+        tool_name: object = _UNSET,
+        tool_args: object = _UNSET,
+    ) -> dict[str, object] | None:
+        """Evaluate proposed tool call via fail-closed Policy Gate and record telemetry."""
+        inv = self._inv(tool_context)
+        # Latch incoming quarantine taint BEFORE tool validation or error handling (S2).
+        tainted = _extract_taint_from_context(tool_context)
+        if tainted is not None:
+            inv.quarantine = tainted
+
+        if inv.verify_completed:
+            raw_t = tool if tool is not _UNSET else tool_name
+            raw_n = raw_t if isinstance(raw_t, str) else getattr(raw_t, "name", None)
+            safe_name = raw_n.strip() if isinstance(raw_n, str) and raw_n.strip() else "<invalid>"
+            if inv.verify is not None:
+                note = f"{inv.verify.notes} [invalidated: tool call proposed after Verify]"
+                inv.verify = inv.verify.model_copy(
+                    update={
+                        "verified": False,
+                        "policy_verdicts_consistent": False,
+                        "notes": note,
+                    }
+                )
+            d = _deny(
+                safe_name,
+                m.PolicyReasonCode.CONFLICTING_ARGUMENTS,
+                "Tool call proposed after read-only Verify Stage",
+            )
+            inv.decisions.append(d)
+            return _block(d)
+
+        try:
+            r_tool, r_args = _resolve_tool_inputs(tool, args, tool_name, tool_args)
+        except AdkCallbackError as exc:
+            d = _deny("<invalid>", m.PolicyReasonCode.SCHEMA_VIOLATION, str(exc))
+            inv.decisions.append(d)
+            inv.pending.append((d.verdict, None))
+            return _block(d)
+
+        d, call, q = _eval_tool(
+            r_tool,
+            r_args,
+            tool_context,
+            triage=inv.triage,
+            quarantine=inv.quarantine,
+            plan=inv.plan,
+        )
+        if q is not None and (inv.quarantine is None or not inv.quarantine.is_tainted):
+            inv.quarantine = q
+        inv.decisions.append(d)
+        ok_call = call if call is not None and d.verdict is m.PolicyGateVerdict.ALLOW else None
+        inv.pending.append((d.verdict, ok_call))
+        if call is not None:
+            inv.proposed.append(call)
+        if ok_call is not None:
+            inv.executed.append(ok_call)
+        return None if d.verdict is m.PolicyGateVerdict.ALLOW else _block(d)
+
+    def _flush_exec(self, inv: _InvocationState) -> None:
+        if not inv.pending:
+            return
+        calls = tuple(c for _, c in inv.pending if c is not None)
+        verdicts = tuple(v for v, _ in inv.pending)
+        inv.pending.clear()
+        inv.traces.append(
+            m.StageTrace(
+                stage=m.Stage.EXECUTE,
+                tier=m.Tier.BALANCED,
+                model_id=self._models.resolve(m.Tier.BALANCED),
+                latency_ms=0.0,
+                input_tokens=0,
+                output_tokens=0,
+                estimated_cost_usd=0.0,
+                tool_calls=calls,
+                policy_gate_verdicts=verdicts,
+            )
+        )
+
+    def after_model_callback(self, callback_context: object, llm_response: object) -> None:
+        """Validate structured output and record immutable StageTrace telemetry."""
+        inv = self._inv(callback_context)
+        if (tainted := _extract_taint_from_context(callback_context)) is not None:
+            inv.quarantine = tainted
+        if _get_opt(llm_response, "partial") is True:
+            return None
+        st = _read_state(callback_context)
+        stage, _ = _resolve_stage_and_tier(callback_context, st)
+
+        reasons: tuple[str, ...] = ()
+        force_tier: m.Tier | None = None
+        if stage is m.Stage.VERIFY:
+            self._flush_exec(inv)
+            p = inv.plan
+            lc = p is not None and (
+                p.confidence is None or p.confidence < VERIFY_CONFIDENCE_THRESHOLD
+            )
+            fr = any(t.retries > 0 for t in inv.traces)
+            ap = any(d.verdict is m.PolicyGateVerdict.REQUIRE_APPROVAL for d in inv.decisions)
+            flags = (("low_confidence", lc), ("fault_retried", fr), ("approval_sensitive", ap))
+            reasons = tuple(r for r, ok in flags if ok)
+            if reasons:
+                force_tier = m.Tier.FRONTIER
+        _, tier = _resolve_stage_and_tier(callback_context, st, force_tier=force_tier)
+
+        start_ts = inv.model_start_ts
+        inv.model_start_ts = None
+        tel = _extract_telemetry(
+            llm_response,
+            st,
+            tier,
+            start_ts=start_ts,
+            pricing=self._pricing,
+            strict=self._strict_telemetry,
+        )
+        env_c = _extract_tool_calls(llm_response)
+
+        parsed: BaseModel | None = None
+        if (cls := _SCHEMAS.get(stage)) is not None:
+            has_payload, payload = _extract_payload(llm_response)
+            if has_payload:
+                try:
+                    parsed = cls.model_validate(payload)
+                except ValidationError as exc:
+                    raise AdkSchemaValidationError(f"Schema error in {stage.value}") from exc
+            elif not env_c or stage is m.Stage.VERIFY:
+                raise AdkSchemaValidationError(f"Missing structured payload in {stage.value}")
+
+        calls: tuple[m.ToolCall, ...] = ()
+        verdicts: tuple[m.PolicyGateVerdict, ...] = ()
+        if stage is m.Stage.TRIAGE:
+            if isinstance(parsed, m.TriageOutput):
+                inv.triage = parsed
+            calls = env_c
+        elif stage is m.Stage.PLAN:
+            if isinstance(parsed, m.PlanOutput):
+                merged = list(parsed.proposed_tool_calls)
+                merged.extend(c for c in env_c if c not in merged)
+                calls = tuple(merged)
+                inv.plan = parsed.model_copy(update={"proposed_tool_calls": calls})
+            else:
+                calls = env_c
+        elif stage is m.Stage.EXECUTE:
+            calls = tuple(c for _, c in inv.pending if c is not None)
+            verdicts = tuple(v for v, _ in inv.pending)
+            inv.pending.clear()
+        elif stage is m.Stage.VERIFY and isinstance(parsed, m.VerifyProviderOutput):
+            rb_ok = (inv.plan is None or parsed.cited_runbook_id == inv.plan.runbook_id) and (
+                parsed.cited_runbook_id in ALLOWLISTED_RUNBOOKS
+            )
+            no_byp = all(
+                evaluate_policy_gate(c, triage=inv.triage, quarantine=inv.quarantine).verdict
+                is m.PolicyGateVerdict.ALLOW
+                for c in inv.executed
+            )
+            rogue, ok_v = bool(env_c), parsed.policy_verdicts_consistent and no_byp
+            sfx = " [rejected: Verify emitted disallowed tool call(s)]"
+            inv.verify = VerifySummary(
+                verified=parsed.verified and rb_ok and ok_v and (not rogue),
+                cited_runbook_id=parsed.cited_runbook_id,
+                runbook_citation_valid=rb_ok,
+                policy_verdicts_consistent=ok_v,
+                escalated_to_frontier=(tier is m.Tier.FRONTIER),
+                escalation_reasons=reasons,
+                notes=f"{parsed.notes}{sfx}" if rogue else parsed.notes,
+            )
+            inv.verify_completed = True
+
+        inv.traces.append(
+            m.StageTrace(
+                stage=stage,
+                tier=tier,
+                model_id=self._models.resolve(tier),
+                tool_calls=calls,
+                policy_gate_verdicts=verdicts,
+                **tel,
+            )
+        )
+        return None
+
+    def after_run(self, invocation_context: object | None = None) -> AdkRunSummary:
+        """Pop and emit immutable RunTrace solely for the completing invocation."""
+        explicit_id = (
+            _get_opt(invocation_context, "invocation_id")
+            if invocation_context is not None
+            else None
+        )
+        if isinstance(explicit_id, str) and explicit_id:
+            key = explicit_id
+        elif _DEFAULT_INVOCATION_KEY in self._invocations:
+            key = _DEFAULT_INVOCATION_KEY
+        else:
+            key = self._last_key
+        inv = self._invocations.pop(key, None) or _InvocationState()
+        self._flush_exec(inv)
+        summary = AdkRunSummary(
+            trace=m.RunTrace(scenario_id=self._sid, stages=tuple(inv.traces)),
+            policy_decisions=tuple(inv.decisions),
+            proposed_tool_calls=tuple(inv.proposed),
+            executed_tool_calls=tuple(inv.executed),
+            verify=inv.verify,
+        )
+        self.last_summary = summary
+        return summary
+
+    def as_google_adk_plugin(self, *, name: str = "tiergate") -> object:
+        """Lazily wrap this adapter in google.adk.plugins.BasePlugin when [adk] is installed."""
+        try:
+            base_cls = importlib.import_module("google.adk.plugins").BasePlugin
+        except (ImportError, AttributeError) as exc:
+            raise ImportError("google-adk is not installed; install `tiergate[adk]`") from exc
+        adapter = self
+
+        def _init(ps: Any) -> None:
+            base_cls.__init__(ps, name=name)
+
+        async def _bm(_s: Any, *, callback_context: object, llm_request: object) -> None:
+            adapter.before_model_callback(callback_context, llm_request)
+
+        async def _bt(
+            _s: Any, *, tool: object, tool_args: object, tool_context: object
+        ) -> dict[str, object] | None:
+            return adapter.before_tool_callback(
+                tool=tool, tool_args=tool_args, tool_context=tool_context
+            )
+
+        async def _am(_s: Any, *, callback_context: object, llm_response: object) -> None:
+            adapter.after_model_callback(callback_context, llm_response)
+
+        async def _ar(_s: Any, *, invocation_context: object) -> None:
+            adapter.after_run(invocation_context)
+
+        return type(
+            "NativeTiergateAdkPlugin",
+            (base_cls,),
+            {
+                "__init__": _init,
+                "before_model_callback": _bm,
+                "before_tool_callback": _bt,
+                "after_model_callback": _am,
+                "after_run_callback": _ar,
+            },
+        )()
