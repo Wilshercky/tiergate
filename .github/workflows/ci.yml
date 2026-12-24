@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Sync dependencies
+        run: uv sync --frozen --dev
+
+      - name: Lint (ruff check)
+        run: uv run --frozen ruff check .
+
+      - name: Format check (ruff format)
+        run: uv run --frozen ruff format --check .
+
+      - name: Clean-room & secret guard
+        run: uv run --frozen python scripts/check_cleanroom.py
+
+      - name: Typecheck (pyright)
+        run: uv run --frozen pyright
+
+      - name: Offline test suite (pytest)
+        run: env -u GEMINI_API_KEY uv run --frozen pytest

@@ -1,0 +1,43 @@
+default_install_hook_types:
+  - pre-commit
+  - pre-push
+
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: ruff check
+        entry: uv run --frozen ruff check
+        language: system
+        types_or: [python, pyi]
+        stages: [pre-commit]
+
+      - id: ruff-format-check
+        name: ruff format --check
+        entry: uv run --frozen ruff format --check
+        language: system
+        types_or: [python, pyi]
+        stages: [pre-commit]
+
+      - id: pyright
+        name: pyright
+        entry: uv run --frozen pyright
+        language: system
+        pass_filenames: false
+        types_or: [python, pyi]
+        stages: [pre-commit]
+
+      - id: cleanroom-guard
+        name: clean-room & secret guard
+        entry: uv run --frozen python scripts/check_cleanroom.py
+        language: system
+        types: [text]
+        stages: [pre-commit]
+
+      - id: pytest-offline
+        name: pytest (offline)
+        entry: env -u GEMINI_API_KEY uv run --frozen pytest -q
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
