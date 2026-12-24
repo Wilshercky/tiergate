@@ -222,6 +222,52 @@ def test_recorder_stamps_entry_provenance_honestly_and_writes_atomically(tmp_pat
     assert [p.name for p in tmp_path.iterdir()] == ["atomic_cas.json"]
 
 
+def test_recorded_non_retryable_max_tokens_fault_replays_once_without_exhaustion(
+    tmp_path: Path,
+) -> None:
+    from tiergate import AblationProfile
+
+    class _MaxTokensProvider:
+        def invoke(self, request: StageRequest) -> ProviderResponse:
+            _ = request
+            raise ProviderMalformedJsonError(
+                "Malformed JSON (finish_reason=MAX_TOKENS): truncated",
+                raw_text="",
+                latency_ms=40.0,
+                retryable=False,
+            )
+
+    recorder = CassetteRecorder(
+        provider=_MaxTokensProvider(),
+        cassette_id="maxtok-rec",
+        source="live-gemini-api",
+    )
+    tier_models = TierModelMap(fast="fast-slot", balanced="bal-slot", frontier="front-slot")
+    scenario = Scenario(scenario_id="sc-mt-1", title="T", input_text="Body")
+
+    rec_res = Harness(provider=recorder, tier_models=tier_models).run(
+        scenario, profile=AblationProfile.V1_SCHEMA_RETRY
+    )
+    assert rec_res.succeeded is False
+    assert rec_res.trace.total_retries == 0
+
+    out_path = tmp_path / "maxtok.json"
+    written = recorder.write_cassette(out_path)
+    assert len(written.entries) == 1
+    assert written.entries[0].fault is not None
+    assert written.entries[0].fault.retryable is False
+
+    # Replay under v1-schema-retry (retries enabled) must stop after 1 attempt, not exhaust!
+    reloaded = load_cassette(out_path)
+    replay_res = Harness(provider=CassetteReplayClient(reloaded), tier_models=tier_models).run(
+        scenario, profile=AblationProfile.V1_SCHEMA_RETRY
+    )
+    assert replay_res.succeeded is False
+    assert replay_res.trace.total_retries == 0
+    assert replay_res.failure_reason is not None
+    assert "MAX_TOKENS" in replay_res.failure_reason
+
+
 def test_cassette_recorder_sanitizes_responses_and_faults_and_replays_cleanly(
     tmp_path: Path,
 ) -> None:

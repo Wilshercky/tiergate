@@ -7,7 +7,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Self
 
-from pydantic import BaseModel, ConfigDict, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, StrictBool, StringConstraints, model_validator
 
 from tiergate import models as m
 from tiergate import provider as pr
@@ -47,6 +47,7 @@ class CassetteFault(BaseModel):
     message: m.NonEmptyStr = "Injected offline cassette fault"
     raw_text: str = ""
     latency_ms: m.NonNegativeFloat = 0.0
+    retryable: StrictBool | None = None
 
 
 class CassetteEntry(BaseModel):
@@ -120,6 +121,9 @@ class CassetteReplayClient:
             if item.kind is FaultKind.HTTP_429:
                 raise pr.ProviderRateLimitError(item.message, latency_ms=item.latency_ms)
             raise pr.ProviderMalformedJsonError(
-                item.message, raw_text=item.raw_text, latency_ms=item.latency_ms
+                item.message,
+                raw_text=item.raw_text,
+                latency_ms=item.latency_ms,
+                retryable=True if item.retryable is None else item.retryable,
             )
         return item

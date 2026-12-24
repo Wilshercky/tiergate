@@ -271,6 +271,77 @@ def test_record_cassettes_resume_does_not_rebill_or_append_behind_failed_scenari
         assert res.succeeded is True
 
 
+def test_resume_skips_recorded_max_tokens_fault_and_retry_failed_requires_resume(
+    tmp_path: Path,
+) -> None:
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from scripts import record_cassettes as rc
+    from tiergate import ProviderMalformedJsonError, ProviderResponse
+
+    pack = load_scenario_pack(SCENARIOS_PATH)
+    subset = pack.scenarios[:1]
+    stubs = rc.load_stub_specs()
+    out_path = tmp_path / "maxtok_checkpoint.json"
+
+    class _MaxTokensOnceProvider:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def invoke(self, request: StageRequest) -> ProviderResponse:
+            _ = request
+            self.calls += 1
+            raise ProviderMalformedJsonError(
+                "Malformed JSON (finish_reason=MAX_TOKENS): empty",
+                raw_text="",
+                latency_ms=30.0,
+                retryable=False,
+            )
+
+    p1 = _MaxTokensOnceProvider()
+    count1, _ = rc.record_ledger(
+        scenarios=subset,
+        provider=p1,
+        tier_models=rc.DEFAULT_TIER_MODELS,
+        cassette_id="mt-resume",
+        source="live-gemini-api",
+        output_path=out_path,
+        stub_specs=stubs,
+        profiles=(AblationProfile.V1_SCHEMA_RETRY, AblationProfile.V3_VERIFY_ESCALATE),
+        resume=False,
+    )
+    assert p1.calls == 2
+    assert count1 == 2
+
+    # Resuming must make 0 additional calls and keep entry count unchanged (2, not 4!).
+    p2 = _MaxTokensOnceProvider()
+    count2, _ = rc.record_ledger(
+        scenarios=subset,
+        provider=p2,
+        tier_models=rc.DEFAULT_TIER_MODELS,
+        cassette_id="mt-resume",
+        source="live-gemini-api",
+        output_path=out_path,
+        stub_specs=stubs,
+        profiles=(AblationProfile.V1_SCHEMA_RETRY, AblationProfile.V3_VERIFY_ESCALATE),
+        resume=True,
+    )
+    assert p2.calls == 0
+    assert count2 == 2
+    assert len(load_cassette(out_path).entries) == 2
+
+    # --retry-failed without --resume must fail closed without touching the existing file.
+    before_bytes = out_path.read_bytes()
+    clean_env = {"PATH": os.environ.get("PATH", "")}
+    proc = _run_cli(
+        ["--offline-stub", "--retry-failed", "--limit", "1", "--output", str(out_path)],
+        env=clean_env,
+    )
+    assert proc.returncode != 0
+    assert "--resume" in proc.stderr
+    assert out_path.read_bytes() == before_bytes
+
+
 @pytest.mark.e2e
 def test_record_cassettes_offline_stub_writes_clean_cassette_with_honest_provenance(
     tmp_path: Path,

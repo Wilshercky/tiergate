@@ -383,6 +383,8 @@ def record_ledger(
     retry_failed: bool = False,
 ) -> tuple[int, Path]:
     """Record profiles with atomic per-Scenario checkpoints, strict --resume, and --retry-failed."""
+    if retry_failed and not resume:
+        raise ValueError("retry_failed=True requires resume=True")
     existing: Cassette | None = None
     if resume and output_path.is_file():
         existing = load_cassette(output_path)
@@ -494,6 +496,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     if args.limit is not None and args.limit <= 0:
         print(f"Error: --limit must be a positive integer, got {args.limit}", file=sys.stderr)
+        return 2
+    if args.retry_failed and not args.resume:
+        print("Error: --retry-failed requires --resume.", file=sys.stderr)
         return 2
 
     pack = load_scenario_pack(args.scenarios)

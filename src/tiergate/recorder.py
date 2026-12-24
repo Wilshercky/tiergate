@@ -203,7 +203,16 @@ class CassetteRecorder:
             kind = cas.FaultKind.HTTP_429 if is_429 else cas.FaultKind.MALFORMED_JSON
             msg = sanitize_text(str(exc), active_secrets=sec) or kind.value
             raw = sanitize_text(getattr(exc, "raw_text", ""), active_secrets=sec)
-            flt = cas.CassetteFault(kind=kind, message=msg, raw_text=raw, latency_ms=exc.latency_ms)
+            retry_flag = (
+                False if (not is_429 and getattr(exc, "retryable", True) is False) else None
+            )
+            flt = cas.CassetteFault(
+                kind=kind,
+                message=msg,
+                raw_text=raw,
+                latency_ms=exc.latency_ms,
+                retryable=retry_flag,
+            )
             self._add(request, ph, flt=flt)
             raise
         tcs = tuple(
