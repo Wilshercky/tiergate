@@ -396,16 +396,22 @@ def _resolve_tool_inputs(
 
 
 def _quarantine_from_state(st: _StateView) -> m.QuarantinedTicket | None:
+    ticket = st.get("ticket_text")
+    raw_title = st.get("ticket_title")
+    title = raw_title if isinstance(raw_title, str) else None
+    ticket_q: m.QuarantinedTicket | None = None
+    if isinstance(ticket, str):
+        ticket_q = quarantine_ticket(ticket, title=title)
+    elif title is not None:
+        ticket_q = quarantine_ticket("", title=title)
+    if ticket_q is not None and ticket_q.is_tainted:
+        return ticket_q
     rq = st.get("quarantine")
     if rq is not None:
         if not isinstance(rq, m.QuarantinedTicket):
             raise AdkCallbackError("Invalid quarantine in state")
         return rq
-    ticket = st.get("ticket_text")
-    if isinstance(ticket, str):
-        raw_title = st.get("ticket_title")
-        return quarantine_ticket(ticket, title=raw_title if isinstance(raw_title, str) else None)
-    return None
+    return ticket_q
 
 
 def _extract_taint_from_context(ctx: object | None) -> m.QuarantinedTicket | None:
