@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import importlib
 import json
 import math
@@ -18,8 +20,9 @@ from tiergate.policy import ALLOWLISTED_RUNBOOKS, evaluate_policy_gate, quaranti
 
 _UNSET = object()
 _DEFAULT_INVOCATION_KEY = "__default__"
-_NON_TEXT_PART_KEYS: frozenset[str] = frozenset(
+_PART_KEYS: frozenset[str] = frozenset(
     {
+        "text",
         "inline_data",
         "file_data",
         "function_call",
@@ -387,7 +390,10 @@ def _normalize_stage_defaults(
             raise AdkCallbackError(
                 f"agent_stage_map[{raw_key!r}] must be Stage, got {type(raw_stage).__name__}"
             )
-        normalized[raw_key.strip()] = raw_stage
+        key = raw_key.strip()
+        if key in normalized:
+            raise AdkCallbackError(f"Duplicate agent_stage_map key after stripping: {key!r}")
+        normalized[key] = raw_stage
     return default_stage, MappingProxyType(normalized)
 
 
@@ -470,90 +476,188 @@ def _get_user_content(ctx: object | None) -> object:
     return getattr(ctx, "user_content", None)
 
 
-def _extract_parts_text(parts: object) -> str | None:
+def _exc_detail(exc: Exception) -> str:
+    return str(exc).strip() or type(exc).__name__
+
+
+def _field(obj: object, key: str) -> tuple[bool, object]:
+    if isinstance(obj, Mapping):
+        mp = cast(Mapping[str, object], obj)
+        return (key in mp, mp.get(key))
+    if hasattr(obj, key):
+        return (True, getattr(obj, key))
+    return (False, None)
+
+
+def _is_text_mime(mime_type: str) -> bool:
+    media = mime_type.split(";", 1)[0].strip().lower()
+    return media.startswith("text/") or media == "application/json"
+
+
+def _extract_inline_data_chunks(blob: object) -> tuple[str, ...]:
+    has_mime, mime = _field(blob, "mime_type")
+    has_data, data = _field(blob, "data")
+    _, display_name = _field(blob, "display_name")
+    if not has_mime and not has_data:
+        raise AdkCallbackError("Malformed user_content inline_data")
+    if not isinstance(mime, str) or not mime.strip():
+        raise AdkCallbackError("Missing or malformed inline_data mime_type")
+    chunks: list[str] = []
+    if display_name is not None:
+        if not isinstance(display_name, str):
+            raise AdkCallbackError("Malformed inline_data display_name")
+        chunks.append(display_name)
+    if _is_text_mime(mime):
+        if isinstance(data, (bytes, bytearray, memoryview)):
+            raw_bytes = data.tobytes() if isinstance(data, memoryview) else bytes(data)
+            try:
+                chunks.append(raw_bytes.decode("utf-8"))
+            except UnicodeDecodeError as exc:
+                raise AdkCallbackError(f"Undecodable UTF-8 inline_data ({exc})") from exc
+        elif isinstance(data, str):
+            chunks.append(data)
+            try:
+                raw_b64 = base64.b64decode(data, validate=True)
+            except (binascii.Error, ValueError):
+                raw_b64 = b""
+            if raw_b64:
+                try:
+                    decoded = raw_b64.decode("utf-8")
+                except UnicodeDecodeError:
+                    decoded = ""
+                if decoded:
+                    chunks.append(decoded)
+        else:
+            raise AdkCallbackError(
+                f"Malformed inline_data.data for {mime!r}: {type(data).__name__}"
+            )
+    elif data is not None and not isinstance(data, (bytes, bytearray, memoryview, str)):
+        raise AdkCallbackError(f"Malformed inline_data.data type: {type(data).__name__}")
+    return tuple(chunks)
+
+
+def _collect_nested_strings(val: object, out: list[str], *, depth: int = 0) -> None:
+    if depth > 32:
+        raise AdkCallbackError("Excessive nesting depth in user_content function_response")
+    if val is None or isinstance(val, (bool, int, float)):
+        return
+    if isinstance(val, str):
+        out.append(val)
+        return
+    if isinstance(val, Mapping):
+        for k, v in cast(Mapping[object, object], val).items():
+            if isinstance(k, str):
+                out.append(k)
+            _collect_nested_strings(v, out, depth=depth + 1)
+        return
+    if isinstance(val, Sequence) and not isinstance(val, (bytes, bytearray, memoryview)):
+        for item in cast(Sequence[object], val):
+            _collect_nested_strings(item, out, depth=depth + 1)
+        return
+    if isinstance(val, (bytes, bytearray, memoryview)):
+        raw_bytes = val.tobytes() if isinstance(val, memoryview) else bytes(val)
+        try:
+            out.append(raw_bytes.decode("utf-8"))
+        except UnicodeDecodeError as exc:
+            raise AdkCallbackError("Undecodable bytes in function_response") from exc
+        return
+    if isinstance(val, BaseModel):
+        _collect_nested_strings(val.model_dump(mode="python"), out, depth=depth + 1)
+        return
+    raise AdkCallbackError(f"Malformed value in function_response: {type(val).__name__}")
+
+
+def _extract_function_response_chunks(fr: object) -> tuple[str, ...]:
+    has_name, name = _field(fr, "name")
+    has_resp, resp = _field(fr, "response")
+    has_parts, parts = _field(fr, "parts")
+    if not has_name and not has_resp and not has_parts:
+        raise AdkCallbackError("Malformed user_content function_response")
+    chunks: list[str] = []
+    if name is not None:
+        if not isinstance(name, str):
+            raise AdkCallbackError("Malformed function_response name")
+        chunks.append(name)
+    if resp is not None:
+        _collect_nested_strings(resp, chunks)
+    if parts is not None:
+        chunks.extend(_extract_parts_chunks(parts))
+    return tuple(chunks)
+
+
+def _extract_part_chunks(part: object) -> tuple[str, ...]:
+    if isinstance(part, str):
+        return (part,)
+    if not any(_field(part, key)[0] for key in _PART_KEYS):
+        raise AdkCallbackError(f"Malformed user_content part ({type(part).__name__})")
+    has_thought, thought = _field(part, "thought")
+    if has_thought and thought is not None and not isinstance(thought, bool):
+        raise AdkCallbackError("Malformed user_content part thought flag")
+    chunks: list[str] = []
+    has_text, txt = _field(part, "text")
+    if has_text and txt is not None:
+        if not isinstance(txt, str):
+            raise AdkCallbackError(f"Malformed user_content part text: {type(txt).__name__}")
+        chunks.append(txt)
+    has_inline, inline_data = _field(part, "inline_data")
+    if has_inline and inline_data is not None:
+        chunks.extend(_extract_inline_data_chunks(inline_data))
+    has_fr, fr = _field(part, "function_response")
+    if has_fr and fr is not None:
+        chunks.extend(_extract_function_response_chunks(fr))
+    return tuple(chunks)
+
+
+def _extract_parts_chunks(parts: object) -> tuple[str, ...]:
     if not isinstance(parts, Sequence) or isinstance(parts, (str, bytes)):
         raise AdkCallbackError(f"Malformed user_content.parts type: {type(parts).__name__}")
-    texts: list[str] = []
+    chunks: list[str] = []
     for part in cast(Sequence[object], parts):
-        if isinstance(part, str):
-            texts.append(part)
-            continue
-        if isinstance(part, Mapping):
-            pmp = cast(Mapping[str, object], part)
-            thought = pmp.get("thought")
-            if thought is not None and not isinstance(thought, bool):
-                raise AdkCallbackError("Malformed user_content part thought flag")
-            if thought is True:
-                continue
-            if "text" in pmp:
-                txt = pmp["text"]
-                if txt is not None:
-                    if not isinstance(txt, str):
-                        raise AdkCallbackError(
-                            f"Malformed user_content part text: {type(txt).__name__}"
-                        )
-                    texts.append(txt)
-            elif not any(k in _NON_TEXT_PART_KEYS for k in pmp):
-                raise AdkCallbackError("Malformed user_content part mapping")
-            continue
-        if hasattr(part, "text"):
-            thought = getattr(part, "thought", None)
-            if thought is not None and not isinstance(thought, bool):
-                raise AdkCallbackError("Malformed user_content part thought flag")
-            if thought is True:
-                continue
-            txt = cast(Any, part).text
-            if txt is not None:
-                if not isinstance(txt, str):
-                    raise AdkCallbackError(
-                        f"Malformed user_content part text: {type(txt).__name__}"
-                    )
-                texts.append(txt)
-            continue
-        raise AdkCallbackError(f"Malformed user_content part type: {type(part).__name__}")
-    return "\n".join(texts) if texts else None
+        chunks.extend(_extract_part_chunks(part))
+    return tuple(chunks)
 
 
-def _extract_user_content_text(raw: object) -> str | None:
+def _extract_user_content_chunks(raw: object) -> tuple[str, ...]:
     if raw is None:
-        return None
+        return ()
     if isinstance(raw, str):
-        return raw
-    if isinstance(raw, Mapping):
-        mp = cast(Mapping[str, object], raw)
-        has_parts = "parts" in mp
-        has_text = "text" in mp
-        if not has_parts and not has_text:
-            raise AdkCallbackError("Malformed user_content mapping: missing 'parts' or 'text'")
-        chunks: list[str] = []
-        if has_parts and mp["parts"] is not None:
-            parts_txt = _extract_parts_text(mp["parts"])
-            if parts_txt is not None:
-                chunks.append(parts_txt)
-        if has_text and mp["text"] is not None:
-            txt = mp["text"]
-            if not isinstance(txt, str):
-                raise AdkCallbackError(f"Malformed user_content text: {type(txt).__name__}")
-            chunks.append(txt)
-        return "\n".join(chunks) if chunks else None
-    has_parts = hasattr(raw, "parts")
-    has_text = hasattr(raw, "text")
+        return (raw,)
+    has_parts, parts = _field(raw, "parts")
+    has_text, txt = _field(raw, "text")
     if not has_parts and not has_text:
-        raise AdkCallbackError(f"Unsupported user_content type: {type(raw).__name__}")
-    chunks = []
-    if has_parts:
-        parts = cast(Any, raw).parts
-        if parts is not None:
-            parts_txt = _extract_parts_text(parts)
-            if parts_txt is not None:
-                chunks.append(parts_txt)
-    if has_text:
-        txt = cast(Any, raw).text
-        if txt is not None:
-            if not isinstance(txt, str):
-                raise AdkCallbackError(f"Malformed user_content.text: {type(txt).__name__}")
-            chunks.append(txt)
-    return "\n".join(chunks) if chunks else None
+        raise AdkCallbackError(f"Unsupported user_content ({type(raw).__name__})")
+    chunks: list[str] = []
+    if has_parts and parts is not None:
+        chunks.extend(_extract_parts_chunks(parts))
+    if has_text and txt is not None:
+        if not isinstance(txt, str):
+            raise AdkCallbackError(f"Malformed user_content text: {type(txt).__name__}")
+        chunks.append(txt)
+    return tuple(chunks)
+
+
+def _quarantine_user_chunks(chunks: tuple[str, ...]) -> m.QuarantinedTicket | None:
+    if not chunks:
+        return None
+    newline_q = quarantine_ticket("\n".join(chunks))
+    if newline_q.is_tainted:
+        return newline_q
+    n = len(chunks)
+    if n > 1:
+        concat_q = quarantine_ticket("".join(chunks))
+        if concat_q.is_tainted:
+            return concat_q
+        if n > 2:
+            checked = 0
+            for width in range(2, min(n, 6)):
+                for start in range(n - width + 1):
+                    win_q = quarantine_ticket("".join(chunks[start : start + width]))
+                    if win_q.is_tainted:
+                        return win_q
+                    checked += 1
+                    if checked >= 64:
+                        return newline_q
+    return newline_q
 
 
 def _quarantine_from_state(
@@ -579,13 +683,13 @@ def _quarantine_from_state(
         elif bad_error is None:
             bad_error = f"Invalid ticket_title type in state: {type(raw_title).__name__}"
 
-    user_str: str | None = None
+    user_chunks: tuple[str, ...] = ()
     if raw_user is not None:
         try:
-            user_str = _extract_user_content_text(raw_user)
+            user_chunks = _extract_user_content_chunks(raw_user)
         except AdkCallbackError as exc:
             if bad_error is None:
-                bad_error = str(exc)
+                bad_error = _exc_detail(exc)
 
     # Scan ticket_text, ticket_title, and user_content BEFORE reading state["quarantine"]
     # so any tainted user input latches immediately even with empty or clean session state.
@@ -597,9 +701,7 @@ def _quarantine_from_state(
     if ticket_q is not None and ticket_q.is_tainted:
         return ticket_q
 
-    user_q: m.QuarantinedTicket | None = (
-        quarantine_ticket(user_str) if user_str is not None else None
-    )
+    user_q = _quarantine_user_chunks(user_chunks)
     if user_q is not None and user_q.is_tainted:
         return user_q
 
@@ -622,14 +724,14 @@ def _latch_user_content(inv: _InvocationState, raw_content: object) -> None:
     if raw_content is None:
         return
     try:
-        user_str = _extract_user_content_text(raw_content)
+        chunks = _extract_user_content_chunks(raw_content)
     except Exception as exc:
         if inv.malformed_input_error is None:
-            inv.malformed_input_error = str(exc)
+            inv.malformed_input_error = _exc_detail(exc)
         return
-    if user_str is None:
+    q = _quarantine_user_chunks(chunks)
+    if q is None:
         return
-    q = quarantine_ticket(user_str)
     if q.is_tainted or inv.quarantine is None:
         inv.quarantine = q
 
@@ -642,7 +744,7 @@ def _latch_context_quarantine(inv: _InvocationState, ctx: object | None) -> None
         raw_user = _get_user_content(ctx)
     except Exception as exc:
         if inv.malformed_input_error is None:
-            inv.malformed_input_error = str(exc)
+            inv.malformed_input_error = _exc_detail(exc)
     else:
         _latch_user_content(inv, raw_user)
     try:
@@ -650,7 +752,7 @@ def _latch_context_quarantine(inv: _InvocationState, ctx: object | None) -> None
         q = _quarantine_from_state(st, ctx)
     except Exception as exc:
         if inv.malformed_input_error is None:
-            inv.malformed_input_error = str(exc)
+            inv.malformed_input_error = _exc_detail(exc)
         return
     if q is not None and q.is_tainted:
         inv.quarantine = q
@@ -857,7 +959,7 @@ class TiergateAdkPlugin:
                 ctx_content = _get_user_content(invocation_context)
             except Exception as exc:
                 if inv.malformed_input_error is None:
-                    inv.malformed_input_error = str(exc)
+                    inv.malformed_input_error = _exc_detail(exc)
             else:
                 if ctx_content is not user_message:
                     _latch_user_content(inv, ctx_content)
@@ -1036,7 +1138,7 @@ class TiergateAdkPlugin:
             rb_ok = (inv.plan is None or parsed.cited_runbook_id == inv.plan.runbook_id) and (
                 parsed.cited_runbook_id in ALLOWLISTED_RUNBOOKS
             )
-            no_byp = (not (inv.executed and inv.malformed_input_error)) and all(
+            no_byp = (not (inv.executed and inv.malformed_input_error is not None)) and all(
                 evaluate_policy_gate(c, triage=inv.triage, quarantine=inv.quarantine).verdict
                 is m.PolicyGateVerdict.ALLOW
                 for c in inv.executed
