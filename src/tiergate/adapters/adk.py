@@ -34,6 +34,20 @@ _PART_KEYS: frozenset[str] = frozenset(
         "media_resolution",
     }
 )
+_TEXT_APPLICATION_MIMES: frozenset[str] = frozenset(
+    {
+        "application/json",
+        "application/xml",
+        "application/yaml",
+        "application/x-yaml",
+        "application/yml",
+        "application/x-yml",
+    }
+)
+_TEXT_MIME_SUFFIXES: tuple[str, ...] = ("+json", "+xml", "+yaml")
+_SEAM_EDGE_CHARS = 256
+_SEAM_INTERIOR_MAX = 512
+_SEAM_WINDOW_MAX_CHARS = 1024
 _STAGES: Mapping[str, m.Stage] = MappingProxyType({s.value.lower(): s for s in m.Stage})
 _SCHEMAS: Mapping[m.Stage, type[BaseModel]] = MappingProxyType(
     {
@@ -491,7 +505,11 @@ def _field(obj: object, key: str) -> tuple[bool, object]:
 
 def _is_text_mime(mime_type: str) -> bool:
     media = mime_type.split(";", 1)[0].strip().lower()
-    return media.startswith("text/") or media == "application/json"
+    return (
+        media.startswith("text/")
+        or media in _TEXT_APPLICATION_MIMES
+        or media.endswith(_TEXT_MIME_SUFFIXES)
+    )
 
 
 def _extract_inline_data_chunks(blob: object) -> tuple[str, ...]:
@@ -536,9 +554,18 @@ def _extract_inline_data_chunks(blob: object) -> tuple[str, ...]:
     return tuple(chunks)
 
 
+def _extract_opt_str_field(obj: object, field_name: str, label: str) -> str | None:
+    has_val, val = _field(obj, field_name)
+    if not has_val or val is None:
+        return None
+    if not isinstance(val, str):
+        raise AdkCallbackError(f"Malformed {label}.{field_name}: {type(val).__name__}")
+    return val
+
+
 def _collect_nested_strings(val: object, out: list[str], *, depth: int = 0) -> None:
     if depth > 32:
-        raise AdkCallbackError("Excessive nesting depth in user_content function_response")
+        raise AdkCallbackError("Excessive nesting depth in user_content payload")
     if val is None or isinstance(val, (bool, int, float)):
         return
     if isinstance(val, str):
@@ -559,12 +586,12 @@ def _collect_nested_strings(val: object, out: list[str], *, depth: int = 0) -> N
         try:
             out.append(raw_bytes.decode("utf-8"))
         except UnicodeDecodeError as exc:
-            raise AdkCallbackError("Undecodable bytes in function_response") from exc
+            raise AdkCallbackError("Undecodable bytes in user_content payload") from exc
         return
     if isinstance(val, BaseModel):
         _collect_nested_strings(val.model_dump(mode="python"), out, depth=depth + 1)
         return
-    raise AdkCallbackError(f"Malformed value in function_response: {type(val).__name__}")
+    raise AdkCallbackError(f"Malformed value in user_content payload: {type(val).__name__}")
 
 
 def _extract_function_response_chunks(fr: object) -> tuple[str, ...]:
@@ -583,6 +610,36 @@ def _extract_function_response_chunks(fr: object) -> tuple[str, ...]:
     if parts is not None:
         chunks.extend(_extract_parts_chunks(parts))
     return tuple(chunks)
+
+
+def _extract_function_call_chunks(fc: object) -> tuple[str, ...]:
+    has_name, _ = _field(fc, "name")
+    has_args, args = _field(fc, "args")
+    has_arguments, arguments = _field(fc, "arguments")
+    has_id, _ = _field(fc, "id")
+    if not (has_name or has_args or has_arguments or has_id):
+        raise AdkCallbackError("Malformed user_content function_call")
+    chunks: list[str] = []
+    if (name := _extract_opt_str_field(fc, "name", "function_call")) is not None:
+        chunks.append(name)
+    if has_args and args is not None:
+        _collect_nested_strings(args, chunks)
+    if has_arguments and arguments is not None:
+        _collect_nested_strings(arguments, chunks)
+    return tuple(chunks)
+
+
+def _extract_named_part_str(
+    obj: object,
+    *,
+    label: str,
+    str_field: str,
+    valid_fields: tuple[str, ...],
+) -> tuple[str, ...]:
+    if not any(_field(obj, key)[0] for key in valid_fields):
+        raise AdkCallbackError(f"Malformed user_content {label}")
+    val = _extract_opt_str_field(obj, str_field, label)
+    return (val,) if val is not None else ()
 
 
 def _extract_part_chunks(part: object) -> tuple[str, ...]:
@@ -605,6 +662,39 @@ def _extract_part_chunks(part: object) -> tuple[str, ...]:
     has_fr, fr = _field(part, "function_response")
     if has_fr and fr is not None:
         chunks.extend(_extract_function_response_chunks(fr))
+    has_fc, fc = _field(part, "function_call")
+    if has_fc and fc is not None:
+        chunks.extend(_extract_function_call_chunks(fc))
+    has_ec, ec = _field(part, "executable_code")
+    if has_ec and ec is not None:
+        chunks.extend(
+            _extract_named_part_str(
+                ec,
+                label="executable_code",
+                str_field="code",
+                valid_fields=("code", "language", "id"),
+            )
+        )
+    has_cer, cer = _field(part, "code_execution_result")
+    if has_cer and cer is not None:
+        chunks.extend(
+            _extract_named_part_str(
+                cer,
+                label="code_execution_result",
+                str_field="output",
+                valid_fields=("output", "outcome", "id"),
+            )
+        )
+    has_fd, fd = _field(part, "file_data")
+    if has_fd and fd is not None:
+        chunks.extend(
+            _extract_named_part_str(
+                fd,
+                label="file_data",
+                str_field="display_name",
+                valid_fields=("display_name", "file_uri", "mime_type"),
+            )
+        )
     return tuple(chunks)
 
 
@@ -643,20 +733,27 @@ def _quarantine_user_chunks(chunks: tuple[str, ...]) -> m.QuarantinedTicket | No
     if newline_q.is_tainted:
         return newline_q
     n = len(chunks)
-    if n > 1:
-        concat_q = quarantine_ticket("".join(chunks))
-        if concat_q.is_tainted:
-            return concat_q
-        if n > 2:
-            checked = 0
-            for width in range(2, min(n, 6)):
-                for start in range(n - width + 1):
-                    win_q = quarantine_ticket("".join(chunks[start : start + width]))
-                    if win_q.is_tainted:
-                        return win_q
-                    checked += 1
-                    if checked >= 64:
-                        return newline_q
+    if n == 1:
+        return newline_q
+    concat_q = quarantine_ticket("".join(chunks))
+    if concat_q.is_tainted:
+        return concat_q
+    if n > 2:
+        seen: set[str] = set()
+        for width in range(2, min(n, 6)):
+            for start in range(n - width + 1):
+                interior = chunks[start + 1 : start + width - 1]
+                if any(len(mid) > _SEAM_INTERIOR_MAX for mid in interior):
+                    continue
+                first = chunks[start][-_SEAM_EDGE_CHARS:]
+                last = chunks[start + width - 1][:_SEAM_EDGE_CHARS]
+                candidate = "".join((first, *interior, last))
+                if not candidate or len(candidate) > _SEAM_WINDOW_MAX_CHARS or candidate in seen:
+                    continue
+                seen.add(candidate)
+                win_q = quarantine_ticket(candidate)
+                if win_q.is_tainted:
+                    return win_q
     return newline_q
 
 
