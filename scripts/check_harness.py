@@ -108,7 +108,11 @@ def verify_immutable_hashes(
         if not isinstance(raw_digest, str) or _SHA256_RE.fullmatch(raw_digest) is None:
             errors.append(f"{rel_str}:1: [hash-drift] invalid SHA-256 digest in hash manifest")
             continue
-        target_path = (root / rel_str).resolve()
+        try:
+            target_path = (root / rel_str).resolve()
+        except (OSError, ValueError) as exc:
+            errors.append(f"{rel_str}:1: [hash-drift] invalid immutable target path: {exc}")
+            continue
         if not target_path.is_relative_to(resolved_root):
             errors.append(f"{rel_str}:1: [hash-drift] immutable target escapes repository root")
             continue
@@ -670,7 +674,7 @@ def _run_verify_hashes(root: Path, manifest_path: Path) -> int:
             else manifest_path.read_text(encoding="utf-8")
         )
         parsed: object = json.loads(raw_text)
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError, ValueError) as exc:
         print(
             f"{manifest_path}:1: [hash-drift] failed to load hash manifest: {exc}",
             file=sys.stderr,

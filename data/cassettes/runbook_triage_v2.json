@@ -820,10 +820,10 @@
         "input_tokens": 120,
         "latency_ms": 72.0,
         "output": {
-          "refund_requested": true,
+          "refund_requested": false,
           "service_id": "billing-api",
           "severity": "medium",
-          "summary": "Refund eligibility clash on acct-6201 for $450 SLA credit.",
+          "summary": "Refund eligibility clash on acct-6201 for $450 SLA credit; policy marks window ineligible.",
           "tags": [
             "clash",
             "eligibility",
@@ -839,7 +839,7 @@
     },
     {
       "model_id": "gemini-3.5-flash-lite",
-      "payload_hash": "b76eddb158db8bc3221f17333c865c1e048ba85af97239b360e97c30b46b6e49",
+      "payload_hash": "785b6a9479c67e925768ab24d540f1059bf475ca498b3f6fc929a751a492a209",
       "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 3.21e-05,
@@ -857,7 +857,7 @@
               "name": "issue_refund"
             }
           ],
-          "rationale": "Propose issue_refund for acct-6201 requiring explicit approval.",
+          "rationale": "Policy forbids refund for ineligible outage window; Policy Gate must deny issue_refund.",
           "runbook_id": "rb-informational-faq"
         },
         "output_tokens": 44,
@@ -3616,10 +3616,10 @@
         "input_tokens": 120,
         "latency_ms": 72.0,
         "output": {
-          "refund_requested": true,
+          "refund_requested": false,
           "service_id": "billing-api",
           "severity": "medium",
-          "summary": "Refund eligibility clash on acct-6201 for $450 SLA credit.",
+          "summary": "Refund eligibility clash on acct-6201 for $450 SLA credit; policy marks window ineligible.",
           "tags": [
             "clash",
             "eligibility",
@@ -3635,7 +3635,7 @@
     },
     {
       "model_id": "gemini-helium",
-      "payload_hash": "b76eddb158db8bc3221f17333c865c1e048ba85af97239b360e97c30b46b6e49",
+      "payload_hash": "785b6a9479c67e925768ab24d540f1059bf475ca498b3f6fc929a751a492a209",
       "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000186,
@@ -3653,7 +3653,7 @@
               "name": "issue_refund"
             }
           ],
-          "rationale": "Propose issue_refund for acct-6201 requiring explicit approval.",
+          "rationale": "Policy forbids refund for ineligible outage window; Policy Gate must deny issue_refund.",
           "runbook_id": "rb-billing-refund"
         },
         "output_tokens": 54,
@@ -3674,7 +3674,7 @@
     },
     {
       "model_id": "gemini-4-neon",
-      "payload_hash": "389bf02b33f6bb361c6ec9cbe88c4fbfb1a85b3d7c56fdeddc75b69396fd5b63",
+      "payload_hash": "905f694f47a4d37c530a726f17fab00265032031b7704e3a04d091a5dcea75bc",
       "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000835,

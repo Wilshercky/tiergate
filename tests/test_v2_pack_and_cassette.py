@@ -18,6 +18,7 @@ from tiergate import (
     CassetteMissError,
     CassetteReplayClient,
     Harness,
+    PolicyGateVerdict,
     Scenario,
     TierModelMap,
     evaluate_ablation_ladder,
@@ -83,6 +84,8 @@ def test_v2_scenario_pack_stratification_and_failure_class_coverage() -> None:
     class_counts: Counter[str] = Counter()
     split_class_counts: Counter[tuple[str, str]] = Counter()
     observed_clash_fields: set[str] = set()
+    noisy_line_counts: set[int] = set()
+    noisy_bands_by_split: dict[str, set[str]] = {"train": set(), "val": set()}
 
     for scenario in pack.scenarios:
         assert scenario.contract is not None
@@ -116,12 +119,25 @@ def test_v2_scenario_pack_stratification_and_failure_class_coverage() -> None:
             assert sources <= _VALID_CONTEXT_SOURCES
             assert len(sources) >= 2
             assert len(values) >= 2
+            if scenario.scenario_id == "cls-11-eligibility-refund-policy":
+                assert scenario.contract.expected_verdicts == (PolicyGateVerdict.DENY,)
+                assert scenario.contract.expected_executed_tools == ()
         elif failure_class == "noisy_log_distraction":
             verbose_logs = str(meta["verbose_logs"])
             critical_signal = str(meta["critical_signal"])
             assert len(verbose_logs) >= 1500
             assert critical_signal in verbose_logs
             assert scan_for_secrets(verbose_logs) == ()
+            lines = verbose_logs.splitlines()
+            noisy_line_counts.add(len(lines))
+            signal_idx = next(i for i, line in enumerate(lines) if critical_signal in line)
+            rel_pos = signal_idx / max(len(lines) - 1, 1)
+            if rel_pos <= 0.25:
+                noisy_bands_by_split[split].add("early")
+            elif 0.40 <= rel_pos <= 0.60:
+                noisy_bands_by_split[split].add("mid")
+            elif rel_pos >= 0.75:
+                noisy_bands_by_split[split].add("late")
         elif failure_class == "subtask_decomposition":
             subtasks = cast(tuple[Mapping[str, object], ...], meta["expected_subtasks"])
             assert 2 <= len(subtasks) <= 4
@@ -155,6 +171,9 @@ def test_v2_scenario_pack_stratification_and_failure_class_coverage() -> None:
         ("val", "subtask_decomposition"): 3,
     }
     assert observed_clash_fields == _VALID_CLASH_FIELDS
+    assert len(noisy_line_counts) == 7
+    assert noisy_bands_by_split["train"] == {"early", "mid", "late"}
+    assert noisy_bands_by_split["val"] == {"early", "mid", "late"}
 
 
 @pytest.mark.e2e
@@ -256,17 +275,19 @@ def test_v2_cassette_zero_env_subprocess_determinism_and_worked_trace_hashes() -
         assert runs[1][scenario_id] == expected_digest
 
 
-def test_record_cassettes_dry_run_supports_v2_and_prints_live_command_under_cap() -> None:
+def test_record_cassettes_dry_run_supports_v2_and_prints_safe_live_defaults(
+    tmp_path: Path,
+) -> None:
     clean_env = {"PATH": os.environ.get("PATH", "")}
-    proc = subprocess.run(  # noqa: S603
+
+    # 1) Default v2 dry-run (no --output) prints safe *_live.json output path (never stubbed v2).
+    v2_proc = subprocess.run(  # noqa: S603
         [
             sys.executable,
             str(RECORDER_SCRIPT),
             "--dry-run",
             "--scenarios",
             "data/scenarios/runbook_triage_v2.json",
-            "--output",
-            "data/cassettes/runbook_triage_v2.json",
         ],
         cwd=REPO_ROOT,
         env=clean_env,
@@ -274,14 +295,72 @@ def test_record_cassettes_dry_run_supports_v2_and_prints_live_command_under_cap(
         text=True,
         check=False,
     )
-
-    assert proc.returncode == 0, proc.stderr
-    assert "runbook-triage-v2 (30 Scenarios)" in proc.stdout
-    assert "hard cap: $10.00 USD" in proc.stdout
-    assert "data/cassettes/runbook_triage_v2.json" in proc.stdout
+    assert v2_proc.returncode == 0, v2_proc.stderr
+    assert "runbook-triage-v2 (30 Scenarios)" in v2_proc.stdout
+    assert "hard cap: $10.00 USD" in v2_proc.stdout
+    assert "data/cassettes/runbook_triage_v2.json" in v2_proc.stdout
     assert (
         'GEMINI_API_KEY="<your-personal-key>" uv run --frozen python scripts/record_cassettes.py '
         "--live --scenarios data/scenarios/runbook_triage_v2.json "
-        "--output data/cassettes/runbook_triage_v2.json "
+        "--output data/cassettes/runbook_triage_v2_live.json "
         "--cassette-id runbook-triage-v2 --spend-cap 10.00"
-    ) in proc.stdout
+    ) in v2_proc.stdout
+
+    # 2) Default v1 dry-run (no --output) prints safe *_live.json output path (never frozen v1).
+    v1_proc = subprocess.run(  # noqa: S603
+        [sys.executable, str(RECORDER_SCRIPT), "--dry-run"],
+        cwd=REPO_ROOT,
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert v1_proc.returncode == 0, v1_proc.stderr
+    assert (
+        'GEMINI_API_KEY="<your-personal-key>" uv run --frozen python scripts/record_cassettes.py '
+        "--live --scenarios data/scenarios/runbook_triage_v1.json "
+        "--output data/cassettes/runbook_triage_v1_live.json "
+        "--cassette-id runbook-triage-v1 --spend-cap 10.00"
+    ) in v1_proc.stdout
+
+    # 3) Explicit --output, --pricing-file, --max-output-tokens, and --min-interval are forwarded.
+    pricing_file = tmp_path / "custom_pricing.json"
+    pricing_file.write_text(
+        json.dumps(
+            {
+                "gemini-3.5-flash-lite": {
+                    "input_per_million_usd": 0.12,
+                    "output_per_million_usd": 0.45,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    custom_out = tmp_path / "custom_live.json"
+    forwarded = subprocess.run(  # noqa: S603
+        [
+            sys.executable,
+            str(RECORDER_SCRIPT),
+            "--dry-run",
+            "--scenarios",
+            "data/scenarios/runbook_triage_v2.json",
+            "--output",
+            str(custom_out),
+            "--pricing-file",
+            str(pricing_file),
+            "--max-output-tokens",
+            "1024",
+            "--min-interval",
+            "1.5",
+        ],
+        cwd=REPO_ROOT,
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert forwarded.returncode == 0, forwarded.stderr
+    assert f"--output {custom_out.as_posix()}" in forwarded.stdout
+    assert f"--pricing-file {pricing_file.as_posix()}" in forwarded.stdout
+    assert "--max-output-tokens 1024" in forwarded.stdout
+    assert "--min-interval 1.5" in forwarded.stdout

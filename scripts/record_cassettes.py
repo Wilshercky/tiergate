@@ -504,6 +504,12 @@ def _resolve_pack_defaults(
     return resolved_fixtures, resolved_output, resolved_cassette_id
 
 
+def _default_live_output_path(output_path: Path, explicit_output: Path | None) -> Path:
+    if explicit_output is not None:
+        return explicit_output
+    return output_path.with_name(f"{output_path.stem}_live{output_path.suffix}")
+
+
 def format_live_record_command(
     *,
     scenarios_path: Path,
@@ -511,6 +517,9 @@ def format_live_record_command(
     cassette_id: str,
     spend_cap: float,
     tier_models: TierModelMap,
+    pricing_file: Path | None = None,
+    max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
+    min_interval: float = 0.0,
     limit: int | None = None,
 ) -> str:
     """Build the copy-pasteable local personal-key --live recording command under <= $10."""
@@ -528,6 +537,12 @@ def format_live_record_command(
         parts.append(f"--balanced-model {shlex.quote(tier_models.balanced)}")
     if tier_models.frontier != DEFAULT_TIER_MODELS.frontier:
         parts.append(f"--frontier-model {shlex.quote(tier_models.frontier)}")
+    if pricing_file is not None:
+        parts.append(f"--pricing-file {shlex.quote(pricing_file.as_posix())}")
+    if max_output_tokens != DEFAULT_MAX_OUTPUT_TOKENS:
+        parts.append(f"--max-output-tokens {max_output_tokens}")
+    if min_interval > 0.0:
+        parts.append(f"--min-interval {min_interval:g}")
     if limit is not None:
         parts.append(f"--limit {limit}")
     return " ".join(parts)
@@ -577,12 +592,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             stub_specs=stub_specs,
             max_output_tokens=args.max_output_tokens,
         )
+        live_output_path = _default_live_output_path(output_path, args.output)
         live_cmd = format_live_record_command(
             scenarios_path=args.scenarios,
-            output_path=output_path,
+            output_path=live_output_path,
             cassette_id=cassette_id,
             spend_cap=args.spend_cap,
             tier_models=tier_models,
+            pricing_file=args.pricing_file,
+            max_output_tokens=args.max_output_tokens,
+            min_interval=args.min_interval,
             limit=args.limit,
         )
         print(f"Scenario pack:        {pack.pack_id} ({est.scenario_count} Scenarios)")
