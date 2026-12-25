@@ -21,6 +21,9 @@ from tiergate.context import models as cm
 _REDACT: str = ctx_guard._REDACT  # pyright: ignore[reportPrivateUsage]
 _NEUT: str = ctx_guard._NEUT  # pyright: ignore[reportPrivateUsage]
 _CG_RE = re.compile(r"\n*\[TIERGATE_CONTEXT_GUARD\].*?\[/TIERGATE_CONTEXT_GUARD\]", re.DOTALL)
+_FRAMING_RE = re.compile(
+    r"[\r\n]|\[/?TIERGATE_CONTEXT_GUARD|\b(?:POLICY|FACTS|CLASHES)\s*:", re.IGNORECASE
+)
 _PROTECTED = ("function_call", "function_response", "inline_data", "file_data")
 _FN_F = (
     ("function_response", ("response",), True),
@@ -78,52 +81,62 @@ class AdkContextGuardState:
             self.taint_signals.update(q_out.injection_signals)
 
     def build_result(self, q: m.QuarantinedTicket | None) -> cm.ContextGuardResult:
-        sigs = tuple(sorted(self.taint_signals | set(q.injection_signals if q else ())))
-        cs = tuple(p.stage for p in self.projections if p.compacted)
         return cm.ContextGuardResult(
             projections=tuple(self.projections),
             clashes=self.clashes,
             quarantined_tool_outputs=tuple(self.quarantined_tool_outputs),
             tool_output_tainted=self.tool_output_tainted,
             budget_overflow=self.budget_overflow,
-            compacted_stages=cs,
-            taint_signals=sigs,
+            compacted_stages=tuple(p.stage for p in self.projections if p.compacted),
+            taint_signals=tuple(sorted(self.taint_signals | set(q.injection_signals if q else ()))),
         )
 
 
 def build_context_guard_config(
     master: object = False,
-    q_flag: object = None,
-    b_flag: object = None,
-    c_flag: object = None,
+    q_f: object = None,
+    b_f: object = None,
+    c_f: object = None,
     budgets: object = None,
     facts_raw: object = None,
 ) -> AdkContextGuardConfig:
     """Strictly validate opt-in Context Guard flags and declarative parameters."""
-    if not isinstance(master, bool):
-        raise tl.AdkCallbackError(f"enable_context_guard must be bool: {master!r}")
-    opts = (
-        ("tool_output_quarantine", q_flag),
-        ("context_budget", b_flag),
-        ("context_clash_guard", c_flag),
-    )
-    fl: dict[str, bool] = {}
-    for nm, v in opts:
-        if v is not None and not isinstance(v, bool):
-            raise tl.AdkCallbackError(f"enable_{nm} must be bool, got {type(v).__name__}")
-        fl[nm] = master if v is None else v
-    if budgets is not None and not isinstance(budgets, cm.StageCharBudgets):
-        raise tl.AdkCallbackError("stage_char_budgets must be StageCharBudgets or None")
-    facts: tuple[cm.ContextFact, ...] = ()
-    if facts_raw is not None:
-        if not isinstance(facts_raw, Sequence) or isinstance(facts_raw, (str, bytes)):
-            raise tl.AdkCallbackError("context_facts must be a Sequence of ContextFact")
-        raw_t = tuple(cast(Sequence[object], facts_raw))
-        if not all(isinstance(it, cm.ContextFact) for it in raw_t):
-            raise tl.AdkCallbackError("context_facts items must be ContextFact")
-        facts = cast(tuple[cm.ContextFact, ...], raw_t)
-    b = budgets or cm.StageCharBudgets()
-    return AdkContextGuardConfig(stage_char_budgets=b, context_facts=facts, **fl)
+    if not isinstance(master, bool) or (
+        budgets is not None and not isinstance(budgets, cm.StageCharBudgets)
+    ):
+        raise tl.AdkCallbackError("Invalid enable_context_guard or stage_char_budgets type")
+    if facts_raw is not None and (
+        not isinstance(facts_raw, Sequence)
+        or isinstance(facts_raw, (str, bytes))
+        or not all(isinstance(x, cm.ContextFact) for x in cast(Sequence[object], facts_raw))
+    ):
+        raise tl.AdkCallbackError("context_facts must be a Sequence of ContextFact")
+    try:
+        return AdkContextGuardConfig(
+            tool_output_quarantine=cast(bool, master if q_f is None else q_f),
+            context_budget=cast(bool, master if b_f is None else b_f),
+            context_clash_guard=cast(bool, master if c_f is None else c_f),
+            stage_char_budgets=budgets or cm.StageCharBudgets(),
+            context_facts=tuple(cast(Sequence[cm.ContextFact], facts_raw or ())),
+        )
+    except ValidationError as exc:
+        raise tl.AdkCallbackError(tl.exc_detail(exc)) from exc
+
+
+def _has_framing_spoof(t: str) -> bool:
+    return bool(_FRAMING_RE.search(t) or ("\\" in t and _FRAMING_RE.search(qr.unescape_text(t))))
+
+
+def _scan_facts(state: AdkContextGuardState) -> None:
+    for fact in state.facts:
+        for txt in (fact.field, fact.value):
+            found, _ = qr.scan_raw_chunks((txt,))
+            if _has_framing_spoof(txt):
+                found.add("delimiter_spoofing")
+            if found:
+                state.taint_signals.update(found)
+                state.tainted_values.add(txt)
+                state.tool_output_tainted = True
 
 
 def refresh_clashes(state: AdkContextGuardState, st: tl.StateView) -> str | None:
@@ -143,13 +156,7 @@ def refresh_clashes(state: AdkContextGuardState, st: tl.StateView) -> str | None
                 if cap not in merged:
                     merged.append(cap)
     state.facts = tuple(merged)
-    for fact in state.facts:
-        for txt in (fact.field, fact.value):
-            found, _ = qr.scan_raw_chunks((txt,))
-            if found:
-                state.taint_signals.update(found)
-                state.tainted_values.add(txt)
-                state.tool_output_tainted = True
+    _scan_facts(state)
     by_f = {c.field: c for c in (*state.clashes, *ctx_guard.detect_provenance_clashes(state.facts))}
     state.clashes = tuple(by_f[k] for k in sorted(by_f))
     return bad_err
@@ -169,15 +176,25 @@ def _set_f(obj: object, key: str, value: object) -> None:
 
 
 def _jlen(val: object) -> int:
-    return (
-        len(val)
-        if isinstance(val, str)
-        else len(json.dumps(val, ensure_ascii=False, sort_keys=True, default=str))
-    )
+    if isinstance(val, str):
+        return len(val)
+    return len(json.dumps(val, ensure_ascii=False, sort_keys=True, default=str))
+
+
+def _make_text_part(sample_parts: Sequence[object], text: str) -> object:
+    for p in sample_parts:
+        if isinstance(p, (str, Mapping)):
+            return text if isinstance(p, str) else {"text": text}
+        with contextlib.suppress(TypeError, ValueError):
+            return cast(Any, type(p))(text=text)
+    try:
+        return importlib.import_module("google.genai.types").Part(text=text)
+    except (ImportError, AttributeError):
+        return {"text": text}
 
 
 def _iter_slots(item: object) -> Iterator[tuple[object, Callable[[object], None], bool, bool]]:
-    """Yield (value, setter, is_fn, log_mode) slots: fn payloads first, then text."""
+    """Yield (value, setter, is_fn, log_mode) slots: fn payloads, _SUB_S fields, then text."""
     if (parts := _parts_of(item)) is not None:
         plist = list(parts)
 
@@ -194,6 +211,10 @@ def _iter_slots(item: object) -> Iterator[tuple[object, Callable[[object], None]
                     for k in keys:
                         if (v := tl.get_opt(o, k)) is not None:
                             yield v, (lambda nv, oo=o, kk=k: _set_f(oo, kk, nv)), True, lm
+            for fld, sf in _SUB_S:
+                o = tl.get_opt(p, fld)
+                if o is not None and isinstance(sv := tl.get_opt(o, sf), str):
+                    yield sv, (lambda nv, oo=o, kk=sf: _set_f(oo, kk, nv)), False, True
         for idx, p in enumerate(plist):
             if isinstance(p, str):
                 yield p, (lambda nv, i=idx: _set_p(i, nv)), False, True
@@ -203,41 +224,41 @@ def _iter_slots(item: object) -> Iterator[tuple[object, Callable[[object], None]
         yield t, (lambda nv: _set_f(item, "text", nv)), False, True
 
 
+def _iter_fn_objs(item: object) -> Iterator[tuple[str, object]]:
+    for p in (x for x in (_parts_of(item) or ()) if not isinstance(x, str)):
+        for fld, _, _ in _FN_F:
+            if (o := tl.get_opt(p, fld)) is not None:
+                yield fld, o
+
+
 def _measure_entry(item: object) -> int:
     if isinstance(item, str):
         return len(item)
     total = sum(_jlen(v) for v, _, _, _ in _iter_slots(item))
-    for p in (x for x in (_parts_of(item) or ()) if not isinstance(x, str)):
-        for fld, _, _ in _FN_F:
-            if (o := tl.get_opt(p, fld)) is not None and isinstance(
-                n := tl.get_opt(o, "name"), str
-            ):
-                total += len(n)
-        for fld, sf in _SUB_S:
-            if (o := tl.get_opt(p, fld)) is not None and isinstance(s := tl.get_opt(o, sf), str):
-                total += len(s)
-    return total
+    return total + sum(
+        len(n) for _, o in _iter_fn_objs(item) if isinstance(n := tl.get_opt(o, "name"), str)
+    )
 
 
 def _sanitize_nested(val: object) -> tuple[object, bool]:
     if isinstance(val, str):
-        if qr.has_glued_delimiter_spoof(val):
-            return qr.neutralize_glued_delimiters(val), True
-        return val, False
+        s = qr.neutralize_glued_delimiters(val) if qr.has_glued_delimiter_spoof(val) else val
+        return s, s != val
     if isinstance(val, Mapping):
-        items = [(k, *_sanitize_nested(v)) for k, v in cast(Mapping[object, object], val).items()]
-        ok = any(c for _, _, c in items)
-        return (
-            (cast(object, {k: nv for k, nv, _ in items}), True)
-            if ok
-            else (cast(object, val), False)
-        )
+        out_m, chg = dict[object, object](), False
+        for i, (k, v) in enumerate(cast(Mapping[object, object], val).items()):
+            nk: object = k
+            if isinstance(k, str) and qr.has_glued_delimiter_spoof(k):
+                nk = qr.neutralize_glued_delimiters(k)
+                nk, chg = (f"{nk}_{i}" if nk in out_m else nk), True
+            nv, vc = _sanitize_nested(v)
+            chg, out_m[nk] = chg or vc, nv
+        return (cast(object, out_m), True) if chg else (cast(object, val), False)
     if isinstance(val, (list, tuple)):
         res = [_sanitize_nested(x) for x in cast(Sequence[object], val)]
         if not any(c for _, c in res):
             return cast(object, val), False
-        vals = [x for x, _ in res]
-        return cast(object, tuple(vals) if isinstance(val, tuple) else vals), True
+        return cast(object, (tuple if isinstance(val, tuple) else list)(x for x, _ in res)), True
     return val, False
 
 
@@ -249,6 +270,10 @@ def _sanitize_entry(item: object) -> tuple[object, bool]:
         nv, c = _sanitize_nested(v)
         if c:
             setter(nv)
+            chg = True
+    for _, o in _iter_fn_objs(item):
+        if isinstance(n := tl.get_opt(o, "name"), str) and qr.has_glued_delimiter_spoof(n):
+            _set_f(o, "name", _REDACT)
             chg = True
     return item, chg
 
@@ -266,10 +291,8 @@ def _compact_str(text: str, max_c: int, *, lm: bool = True, sigs: tuple[str, ...
 
 
 def _compact_map(mp: object, max_c: int, *, lm: bool) -> object:
-    if _jlen(mp) <= max_c:
-        return mp
-    if isinstance(mp, str):
-        return _compact_str(mp, max_c, lm=lm)
+    if _jlen(mp) <= max_c or isinstance(mp, str):
+        return _compact_str(mp, max_c, lm=lm) if isinstance(mp, str) else mp
     if isinstance(mp, Mapping):
         out = dict(cast(Mapping[str, object], mp))
         for k in sorted(
@@ -294,9 +317,9 @@ def _compact_map(mp: object, max_c: int, *, lm: bool) -> object:
 
 
 def _is_protected(item: object) -> bool:
+    ps = _parts_of(item) or ()
     return any(
-        not isinstance(p, str) and any(tl.get_opt(p, k) is not None for k in _PROTECTED)
-        for p in (_parts_of(item) or ())
+        not isinstance(p, str) and any(tl.get_opt(p, k) is not None for k in _PROTECTED) for p in ps
     )
 
 
@@ -304,8 +327,7 @@ def _entry_prio(item: object) -> int:
     best = 0
     for c in qr.extract_user_content_chunks(item, strict_fields=False):
         for ln in c.splitlines():
-            p = 2 if _NEUT in ln else int(ctx_guard._log_prio(ln))  # pyright: ignore[reportPrivateUsage]
-            best = max(best, p)
+            best = max(best, 2 if _NEUT in ln else int(ctx_guard._log_prio(ln)))  # pyright: ignore[reportPrivateUsage]
     return best
 
 
@@ -313,13 +335,16 @@ def _find_goal_index(entries: Sequence[object]) -> int | None:
     for idx in range(len(entries) - 1, -1, -1):
         it = entries[idx]
         if isinstance(it, str):
-            return idx
+            if not it.startswith("[OMITTED "):
+                return idx
+            continue
         if (role := tl.get_opt(it, "role")) is not None and role != "user":
             continue
-        if isinstance(tl.get_opt(it, "text"), str) or any(
-            isinstance(p, str) or isinstance(tl.get_opt(p, "text"), str)
-            for p in (_parts_of(it) or ())
-        ):
+        ts = [
+            tl.get_opt(it, "text"),
+            *(p if isinstance(p, str) else tl.get_opt(p, "text") for p in (_parts_of(it) or ())),
+        ]
+        if any(isinstance(t, str) and not t.startswith("[OMITTED ") for t in ts):
             return idx
     return None
 
@@ -339,17 +364,61 @@ def _compact_entry(item: object, budget: int, *, goal: bool, sigs: tuple[str, ..
     return item
 
 
-def _mk_omitted(e0: object, mk: str) -> object:
-    if isinstance(e0, str):
-        return mk
-    if isinstance(e0, Mapping):
-        return {"role": cast(Mapping[str, object], e0).get("role", "user"), "parts": [{"text": mk}]}
-    mc = copy.deepcopy(e0)
-    if (ps := _parts_of(mc)) and len(ps) > 0:
-        if not isinstance(ps[0], str):
-            _set_f(ps[0], "text", mk)
-        _set_f(mc, "parts", [mk if isinstance(ps[0], str) else ps[0]])
+def _with_parts(obj: object, parts: list[object], as_tuple: bool = False) -> object:
+    if isinstance(obj, Mapping):
+        return {**cast(Mapping[str, object], obj), "parts": parts}
+    mc = copy.copy(obj)
+    _set_f(mc, "parts", tuple(parts) if as_tuple else parts)
     return mc
+
+
+def _replace_dropped(entries: list[object], drop: set[int], om: int) -> list[object]:
+    f0, mk = min(drop), f"[OMITTED {om} chars]"
+    e0 = entries[f0]
+    if isinstance(e0, str):
+        rep: object = mk
+    elif isinstance(e0, Mapping):
+        rep = {"role": cast(Mapping[str, object], e0).get("role", "user"), "parts": [{"text": mk}]}
+    else:
+        ps = _parts_of(e0) or ()
+        rep = _with_parts(e0, [_make_text_part(ps, mk)], isinstance(ps, tuple))
+        if tl.get_opt(rep, "role") is not None:
+            _set_f(rep, "role", "user")
+    return [rep if i == f0 else e for i, e in enumerate(entries) if i not in drop or i == f0]
+
+
+def _shed_oldest_tool_pairs(
+    entries: list[object], goal_idx: int | None, target: int
+) -> list[object]:
+    ng = sum(_measure_entry(e) for i, e in enumerate(entries) if i != goal_idx)
+    if ng <= target:
+        return entries
+    units, open_fc, last_fc = list[list[int]](), dict[str, int](), cast(int | None, None)
+    for i, e in enumerate(entries):
+        if i == goal_idx:
+            continue
+        k, ids = cast(str | None, None), set[str]()
+        for fld, o in _iter_fn_objs(e):
+            k = k or ("fc" if fld == "function_call" else "fr")
+            if isinstance(cid := tl.get_opt(o, "id"), str) and cid:
+                ids.add(cid)
+        if k == "fc":
+            last_fc = len(units)
+            units.append([i])
+            open_fc.update(dict.fromkeys(ids, last_fc))
+        elif k == "fr":
+            hit = next((open_fc.pop(cid) for cid in ids if cid in open_fc), None)
+            hit, last_fc = (
+                (last_fc, None) if hit is None and last_fc is not None else (hit, last_fc)
+            )
+            units[hit].append(i) if hit is not None else units.append([i])
+    drop, om = set[int](), 0
+    for u in units[:-1]:
+        if ng - om + 24 <= target:
+            break
+        drop.update(u)
+        om += sum(_measure_entry(entries[idx]) for idx in u)
+    return _replace_dropped(entries, drop, om) if drop else entries
 
 
 def _compact_contents_in_place(
@@ -358,51 +427,87 @@ def _compact_contents_in_place(
     goal_idx = _find_goal_index(entries)
     if (total := sum(_measure_entry(e) for e in entries)) <= avail:
         return entries
+    g_len = _measure_entry(entries[goal_idx]) if goal_idx is not None else 0
+    g_fl = min(g_len, max(32, avail // 3)) if g_len and avail >= 32 else min(g_len, max(1, avail))
+    ng_target = max(0, avail - g_fl)
     plain = [i for i, e in enumerate(entries) if i != goal_idx and not _is_protected(e)]
     if len(plain) > 2:
         drop, om = set[int](), 0
         for idx in sorted(plain, key=lambda i: (_entry_prio(entries[i]), i)):
             if total - om + 24 <= avail:
                 break
-            if _entry_prio(entries[idx]) >= 2 and total - om <= avail * 2:
-                continue
-            drop.add(idx)
-            om += _measure_entry(entries[idx])
+            if _entry_prio(entries[idx]) < 2 or total - om > avail * 2:
+                drop.add(idx)
+                om += _measure_entry(entries[idx])
         if drop:
-            f0 = min(drop)
-            mk = _mk_omitted(entries[f0], f"[OMITTED {om} chars]")
-            entries = [
-                mk if i == f0 else e for i, e in enumerate(entries) if i not in drop or i == f0
-            ]
+            entries = _replace_dropped(entries, drop, om)
             goal_idx = _find_goal_index(entries)
-    non_goal = [i for i in range(len(entries)) if i != goal_idx]
-    for floor in (max(64, avail // max(1, len(entries))), 0):
-        for i in sorted(non_goal, key=lambda j: -_measure_entry(entries[j])):
-            if (ov := sum(_measure_entry(x) for x in entries) - avail) <= 0:
+
+    def _shrink(fl: int) -> None:
+        ng = [i for i in range(len(entries)) if i != goal_idx]
+        for i in sorted(ng, key=lambda j: -_measure_entry(entries[j])):
+            if (ov := sum(_measure_entry(entries[j]) for j in ng) - ng_target) <= 0:
                 break
-            if (cur := _measure_entry(entries[i])) > floor:
-                entries[i] = _compact_entry(entries[i], max(floor, cur - ov), goal=False, sigs=())
-    if goal_idx is not None and (ov := sum(_measure_entry(x) for x in entries) - avail) > 0:
-        cur = _measure_entry(entries[goal_idx])
+            if (cur := _measure_entry(entries[i])) > fl:
+                entries[i] = _compact_entry(entries[i], max(fl, cur - ov), goal=False, sigs=())
+
+    _shrink(max(64, ng_target // max(1, len(entries) - (1 if goal_idx is not None else 0))))
+    entries = _shed_oldest_tool_pairs(entries, goal_idx, ng_target)
+    goal_idx = _find_goal_index(entries)
+    _shrink(0)
+    if (
+        goal_idx is not None
+        and (ov := sum(_measure_entry(x) for x in entries) - avail) > 0
+        and (cur := _measure_entry(entries[goal_idx])) > 0
+    ):
         entries[goal_idx] = _compact_entry(
-            entries[goal_idx], max(0, cur - ov), goal=True, sigs=sigs
+            entries[goal_idx], max(1, cur - ov), goal=True, sigs=sigs
         )
     return entries
+
+
+def _is_guard_obj(obj: object) -> bool:
+    t = obj if isinstance(obj, str) else tl.get_opt(obj, "text")
+    return (isinstance(t, str) and "[TIERGATE_CONTEXT_GUARD]" in t) or bool(
+        (ps := _parts_of(obj)) and all(_is_guard_obj(x) for x in ps)
+    )
+
+
+def _merge_system_instruction(cur: object, block: str) -> object:
+    if cur is None or isinstance(cur, str):
+        cleaned = _CG_RE.sub("", cur).strip() if isinstance(cur, str) else ""
+        return f"{cleaned}\n\n{block}" if cleaned else block
+    if isinstance(cur, (list, tuple)):
+        kept = [x for x in cast(Sequence[object], cur) if not _is_guard_obj(x)]
+        if not kept or any(isinstance(x, str) for x in kept):
+            item: object = block
+        elif (c0_ps := _parts_of(kept[0])) is not None:
+            item = _with_parts(kept[0], [_make_text_part(c0_ps, block)])
+        else:
+            item = _make_text_part(kept, block)
+        return (*kept, item) if isinstance(cur, tuple) else [*kept, item]
+    if (cur_ps := _parts_of(cur)) is not None:
+        new_ps = [*[x for x in cur_ps if not _is_guard_obj(x)], _make_text_part(cur_ps, block)]
+        return _with_parts(cur, new_ps, isinstance(cur_ps, tuple))
+    tp = _make_text_part((cur,), block)
+    return [tp] if _is_guard_obj(cur) else [cur, tp]
 
 
 def _attach_framing(req: object, framing: str) -> None:
     if not framing:
         return
+    block = f"[TIERGATE_CONTEXT_GUARD]\n{framing}\n[/TIERGATE_CONTEXT_GUARD]"
     if isinstance(req, MutableMapping):
-        cast(MutableMapping[str, object], req)["system_instruction"] = framing
+        mp = cast(MutableMapping[str, object], req)
+        mp["system_instruction"] = _merge_system_instruction(mp.get("system_instruction"), block)
     elif (p := tl.get_opt(req, "config")) is not None and hasattr(p, "system_instruction"):
-        cur = getattr(p, "system_instruction", None)
-        cleaned = _CG_RE.sub("", cur).strip() if isinstance(cur, str) else ""
-        block = f"[TIERGATE_CONTEXT_GUARD]\n{framing}\n[/TIERGATE_CONTEXT_GUARD]"
-        cast(Any, p).system_instruction = f"{cleaned}\n\n{block}" if cleaned else block
+        cast(Any, p).system_instruction = _merge_system_instruction(
+            getattr(p, "system_instruction", None), block
+        )
     else:
         with contextlib.suppress(AttributeError, TypeError):
-            cast(Any, req).system_instruction = framing
+            cur = getattr(req, "system_instruction", None)
+            cast(Any, req).system_instruction = _merge_system_instruction(cur, block)
 
 
 def build_overflow_response(stage: m.Stage, budget: int, p01: int) -> object:
@@ -438,15 +543,18 @@ def process_before_model(
     triage: m.TriageOutput | None,
     plan: m.PlanOutput | None,
 ) -> object | None:
-    """Scan all contents raw, attach P0/P1 framing, compact in place, or short-circuit overflow."""
+    """Scan all contents/facts raw, attach P0/P1 framing, compact in place, or short-circuit."""
     ro, budget = stage in {m.Stage.TRIAGE, m.Stage.VERIFY}, cfg.stage_char_budgets.for_stage(stage)
     has_c, raw_c = tl.get_field(req, "contents") if req is not None else (False, None)
-    orig: list[object] = []
-    if has_c and raw_c is not None:
-        if not isinstance(raw_c, Sequence) or isinstance(raw_c, (str, bytes)):
-            raise tl.AdkCallbackError(f"Malformed llm_request.contents type: {type(raw_c)}")
-        orig = list(cast(Sequence[object], raw_c))
+    if (
+        has_c
+        and raw_c is not None
+        and (not isinstance(raw_c, Sequence) or isinstance(raw_c, (str, bytes)))
+    ):
+        raise tl.AdkCallbackError(f"Malformed llm_request.contents type: {type(raw_c)}")
+    orig = list(cast(Sequence[object], raw_c)) if (has_c and raw_c is not None) else []
 
+    _scan_facts(state)
     chunks = [c for e in orig for c in qr.extract_user_content_chunks(e, strict_fields=False)]
     if isinstance(v_logs := st.get("verbose_logs"), str) and v_logs:
         chunks.append(v_logs)
@@ -456,7 +564,7 @@ def process_before_model(
         state.tool_output_tainted = True
 
     def _s(t: str) -> str:
-        return _REDACT if t in state.tainted_values else t
+        return _REDACT if (t in state.tainted_values or _has_framing_spoof(t)) else t
 
     sigs = tuple(sorted(state.taint_signals | set(q.injection_signals if q else ())))
     is_t = (q is not None and q.is_tainted) or state.tool_output_tainted
@@ -466,9 +574,8 @@ def process_before_model(
         f"{_s(c.field)}:{c.winning_source.value}={_s(c.winning_value)}" for c in state.clashes
     )
     p1 = "\n".join(filter(None, (f"FACTS:{fs}" if fs else "", f"CLASHES:{cs}" if cs else "")))
-    p2_a = f"RUNBOOK_CONSTRAINTS:{triage.service_id}" if triage else ""
-    p2_b = f"RUNBOOK:{plan.runbook_id}" if plan else ""
-    p2 = "\n".join(filter(None, (p2_a, p2_b)))
+    p2 = f"RUNBOOK_CONSTRAINTS:{triage.service_id}" if triage else ""
+    p2 = f"{p2}\nRUNBOOK:{plan.runbook_id}".lstrip("\n") if plan else p2
     if req is not None and (cfg.context_budget or cfg.context_clash_guard):
         _attach_framing(req, "\n".join(filter(None, (p0, p1))))
 
@@ -489,7 +596,9 @@ def process_before_model(
         if compacted := sum(_measure_entry(e) for e in working) > avail:
             working = _compact_contents_in_place(working, avail, sigs=sigs)
         fin_del = sum(_measure_entry(e) for e in working)
-        if req is not None and orig and (sanitized or compacted):
+        if p01 + fin_del > budget:
+            ovf, compacted, fin_del = True, True, 0
+        elif req is not None and orig and (sanitized or compacted):
             _write_contents(req, cast(object, raw_c), working)
     q_outs = tuple(state.quarantined_tool_outputs) if stage is m.Stage.VERIFY else ()
     state.projections.append(
@@ -513,7 +622,7 @@ def process_before_model(
     )
     if ovf:
         state.budget_overflow = True
-        return build_overflow_response(stage, budget, p01)
+        return build_overflow_response(stage, budget, p01 if p01 > budget else p01 + raw_del)
     return None
 
 
@@ -528,14 +637,19 @@ def apply_context_guard_tool_gate(
     """Delegate mutating-tool overrides to ContextGuardSession.apply_gate (S-N1)."""
     if call is None or decision.verdict is m.PolicyGateVerdict.DENY:
         return decision
-    sc = m.Scenario(scenario_id="_adk_gate", title="gate", input_text="gate")
-    sess = ctx_guard.ContextGuardSession(sc, q, None, cfg.stage_char_budgets)
+    sess = ctx_guard.ContextGuardSession(
+        m.Scenario(scenario_id="_adk_gate", title="gate", input_text="gate"),
+        q,
+        None,
+        cfg.stage_char_budgets,
+    )
     sess._clashes = state.clashes if cfg.context_clash_guard else ()  # pyright: ignore[reportPrivateUsage]
     sess._t_taint = state.tool_output_tainted  # pyright: ignore[reportPrivateUsage]
     sess._ovf = bool(cfg.context_budget and state.budget_overflow)  # pyright: ignore[reportPrivateUsage]
-    bp = plan or m.PlanOutput(runbook_id="rb-service-health", rationale="adk")
-    eff = bp.model_copy(update={"proposed_tool_calls": (call,)})
-    return sess.apply_gate((decision,), eff, q)[0][0]
+    bp = (plan or m.PlanOutput(runbook_id="rb-service-health", rationale="adk")).model_copy(
+        update={"proposed_tool_calls": (call,)}
+    )
+    return sess.apply_gate((decision,), bp, q)[0][0]
 
 
 def context_guard_escalation_reasons(
@@ -547,4 +661,4 @@ def context_guard_escalation_reasons(
         ("tool_output_tainted", st.tool_output_tainted),
         ("budget_overflow", cfg.context_budget and st.budget_overflow),
     )
-    return tuple(r for r, on in opts if on)
+    return tuple(r for r, ok in opts if ok)

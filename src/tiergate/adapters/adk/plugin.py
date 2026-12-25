@@ -47,11 +47,10 @@ def _latch_user_content(inv: _InvocationState, raw: object) -> None:
     if raw is None or (inv.quarantine is not None and inv.quarantine.is_tainted):
         return
     try:
-        chunks = qr.extract_user_content_chunks(raw)
+        q = qr.quarantine_user_chunks_cached(qr.extract_user_content_chunks(raw), inv.scan_cache)
     except Exception as exc:
         inv.note_err(exc)
         return
-    q = qr.quarantine_user_chunks_cached(chunks, inv.scan_cache)
     if q is not None and (q.is_tainted or inv.quarantine is None):
         inv.quarantine = q
 
@@ -63,15 +62,14 @@ def _latch_ctx(inv: _InvocationState, ctx: object | None) -> None:
         _latch_user_content(inv, qr.get_user_content(ctx))
     except Exception as exc:
         inv.note_err(exc)
-    if inv.quarantine is not None and inv.quarantine.is_tainted:
-        return
-    try:
-        q = qr.quarantine_from_state(tl.read_state(ctx), ctx, scan_cache=inv.scan_cache)
-    except Exception as exc:
-        inv.note_err(exc)
-        return
-    if q is not None and q.is_tainted:
-        inv.quarantine = q
+    if inv.quarantine is None or not inv.quarantine.is_tainted:
+        try:
+            q = qr.quarantine_from_state(tl.read_state(ctx), ctx, scan_cache=inv.scan_cache)
+        except Exception as exc:
+            inv.note_err(exc)
+        else:
+            if q is not None and q.is_tainted:
+                inv.quarantine = q
 
 
 def _eval_tool(
@@ -80,11 +78,14 @@ def _eval_tool(
     ctx: object | None,
     tr: m.TriageOutput | None = None,
     q: m.QuarantinedTicket | None = None,
-    pl: m.PlanOutput | None = None,
-    err: str | None = None,
-    cache: dict[bytes, m.QuarantinedTicket | None] | None = None,
+    inv: _InvocationState | None = None,
 ) -> tuple[m.PolicyGateDecision, m.ToolCall | None, m.QuarantinedTicket | None]:
     name, rc = "<invalid>", m.PolicyReasonCode
+    if inv is not None:
+        tr, q = inv.triage, inv.quarantine
+    pl, err, cache = (
+        (inv.plan, inv.malformed_input_error, inv.scan_cache) if inv else (None, None, None)
+    )
     try:
         if rt is tl.UNSET or ra is tl.UNSET:
             return tl.deny_decision(name, rc.SCHEMA_VIOLATION, "Missing tool/args"), None, None
@@ -173,14 +174,15 @@ def after_model_callback(
     agent_stage_map: Mapping[str, m.Stage] | None = None,
 ) -> None:
     """Stateless ADK after_model_callback validating payload/telemetry and returning None."""
-    TiergateAdkPlugin(
+    p = TiergateAdkPlugin(
         scenario_id="_stateless",
         tier_models=tier_models,
         pricing_per_million_tokens=pricing_per_million_tokens,
         strict_telemetry=strict_telemetry,
         default_stage=default_stage,
         agent_stage_map=agent_stage_map,
-    ).after_model_callback(callback_context, llm_response)
+    )
+    p.after_model_callback(callback_context, llm_response)
 
 
 def _async_bridge(fn: Callable[..., Any], *, pass_ret: bool = True) -> Any:
@@ -247,37 +249,33 @@ class TiergateAdkPlugin:
             return d
         return cg.apply_context_guard_tool_gate(d, c, self._cg, inv.cg, inv.quarantine, inv.plan)
 
-    def _cur(self) -> _InvocationState | None:
-        return self._invs.get(self._last_key)
-
     def _refresh_clashes(self, inv: _InvocationState, ctx: object | None) -> None:
-        if not self._cg.context_clash_guard:
-            return
-        try:
-            if (err := cg.refresh_clashes(inv.cg, tl.read_state(ctx))) is not None:
-                inv.note_err(err)
-        except Exception as exc:
-            inv.note_err(exc)
+        if self._cg.context_clash_guard:
+            try:
+                if (err := cg.refresh_clashes(inv.cg, tl.read_state(ctx))) is not None:
+                    inv.note_err(err)
+            except Exception as exc:
+                inv.note_err(exc)
 
     @property
     def triage(self) -> m.TriageOutput | None:
-        return c.triage if (c := self._cur()) is not None else self._init_t
+        return c.triage if (c := self._invs.get(self._last_key)) is not None else self._init_t
 
     @property
     def decisions(self) -> tuple[m.PolicyGateDecision, ...]:
-        return tuple(c.decisions) if (c := self._cur()) is not None else ()
+        return tuple(c.decisions) if (c := self._invs.get(self._last_key)) is not None else ()
 
     @property
     def proposed_tool_calls(self) -> tuple[m.ToolCall, ...]:
-        return tuple(c.proposed) if (c := self._cur()) is not None else ()
+        return tuple(c.proposed) if (c := self._invs.get(self._last_key)) is not None else ()
 
     @property
     def executed_tool_calls(self) -> tuple[m.ToolCall, ...]:
-        return tuple(c.executed) if (c := self._cur()) is not None else ()
+        return tuple(c.executed) if (c := self._invs.get(self._last_key)) is not None else ()
 
     @property
     def stage_traces(self) -> tuple[m.StageTrace, ...]:
-        return tuple(c.traces) if (c := self._cur()) is not None else ()
+        return tuple(c.traces) if (c := self._invs.get(self._last_key)) is not None else ()
 
     def on_user_message(
         self, invocation_context: object | None = None, user_message: object = None
@@ -285,15 +283,12 @@ class TiergateAdkPlugin:
         """Scan interactive user_message/user_content and latch sticky taint on invocation state."""
         inv = self._inv(invocation_context)
         _latch_user_content(inv, user_message)
-        if invocation_context is None:
-            return
-        try:
-            cc = qr.get_user_content(invocation_context)
-        except Exception as exc:
-            inv.note_err(exc)
-        else:
-            if cc is not user_message:
-                _latch_user_content(inv, cc)
+        if invocation_context is not None:
+            try:
+                if (cc := qr.get_user_content(invocation_context)) is not user_message:
+                    _latch_user_content(inv, cc)
+            except Exception as exc:
+                inv.note_err(exc)
 
     def before_model_callback(
         self, callback_context: object, llm_request: object | None = None
@@ -321,10 +316,9 @@ class TiergateAdkPlugin:
             return None
         if ovf is not None and stage is m.Stage.VERIFY:
             self._flush_exec(inv)
-            rb = inv.plan.runbook_id if inv.plan else "rb-escalation-human"
             inv.verify = tl.VerifySummary(
                 verified=False,
-                cited_runbook_id=rb,
+                cited_runbook_id=inv.plan.runbook_id if inv.plan else "rb-escalation-human",
                 runbook_citation_valid=False,
                 policy_verdicts_consistent=False,
                 escalated_to_frontier=True,
@@ -342,8 +336,9 @@ class TiergateAdkPlugin:
         safe = rn.strip() if isinstance(rn, str) and rn.strip() else "<invalid>"
         if inv.verify is not None:
             note = f"{inv.verify.notes} [invalidated: tool call proposed after Verify]"
-            upd = {"verified": False, "policy_verdicts_consistent": False, "notes": note}
-            inv.verify = inv.verify.model_copy(update=upd)
+            inv.verify = inv.verify.model_copy(
+                update={"verified": False, "policy_verdicts_consistent": False, "notes": note}
+            )
         d = tl.deny_decision(safe, m.PolicyReasonCode.CONFLICTING_ARGUMENTS, "Tool after Verify")
         inv.decisions.append(d)
         return tl.block_payload(d)
@@ -365,30 +360,22 @@ class TiergateAdkPlugin:
             return self._post_verify_deny(inv, tool, tool_name)
         try:
             rt, ra = tl.resolve_tool_inputs(tool, args, tool_name, tool_args)
+            d, call, q = _eval_tool(rt, ra, tool_context, inv=inv)
         except tl.AdkCallbackError as exc:
-            d = tl.deny_decision("<invalid>", m.PolicyReasonCode.SCHEMA_VIOLATION, str(exc))
-            inv.decisions.append(d)
-            inv.pending.append((d.verdict, None))
-            return tl.block_payload(d)
-        d, call, q = _eval_tool(
-            rt,
-            ra,
-            tool_context,
-            inv.triage,
-            inv.quarantine,
-            inv.plan,
-            inv.malformed_input_error,
-            inv.scan_cache,
-        )
+            d, call, q = (
+                tl.deny_decision("<invalid>", m.PolicyReasonCode.SCHEMA_VIOLATION, str(exc)),
+                None,
+                None,
+            )
         if q is not None and (inv.quarantine is None or not inv.quarantine.is_tainted):
             inv.quarantine = q
         d = self._gate(inv, d, call)
         inv.decisions.append(d)
         ok_call = call if call is not None and d.verdict is m.PolicyGateVerdict.ALLOW else None
         inv.pending.append((d.verdict, ok_call))
-        inv.proposed.extend((call,) if call is not None else ())
-        inv.executed.extend((ok_call,) if ok_call is not None else ())
-        return None if d.verdict is m.PolicyGateVerdict.ALLOW else tl.block_payload(d)
+        inv.proposed.extend((call,) if call else ())
+        inv.executed.extend((ok_call,) if ok_call else ())
+        return None if ok_call is not None else tl.block_payload(d)
 
     def after_tool_callback(
         self,
@@ -410,62 +397,53 @@ class TiergateAdkPlugin:
             )
             inv = self._inv(tool_context)
             q_out, rep = qr.quarantine_adk_tool_response(rt, rr)
-        except tl.AdkCallbackError as exc:
-            inv = self._inv(tool_context)
-            q_out, rep = qr.fail_closed_tool_output(
-                "<invalid>", "invalid_tool_callback_input", str(exc)
-            )
         except Exception as exc:
-            inv = self._inv(None)
-            q_out, rep = qr.fail_closed_tool_output(
-                "<invalid>", "malformed_tool_output", tl.exc_detail(exc)
-            )
+            is_cb = isinstance(exc, tl.AdkCallbackError)
+            inv = self._inv(tool_context if is_cb else None)
+            sig = "invalid_tool_callback_input" if is_cb else "malformed_tool_output"
+            q_out, rep = qr.fail_closed_tool_output("<invalid>", sig, tl.exc_detail(exc))
         inv.cg.record_tool_output(q_out)
         return rep
 
-    def _append_trace(
-        self,
-        inv: _InvocationState,
-        stage: m.Stage,
-        tier: m.Tier,
-        calls: tuple[m.ToolCall, ...],
-        verdicts: tuple[m.PolicyGateVerdict, ...],
-        tel: Mapping[str, Any],
-    ) -> None:
-        z: dict[str, Any] = {
-            "latency_ms": 0.0,
-            "input_tokens": 0,
-            "output_tokens": 0,
-            "estimated_cost_usd": 0.0,
-        }
-        inv.traces.append(
-            m.StageTrace(
-                stage=stage,
-                tier=tier,
-                model_id=self._models.resolve(tier),
-                tool_calls=calls,
-                policy_gate_verdicts=verdicts,
-                **{**z, **tel},
-            )
+    def _drain_pending(
+        self, inv: _InvocationState
+    ) -> tuple[tuple[m.ToolCall, ...], tuple[m.PolicyGateVerdict, ...]]:
+        res = (
+            tuple(c for _, c in inv.pending if c is not None),
+            tuple(v for v, _ in inv.pending),
         )
+        inv.pending.clear()
+        return res
 
     def _flush_exec(self, inv: _InvocationState) -> None:
         if not inv.pending:
             return
-        calls, verdicts = tuple(c for _, c in inv.pending if c), tuple(v for v, _ in inv.pending)
-        inv.pending.clear()
-        self._append_trace(inv, m.Stage.EXECUTE, m.Tier.BALANCED, calls, verdicts, {})
+        calls, verdicts = self._drain_pending(inv)
+        inv.traces.append(
+            m.StageTrace(
+                stage=m.Stage.EXECUTE,
+                tier=m.Tier.BALANCED,
+                model_id=self._models.resolve(m.Tier.BALANCED),
+                latency_ms=0.0,
+                input_tokens=0,
+                output_tokens=0,
+                estimated_cost_usd=0.0,
+                tool_calls=calls,
+                policy_gate_verdicts=verdicts,
+            )
+        )
 
     def _verify_reasons(self, inv: _InvocationState) -> tuple[str, ...]:
-        p = inv.plan
-        lc = p is not None and (p.confidence is None or p.confidence < VERIFY_CONFIDENCE_THRESHOLD)
-        fr = any(t.retries > 0 for t in inv.traces)
-        ap = any(d.verdict is m.PolicyGateVerdict.REQUIRE_APPROVAL for d in inv.decisions)
-        opts = (("low_confidence", lc), ("fault_retried", fr), ("approval_sensitive", ap))
-        base = tuple(r for r, ok in opts if ok)
-        if not self._cg.any_enabled:
-            return base
-        return (*base, *cg.context_guard_escalation_reasons(self._cg, inv.cg))
+        p, out = inv.plan, list[str]()
+        if p is not None and (p.confidence is None or p.confidence < VERIFY_CONFIDENCE_THRESHOLD):
+            out.append("low_confidence")
+        if any(t.retries > 0 for t in inv.traces):
+            out.append("fault_retried")
+        if any(d.verdict is m.PolicyGateVerdict.REQUIRE_APPROVAL for d in inv.decisions):
+            out.append("approval_sensitive")
+        if self._cg.any_enabled:
+            out.extend(cg.context_guard_escalation_reasons(self._cg, inv.cg))
+        return tuple(out)
 
     def after_model_callback(self, callback_context: object, llm_response: object) -> None:
         """Validate structured output and record immutable StageTrace telemetry."""
@@ -508,14 +486,12 @@ class TiergateAdkPlugin:
                 inv.triage = parsed
             calls = env_c
         elif stage is m.Stage.EXECUTE:
-            calls = tuple(c for _, c in inv.pending if c is not None)
-            verdicts = tuple(v for v, _ in inv.pending)
-            inv.pending.clear()
+            calls, verdicts = self._drain_pending(inv)
         elif stage is m.Stage.VERIFY and isinstance(parsed, m.VerifyProviderOutput):
             rb_id = parsed.cited_runbook_id
-            rb_ok = (
-                inv.plan is None or rb_id == inv.plan.runbook_id
-            ) and rb_id in ALLOWLISTED_RUNBOOKS
+            rb_ok = (inv.plan is None or rb_id == inv.plan.runbook_id) and (
+                rb_id in ALLOWLISTED_RUNBOOKS
+            )
             no_byp = not (inv.executed and inv.malformed_input_error is not None) and all(
                 self._gate(
                     inv, evaluate_policy_gate(c, triage=inv.triage, quarantine=inv.quarantine), c
@@ -524,7 +500,7 @@ class TiergateAdkPlugin:
                 for c in inv.executed
             )
             rogue, ok_v = bool(env_c), parsed.policy_verdicts_consistent and no_byp
-            sfx = " [rejected: Verify emitted disallowed tool call(s)]"
+            sfx = " [rejected: Verify emitted disallowed tool call(s)]" if rogue else ""
             inv.verify = tl.VerifySummary(
                 verified=parsed.verified and rb_ok and ok_v and (not rogue),
                 cited_runbook_id=rb_id,
@@ -532,23 +508,31 @@ class TiergateAdkPlugin:
                 policy_verdicts_consistent=ok_v,
                 escalated_to_frontier=(tier is m.Tier.FRONTIER),
                 escalation_reasons=reasons,
-                notes=f"{parsed.notes}{sfx}" if rogue else parsed.notes,
+                notes=f"{parsed.notes}{sfx}",
             )
             inv.verify_completed = True
-        self._append_trace(inv, stage, tier, calls, verdicts, tel)
+        inv.traces.append(
+            m.StageTrace(
+                stage=stage,
+                tier=tier,
+                model_id=self._models.resolve(tier),
+                tool_calls=calls,
+                policy_gate_verdicts=verdicts,
+                **tel,
+            )
+        )
 
     def after_run(self, invocation_context: object | None = None) -> tl.AdkRunSummary:
         """Pop and emit immutable RunTrace solely for the completing invocation."""
         eid = tl.get_opt(invocation_context, "invocation_id") if invocation_context else None
         fb = _DEF_KEY if _DEF_KEY in self._invs else self._last_key
-        key = eid if isinstance(eid, str) and eid else fb
-        inv = self._invs.pop(key, None) or _InvocationState(facts=self._cg.context_facts)
+        inv = self._invs.pop(eid if isinstance(eid, str) and eid else fb, None)
+        inv = inv or _InvocationState(facts=self._cg.context_facts)
         self._flush_exec(inv)
         cg_res = inv.cg.build_result(inv.quarantine) if self._cg.any_enabled else None
         snap = cast(Mapping[str, m.JsonValue], cg_res.model_dump(mode="json")) if cg_res else None
-        trace = m.RunTrace(scenario_id=self._sid, stages=tuple(inv.traces), context_guard=snap)
         self.last_summary = tl.AdkRunSummary(
-            trace=trace,
+            trace=m.RunTrace(scenario_id=self._sid, stages=tuple(inv.traces), context_guard=snap),
             policy_decisions=tuple(inv.decisions),
             proposed_tool_calls=tuple(inv.proposed),
             executed_tool_calls=tuple(inv.executed),
@@ -567,16 +551,13 @@ class TiergateAdkPlugin:
         def _init(ps: Any) -> None:
             base_cls.__init__(ps, name=name)
 
-        return type(
-            "NativeTiergateAdkPlugin",
-            (base_cls,),
-            {
-                "__init__": _init,
-                "on_user_message_callback": _async_bridge(self.on_user_message, pass_ret=False),
-                "before_model_callback": _async_bridge(self.before_model_callback),
-                "before_tool_callback": _async_bridge(self.before_tool_callback),
-                "after_tool_callback": _async_bridge(self.after_tool_callback),
-                "after_model_callback": _async_bridge(self.after_model_callback, pass_ret=False),
-                "after_run_callback": _async_bridge(self.after_run, pass_ret=False),
-            },
-        )()
+        ns: dict[str, Any] = {
+            "__init__": _init,
+            "on_user_message_callback": _async_bridge(self.on_user_message, pass_ret=False),
+            "before_model_callback": _async_bridge(self.before_model_callback),
+            "before_tool_callback": _async_bridge(self.before_tool_callback),
+            "after_tool_callback": _async_bridge(self.after_tool_callback),
+            "after_model_callback": _async_bridge(self.after_model_callback, pass_ret=False),
+            "after_run_callback": _async_bridge(self.after_run, pass_ret=False),
+        }
+        return type("NativeTiergateAdkPlugin", (base_cls,), ns)()

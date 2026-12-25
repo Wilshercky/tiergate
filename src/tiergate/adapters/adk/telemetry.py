@@ -67,28 +67,19 @@ class StateView:
         self._map, self._duck = mp, duck
 
     def contains(self, key: str) -> bool:
-        return (
-            (key in self._map)
-            if self._map is not None
-            else bool(self._duck is not None and key in cast(Any, self._duck))
-        )
+        src = self._map if self._map is not None else cast(Any, self._duck)
+        return src is not None and key in src
 
     def get(self, key: str, default: object = None) -> object:
         if self._map is not None:
             return self._map.get(key, default)
-        return (
-            cast(Any, self._duck)[key]
-            if (self._duck is not None and key in cast(Any, self._duck))
-            else default
-        )
+        return cast(Any, self._duck)[key] if self.contains(key) else default
 
 
 def read_state(ctx: object | None) -> StateView:
     """Read context.state fail-closed: only ctx=None is empty; corrupted contexts raise."""
-    if ctx is None:
-        return StateView(MappingProxyType({}))
-    if isinstance(ctx, Mapping):
-        return StateView(cast(Mapping[str, object], ctx))
+    if ctx is None or isinstance(ctx, Mapping):
+        return StateView(MappingProxyType({}) if ctx is None else cast(Mapping[str, object], ctx))
     if not hasattr(ctx, "state"):
         raise AdkCallbackError(f"Corrupted context missing .state ({type(ctx).__name__})")
     if (raw := cast(object, cast(Any, ctx).state)) is None:
@@ -99,17 +90,15 @@ def read_state(ctx: object | None) -> StateView:
         if not isinstance(data := td(), Mapping):
             raise AdkCallbackError(f"State.to_dict() must return Mapping, got {type(data)}")
         return StateView(cast(Mapping[str, object], data))
-    if all(hasattr(raw, a) for a in ("__contains__", "__getitem__", "get")) and callable(raw.get):  # type: ignore[attr-defined]
+    if all(hasattr(raw, a) for a in ("__contains__", "__getitem__")) and callable(
+        getattr(raw, "get", None)
+    ):
         return StateView(None, duck=raw)
     raise AdkCallbackError(f"Unsupported context.state type: {type(raw).__name__}")
 
 
 def get_opt(obj: object, *keys: str) -> object:
-    for k in keys:
-        ok, v = get_field(obj, k)
-        if ok and v is not None:
-            return v
-    return None
+    return next((v for k in keys for ok, v in (get_field(obj, k),) if ok and v is not None), None)
 
 
 def get_field(obj: object, key: str) -> tuple[bool, object]:
@@ -123,7 +112,7 @@ def get_field(obj: object, key: str) -> tuple[bool, object]:
 
 def _lookup_field(sources: tuple[object, ...], *keys: str) -> object:
     saw_none = False
-    for src in sources:
+    for src in (s for s in sources if s is not None):
         for key in keys:
             present, val = get_field(src, key)
             if present and val is not None:
@@ -137,8 +126,7 @@ def exc_detail(exc: Exception) -> str:
 
 
 def _num(val: object, name: str, *, is_int: bool = False) -> float | int:
-    bad = isinstance(val, bool) or (is_int and not isinstance(val, int))
-    if bad or not isinstance(val, (int, float)):
+    if isinstance(val, bool) or not isinstance(val, int if is_int else (int, float)):
         raise AdkTelemetryError(f"Invalid telemetry {name!r}")
     if is_int:
         if val < 0:
@@ -200,29 +188,26 @@ def extract_tool_calls(resp: object) -> tuple[m.ToolCall, ...]:
     if isinstance(rc := get_opt(resp, "tool_calls"), Sequence) and not isinstance(rc, (str, bytes)):
         try:
             for it in cast(Sequence[object], rc):
-                call = it if isinstance(it, m.ToolCall) else m.ToolCall.model_validate(it)
-                if call not in calls:
-                    calls.append(call)
+                c = it if isinstance(it, m.ToolCall) else m.ToolCall.model_validate(it)
+                if c not in calls:
+                    calls.append(c)
         except ValidationError as exc:
             raise AdkSchemaValidationError("Malformed tool_calls in llm_response") from exc
     parts = get_opt(get_opt(resp, "content"), "parts")
-    for part in (
-        cast(Sequence[object], parts)
-        if isinstance(parts, Sequence) and not isinstance(parts, (str, bytes))
-        else ()
-    ):
-        if (fn := get_opt(part, "function_call")) is None:
-            continue
-        fa = get_opt(fn, "args", "arguments")
-        try:
-            call = m.ToolCall(
-                name=cast(str, get_opt(fn, "name")),
-                arguments=cast(Mapping[str, Any], {} if fa is None else fa),
-            )
-        except (ValidationError, ValueError, TypeError) as exc:
-            raise AdkSchemaValidationError("Malformed function_call in llm_response") from exc
-        if call not in calls:
-            calls.append(call)
+    if isinstance(parts, Sequence) and not isinstance(parts, (str, bytes)):
+        for part in cast(Sequence[object], parts):
+            if (fn := get_opt(part, "function_call")) is None:
+                continue
+            fa = get_opt(fn, "args", "arguments")
+            try:
+                c = m.ToolCall(
+                    name=cast(str, get_opt(fn, "name")),
+                    arguments=cast(Mapping[str, Any], {} if fa is None else fa),
+                )
+            except (ValidationError, ValueError, TypeError) as exc:
+                raise AdkSchemaValidationError("Malformed function_call in llm_response") from exc
+            if c not in calls:
+                calls.append(c)
     return tuple(calls)
 
 
@@ -239,6 +224,12 @@ def _resolve_tok(
     return 0
 
 
+def _req_zero(strict: bool, name: str) -> float:
+    if strict:
+        raise AdkTelemetryError(f"Missing numeric telemetry {name!r}")
+    return 0.0
+
+
 def extract_telemetry(
     resp: object,
     st: StateView,
@@ -249,43 +240,37 @@ def extract_telemetry(
     strict: bool = False,
 ) -> dict[str, Any]:
     usage, custom = get_opt(resp, "usage_metadata"), get_opt(resp, "custom_metadata")
-    ds = tuple(s for s in (resp, custom, st) if s is not None)
-    als = tuple(s for s in (resp, usage, custom, st) if s is not None)
+    ds, als = (resp, custom, st), (resp, usage, custom, st)
     in_tok = _resolve_tok(ds, usage, "input_tokens", "prompt_token_count", strict=strict)
     out_tok = _resolve_tok(ds, usage, "output_tokens", "candidates_token_count", strict=strict)
-    lat_r = _lookup_field(als, "latency_ms")
-    cost_r = _lookup_field(als, "estimated_cost_usd")
-    ret_r = _lookup_field(als, "retries")
+    lat_r, cost_r, ret_r = (
+        _lookup_field(als, k) for k in ("latency_ms", "estimated_cost_usd", "retries")
+    )
     if lat_r is not UNSET:
-        latency_ms = float(_num(lat_r, "latency_ms"))
+        lat = float(_num(lat_r, "latency_ms"))
     elif start_ts is not None:
-        latency_ms = round(max(0.0, (time.monotonic() - start_ts) * 1000.0), 10)
-    elif strict:
-        raise AdkTelemetryError("Missing numeric telemetry 'latency_ms'")
+        lat = round(max(0.0, (time.monotonic() - start_ts) * 1000.0), 10)
     else:
-        latency_ms = 0.0
+        lat = _req_zero(strict, "latency_ms")
     if cost_r is not UNSET:
-        cost_usd = float(_num(cost_r, "estimated_cost_usd"))
+        cost = float(_num(cost_r, "estimated_cost_usd"))
     elif pricing is not None and tier in pricing:
         ir = float(_num(pricing[tier][0], "pricing_input_rate"))
         or_ = float(_num(pricing[tier][1], "pricing_output_rate"))
         try:
-            cost_usd = round((in_tok * ir + out_tok * or_) / 1_000_000.0, 10)
+            cost = round((in_tok * ir + out_tok * or_) / 1_000_000.0, 10)
         except OverflowError as exc:
             raise AdkTelemetryError("Overflow computing 'estimated_cost_usd'") from exc
-        if not math.isfinite(cost_usd):
+        if not math.isfinite(cost):
             raise AdkTelemetryError("Non-finite computed 'estimated_cost_usd'")
-    elif strict:
-        raise AdkTelemetryError("Missing numeric telemetry 'estimated_cost_usd'")
     else:
-        cost_usd = 0.0
-    retries = 0 if ret_r is UNSET else int(_num(ret_r, "retries", is_int=True))
+        cost = _req_zero(strict, "estimated_cost_usd")
     return {
-        "latency_ms": latency_ms,
+        "latency_ms": lat,
         "input_tokens": in_tok,
         "output_tokens": out_tok,
-        "estimated_cost_usd": cost_usd,
-        "retries": retries,
+        "estimated_cost_usd": cost,
+        "retries": 0 if ret_r is UNSET else int(_num(ret_r, "retries", is_int=True)),
     }
 
 
@@ -300,10 +285,8 @@ def normalize_stage_defaults(
         raise AdkCallbackError(f"agent_stage_map must be Mapping, got {type(agent_stage_map)}")
     norm: dict[str, m.Stage] = {}
     for rk, rs in agent_stage_map.items():
-        if not isinstance(rk, str) or not rk.strip():  # pyright: ignore[reportUnnecessaryIsInstance]
-            raise AdkCallbackError("agent_stage_map keys must be non-empty strings")
-        if not isinstance(rs, m.Stage):  # pyright: ignore[reportUnnecessaryIsInstance]
-            raise AdkCallbackError(f"agent_stage_map[{rk!r}] must be Stage, got {type(rs)}")
+        if not isinstance(rk, str) or not rk.strip() or not isinstance(rs, m.Stage):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise AdkCallbackError(f"Invalid agent_stage_map entry: {rk!r} -> {rs!r}")
         if (key := rk.strip()) in norm:
             raise AdkCallbackError(f"Duplicate agent_stage_map key after stripping: {key!r}")
         norm[key] = rs
@@ -324,34 +307,29 @@ def resolve_stage_and_tier(
     default_stage: m.Stage | None = None,
     agent_stage_map: Mapping[str, m.Stage] | None = None,
 ) -> tuple[m.Stage, m.Tier]:
-    if st.contains("stage"):
-        rs, stage = st.get("stage"), _parse_stage(st.get("stage"))
-    elif (cs := get_opt(ctx, "stage")) is not None:
-        rs, stage = cs, _parse_stage(cs)
+    rs = st.get("stage") if st.contains("stage") else get_opt(ctx, "stage")
+    if st.contains("stage") or rs is not None:
+        stage = _parse_stage(rs)
+    elif isinstance(rs := get_opt(ctx, "agent_name"), str):
+        nm = rs.strip()
+        mp = agent_stage_map.get(nm) if agent_stage_map else None
+        stage = mp or _STAGES.get(nm.lower()) or default_stage
     else:
-        rs = get_opt(ctx, "agent_name")
-        if isinstance(rs, str):
-            nm = rs.strip()
-            mapped = agent_stage_map.get(nm) if agent_stage_map else None
-            stage = mapped or _STAGES.get(nm.lower()) or default_stage
-        else:
-            stage = default_stage if rs is None else None
+        stage = default_stage if rs is None else None
     if stage is None:
         raise AdkCallbackError(f"Cannot resolve valid Stage ({rs!r})")
     rt = st.get("tier") if st.contains("tier") else get_opt(ctx, "tier")
-    if rt is None:
-        resolved = _TIERS.get(stage, m.Tier.BALANCED)
-    elif isinstance(rt, m.Tier):
-        resolved = rt
+    if rt is None or isinstance(rt, m.Tier):
+        t = _TIERS.get(stage, m.Tier.BALANCED) if rt is None else rt
     elif isinstance(rt, str):
         try:
-            resolved = m.Tier(rt.strip().lower())
+            t = m.Tier(rt.strip().lower())
         except ValueError as exc:
             raise AdkCallbackError(f"Invalid Tier value: {rt!r}") from exc
     else:
         raise AdkCallbackError(f"Invalid Tier type: {type(rt).__name__}")
-    resolved = m.Tier.BALANCED if stage is m.Stage.VERIFY and resolved is m.Tier.FAST else resolved
-    return stage, (force_tier if force_tier is not None else resolved)
+    t = m.Tier.BALANCED if stage is m.Stage.VERIFY and t is m.Tier.FAST else t
+    return stage, (force_tier if force_tier is not None else t)
 
 
 def resolve_tool_inputs(
