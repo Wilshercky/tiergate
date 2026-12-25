@@ -42,6 +42,7 @@ from tiergate import (
     load_cassette,
     load_scenario_pack,
 )
+from tiergate.cassette import cassette_entry_profile
 from tiergate.context import ScenarioContext, extract_scenario_contexts
 from tiergate.genai_client import (
     DEFAULT_MAX_OUTPUT_TOKENS,
@@ -79,12 +80,11 @@ RECORDING_PROFILES: tuple[AblationProfile, ...] = (
     AblationProfile.V1_SCHEMA_RETRY,
     AblationProfile.V3_VERIFY_ESCALATE,
 )
-# Record V5 before V4 so shared Plan payload keys store typed subtasks first; V4 ignores subtasks.
 V2_RECORDING_PROFILES: tuple[AblationProfile, ...] = (
     AblationProfile.V1_SCHEMA_RETRY,
     AblationProfile.V3_VERIFY_ESCALATE,
-    AblationProfile.V5_TASK_GRAPH,
     AblationProfile.V4_CONTEXT_GUARD,
+    AblationProfile.V5_TASK_GRAPH,
 )
 
 
@@ -348,7 +348,7 @@ def estimate_dry_run(
     )
 
 
-type _EntryKey = tuple[str, Stage, Tier, str, str]
+type _EntryKey = tuple[str, Stage, Tier, str, str, str | None]
 type _RecordedStatus = Literal["missing", "succeeded", "failed"]
 
 
@@ -373,6 +373,7 @@ def _probe_recorded_run(
                     request.tier,
                     request.model_id,
                     compute_payload_hash(request.payload),
+                    cassette_entry_profile(request),
                 )
             )
             return replay.invoke(request)
@@ -456,6 +457,7 @@ def record_ledger(
                             e.tier,
                             e.model_id,
                             e.payload_hash or "",
+                            e.profile,
                         )
                         in keys
                     )

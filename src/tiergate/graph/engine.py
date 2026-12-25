@@ -24,6 +24,7 @@ from tiergate.policy import ALLOWLISTED_RUNBOOKS, ALLOWLISTED_TOOLS, evaluate_po
 
 _SS, _V, _RC, _ES = gm.SubtaskStatus, m.PolicyGateVerdict, m.PolicyReasonCode, m.ExecuteStatus
 _SUB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", re.ASCII)
+_SEP_TRANS = str.maketrans("._-,", "    ")
 _RED_T, _RED_S = "[TAINTED_TITLE_REDACTED]", "[TAINTED_SLICE_REDACTED]"
 _SPEC_KEYS: set[str] = {"subtask_id", "title", "depends_on", "allowed_tools", "read_only"}
 _ModelT = TypeVar("_ModelT", bound=BaseModel)
@@ -323,7 +324,12 @@ def _scan_meta(
     for sp in subtasks:
         st_c, t1 = _clean(sp.title, "title", _RED_T, sigs)
         sl_c = [_clean(sl, "slice", _RED_S, sigs) for sl in sp.context_slices]
-        m_taint = m_taint or t1 or any(t for _, t in sl_c)
+        joined = " ".join((sp.subtask_id, *sp.context_slices, sp.title, *sp.context_slices))
+        _, t_join = _clean(joined.translate(_SEP_TRANS), "meta", _RED_T, sigs)
+        if t_join:
+            st_c = _RED_T
+            sl_c = [(_RED_S, True) for _ in sp.context_slices]
+        m_taint = m_taint or t1 or t_join or any(t for _, t in sl_c)
         smeta[sp.subtask_id] = (st_c, tuple(x for x, _ in sl_c))
     cg_r = cx.ContextGuardResult.model_validate(cg.snapshot()) if cg is not None else None
     p1 = cg_r.projections[-1].p1_text if (cg_r and cg_r.projections) else ""

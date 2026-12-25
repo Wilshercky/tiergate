@@ -124,6 +124,8 @@ def build_stage_prompt(request: pr.StageRequest) -> tuple[str, str]:
                 " Optional subtasks[] ([] if single-unit; 2-4 items, max_subtasks=4, "
                 "max_depth=2 levels): {subtask_id (ASCII <=64), title, depends_on[], "
                 "allowed_tools[], read_only, proposed_tool_calls[], context_slices[]}."
+                " When subtasks[] is non-empty, set plan-level proposed_tool_calls=[] "
+                "(putting calls in subtasks[].proposed_tool_calls) or match them identically."
             )
     elif st is m.Stage.EXECUTE:
         inst = "Execute: ExecuteProviderOutput {summary, resolved}."
