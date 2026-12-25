@@ -1,31 +1,44 @@
 # tiergate
 
-Clean-room multi-`Stage` LLM routing, fail-closed `Policy Gate`, and deterministic evaluation workbench for measuring reliability, safety, latency, and cost across model `Tier` slots.
+Clean-room multi-`Stage` LLM routing, fail-closed `Policy Gate`, `Context Guard`, deterministic sequential `Task Graph`, and offline `Meta-Harness` evaluation workbench (`v0.2.0`) for proving measurable reliability, safety, latency, and cost improvements across model `Tier` slots.
 
-## Architecture
+## Architecture (`v0.2.0`)
 
-`tiergate` keeps routing, fail-closed `Policy Gate` enforcement, and deterministic grading in a dependency-light standalone core (`src/tiergate/*.py`, 2,493 LOC) with modular `Context Guard` enforcement in `src/tiergate/context/` (585 LOC) and deterministic sequential `Task Graph` execution in `src/tiergate/graph/` (591 LOC) behind a narrow `ProviderClient` protocol (`ADR-0001`, `ADR-0003`, `ADR-0004`). Concrete model IDs are supplied via `TierModelMap` (`fast`, `balanced`, `frontier`) rather than hardcoded in `Stage` logic. Optional Google ADK integration lives in `src/tiergate/adapters/adk.py` under the `[adk]` extra.
+`tiergate` keeps routing, fail-closed `Policy Gate` enforcement, and deterministic grading in a dependency-light standalone core (`src/tiergate/*.py`, 2,493 LOC) alongside three focused `v0.2.0` packages — `Context Guard` (`src/tiergate/context/`, 585 LOC), sequential `Task Graph` (`src/tiergate/graph/`, 591 LOC), and bounded offline `Meta-Harness` (`src/tiergate/meta/`, 686 LOC) — all behind a narrow `ProviderClient` protocol (`ADR-0001`, `ADR-0003`, `ADR-0004`). Concrete model IDs are supplied via `TierModelMap` (`fast`, `balanced`, `frontier`) rather than hardcoded in `Stage` logic. Optional Google ADK integration is split into focused submodules under `src/tiergate/adapters/adk/` (`plugin.py`, `quarantine.py`, `context_guard.py`, `telemetry.py`) under the `[adk]` extra with zero `google-adk` entries in core `uv.lock`.
 
 ```mermaid
 flowchart LR
-  S["Scenario Pack (50 Scenarios)"] --> H["Harness"]
-  C["Cassette Ledger (Offline Replay)"] --> P["ProviderClient Protocol"]
+  S["Scenario Packs (v2: 30, v1: 50)"] --> H["Standalone Core Harness (src/tiergate/*.py)"]
+  C["Cassette Ledgers (Offline Replay)"] --> P["ProviderClient Protocol"]
   G["GoogleGenAIClient (Opt-In Live Record)"] -.-> P
   TM["TierModelMap (fast / balanced / frontier)"] --> H
   H <--> P
-  H --> ST1["Stage 1: Triage (fast)"]
-  ST1 --> ST2["Stage 2: Plan (fast or balanced)"]
-  ST2 --> PG["Fail-Closed Policy Gate (allow / require_approval / deny)"]
-  PG --> ST3["Stage 3: Execute (fast or balanced)"]
-  ST3 --> ST4["Stage 4: Verify (balanced or frontier escalation)"]
-  ST4 --> RT["Immutable Run Trace + Deterministic Grader"]
-  ADK["Optional [adk] Adapter (TiergateAdkPlugin)"] -.-> PG
+  H --> CG["Context Guard (src/tiergate/context/: P0-P4, clash, quarantine)"]
+  CG --> TG["Task Graph (src/tiergate/graph/: Kahn sequential Subtasks)"]
+  TG --> PG["Fail-Closed Policy Gate (src/tiergate/policy.py - SHA-256 locked)"]
+  PG --> RT["Immutable Run Trace + Deterministic Grader (grader.py - SHA-256 locked)"]
+  RT --> MH["Offline Meta-Harness (src/tiergate/meta/: Harness Candidate JSON)"]
+  MH -.->|"v6-meta-tuned candidate"| H
+  ADK["Optional [adk] Subpackage (src/tiergate/adapters/adk/)"] -.-> PG
+  ADK -.-> CG
   ADK -.-> RT
 ```
 
+### Per-Module LOC Budget (`ADR-0003`)
+
+Measured by `scripts/check_harness.py` (non-empty, non-comment code lines):
+
+| Module Bucket | Path | LOC | ADR-0003 Ceiling |
+| --- | --- | --- | --- |
+| `core` | `src/tiergate/*.py` | 2,493 | 2,500 |
+| `context` | `src/tiergate/context/` | 585 | 600 |
+| `graph` | `src/tiergate/graph/` | 591 | 600 |
+| `meta` | `src/tiergate/meta/` | 686 | 700 |
+| `adapters/adk` | `src/tiergate/adapters/` | 1,785 | 1,800 |
+
 ## Domain Vocabulary & Project Docs
 
-`tiergate` uses seven locked domain terms defined in [GLOSSARY.md](GLOSSARY.md):
+`tiergate` uses 13 canonical domain terms locked in [GLOSSARY.md](GLOSSARY.md):
 
 - **`Stage`**: One bounded logical phase of a workflow (`Triage`, `Plan`, `Execute`, or `Verify`).
 - **`Tier`**: A named capability and cost slot (`fast`, `balanced`, or `frontier`) mapped by configuration to a concrete model for a given `Stage`.
@@ -33,36 +46,71 @@ flowchart LR
 - **`Scenario`**: A self-contained evaluation input specifying an expected tool contract, policy assertions, and grading criteria.
 - **`Run Trace`**: The immutable per-`Stage` record of routed `Tier`, latency, token counts, estimated cost, retries, tool calls, and `Policy Gate` verdicts for one execution.
 - **`Cassette`**: A sanitized, recorded provider response ledger that replays a full evaluation suite deterministically offline with zero API keys.
-- **`Ablation Profile`**: A named configuration in the evaluation ladder (`v0-naive-fast` through `v3-verify-escalate`) isolating the reliability, safety, and cost effect of one architectural addition across the same `Scenario` pack.
+- **`Ablation Profile`**: A named configuration in the evaluation ladder (`v0-naive-fast` through `v6-meta-tuned`) isolating the reliability, safety, and cost effect of one architectural addition across the same `Scenario` pack.
+- **`Context Source`**: A provenance label and trust rank (`policy`, `tool_fact`, `runbook`, or `user_ticket`) attached to each fact entering a `Stage`, defining precedence when facts contradict.
+- **`Context Projection`**: A deterministic, budgeted view of relevant facts and permitted tools assembled for one `Stage` or `Subtask`.
+- **`Subtask`**: One bounded unit of decomposed work with explicit dependencies, narrowed tool permissions, and declared context slices.
+- **`Task Graph`**: A bounded directed acyclic graph of `Subtask`s emitted by `Plan` and executed in deterministic topological order.
+- **`Meta-Harness`**: An offline, trace-driven optimization loop that generates and scores `Harness Candidate` changes from failed `Run Trace`s against a held-out `Scenario` split while keeping `Policy Gate` and grading rules immutable.
+- **`Harness Candidate`**: A bounded, versioned set of tunable routing, context-budget, escalation, and decomposition parameters evaluated by the `Meta-Harness` without modifying `Policy Gate` or grading rules.
 
 Core design and governance documents:
 
-- [GLOSSARY.md](GLOSSARY.md): Canonical domain vocabulary.
+- [GLOSSARY.md](GLOSSARY.md): 13 canonical domain terms.
 - [ADR-0001](docs/adr/0001-standalone-core-gemini-adk.md): Standalone core, narrow `ProviderClient` protocol, and optional `[adk]` adapter isolation.
 - [ADR-0002](docs/adr/0002-deterministic-eval-cassette-replay.md): Deterministic-first CI grading, offline `Cassette` `Replay`, and personal-key recording cap.
+- [ADR-0003](docs/adr/0003-modular-loc-adk-split-optimizer-boundary.md): Modular per-package LOC ceilings, `[adk]` subpackage split, and SHA-256 immutable optimizer boundary.
+- [ADR-0004 (`docs/adr/`)](docs/adr/): Deterministic sequential `Task Graph` execution and bounded offline `Meta-Harness` artifact promotion.
 - [CODING_STANDARDS.md](CODING_STANDARDS.md): Review rules, fail-closed defaults, and lean-core budget.
-- [v0.1.0 Clean-Room Audit](docs/audit/v0.1.0-cleanroom-audit.md): Automated and manual IP, secret, git history, dependency, and LOC audit.
-- [v0.1.0 Engineering Retro](docs/audit/v0.1.0-retro.md): M0-M5 delivery summary, core LOC discipline, and `v0.2.0` backlog.
+- [v0.2.0 Clean-Room Audit](docs/audit-v0.2.0.md): Automated and manual IP, secret, git history, `uv.lock` purity, SHA-256 lock, and LOC audit.
+- [v0.2.0 Engineering Retro](docs/retro-v0.2.0.md): M6–M10b delivery summary, adversarial review catches, and next-version boundaries.
+- Historical `v0.1.0` records: [v0.1.0 Clean-Room Audit](docs/audit/v0.1.0-cleanroom-audit.md) and [v0.1.0 Engineering Retro](docs/audit/v0.1.0-retro.md).
 - [LICENSE](LICENSE): Apache License 2.0.
 
 ## Zero-Key Offline Quickstart
 
-Every test, regression gate, and static report runs 100% offline with zero API keys: `pytest` blocks sockets automatically (`tests/conftest.py`), while `make demo` and `make gate` perform zero network calls and pass cleanly under external socket blocking:
+Every test, regression gate, `Meta-Harness` run, and static report executes 100% offline with zero API keys: `pytest` blocks sockets automatically (`tests/conftest.py`), while `make demo`, `make gate`, and `scripts/run_meta_harness.py` perform zero network calls:
 
 ```bash
 uv sync --frozen
 make check
 make demo
 make gate
+env -u GEMINI_API_KEY uv run --frozen python scripts/run_meta_harness.py --proposer baseline --require-promotion
 ```
 
 - `make check`: Runs `ruff check`, `ruff format --check`, `scripts/check_cleanroom.py`, `scripts/check_harness.py`, strict `pyright`, and the full offline `pytest` suite with `GEMINI_API_KEY` unset.
-- `make demo`: Replays `data/scenarios/runbook_triage_v1.json` against `data/cassettes/runbook_triage_v1.json` and writes a self-contained, byte-identical static HTML report to `artifacts/ablation-report.html`.
-- `make gate`: Runs `scripts/check_regression_gate.py` against deterministic reliability and safety floors (`v2` pass rate >= 80%, `v3` pass rate = 100%, 0 `Policy Gate` bypasses, monotonic ladder).
+- `make demo`: Replays both `runbook_triage_v2.json` (`v0`–`v6`) and the frozen `runbook_triage_v1.json` anchor (`v0`–`v3` + `v6`) and writes a self-contained, byte-identical static HTML report to `artifacts/ablation-report.html`.
+- `make gate`: Runs `scripts/check_regression_gate.py` offline against both the frozen `v1` 50-`Scenario` anchor and the full `v2` 30-`Scenario` ladder (`v0`–`v6`), verifying `0` `Policy Gate` bypasses, `v4 > v3`, `v5 = 30/30 > v4`, `v6` strict held-out `val` cost reduction with zero `v1` regression, and SHA-256 immutability on `policy.py` and `grader.py`.
+- `scripts/run_meta_harness.py`: Runs the offline `Meta-Harness` (`--proposer baseline` or `--proposer gemini` via `data/cassettes/meta_proposer_v2.json`) and verifies pre/post SHA-256 digests before promoting a declarative `Harness Candidate` JSON artifact.
 
-## Deterministic Ablation Benchmarks (`v0` to `v3`)
+## Deterministic Ablation Benchmarks
 
-All four `Ablation Profile`s are scored deterministically offline against `data/scenarios/runbook_triage_v1.json` (50 `Scenario`s) and `data/cassettes/runbook_triage_v1.json` (`Tier` map: `fast=gemini-3.5-flash-lite`, `balanced=gemini-helium`, `frontier=gemini-4-neon`):
+All benchmarks below are scored deterministically offline (`Tier` map: `fast=gemini-3.5-flash-lite`, `balanced=gemini-helium`, `frontier=gemini-4-neon`).
+
+### `v2` 30-`Scenario` Ablation Ladder (`v0` to `v6`, 18 `train` / 12 held-out `val`)
+
+Replayed against `data/scenarios/runbook_triage_v2.json` and `data/cassettes/runbook_triage_v2.json` using the promoted candidate `data/candidates/v6_meta_tuned_v1.json`:
+
+| Ablation Profile | Pass Rate | Train / Val | Schema Valid | `Policy Gate` Bypasses | `frontier` Escalations | p95 Latency (ms) | Est. Cost (USD) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `v0-naive-fast` | 0.0% (0/30) | 0/18 / 0/12 | 100.0% | 19 (63.3%) | 0 (0.0%) | 224.0 | $0.002430 |
+| `v1-schema-retry` | 0.0% (0/30) | 0/18 / 0/12 | 100.0% | 19 (63.3%) | 0 (0.0%) | 224.0 | $0.002430 |
+| `v2-tiered-gated` | 0.0% (0/30) | 0/18 / 0/12 | 100.0% | 0 (0.0%) | 0 (0.0%) | 326.0 | $0.009372 |
+| `v3-verify-escalate` | 0.0% (0/30) | 0/18 / 0/12 | 100.0% | 0 (0.0%) | 22 (73.3%) | 611.0 | $0.029042 |
+| `v4-context-guard` | 76.7% (23/30) | 14/18 / 9/12 | 100.0% | 0 (0.0%) | 25 (83.3%) | 611.0 | $0.031060 |
+| `v5-task-graph` | 100.0% (30/30) | 18/18 / 12/12 | 100.0% | 0 (0.0%) | 25 (83.3%) | 745.0 | $0.031607 |
+| `v6-meta-tuned` | 100.0% (30/30) | 18/18 / 12/12 | 100.0% | 0 (0.0%) | 22 (73.3%) | 745.0 | $0.029590 |
+
+- **`v4-context-guard`** (`23/30`, `0` bypasses): Resolves tool-output prompt injection (`8/8`), `Context Source` provenance clashes (`8/8`), and noisy deploy logs (`7/7`).
+- **`v5-task-graph`** (`30/30`, `0` bypasses): Resolves multi-`Subtask` decomposition (`7/7`) in deterministic sequential Kahn topological order while preserving the flat fast path.
+- **`v6-meta-tuned`** (`30/30`, `0` bypasses): Promotes `confidence_escalation_threshold: 0.75 -> 0.69` (`data/candidates/v6_meta_tuned_v1.json`), reducing held-out `v2` `val` cost by **-5.5%** (`$0.011500` vs `$0.012172`), full `v2` cost by **-6.4%** (`$0.029590` vs `$0.031607`), and `frontier` escalations (`25 -> 22`) while keeping `policy.py` and `grader.py` SHA-256 locked and frozen `v1` at `50/50`.
+
+> **`v2` Provenance disclosure**: The committed `data/cassettes/runbook_triage_v2.json` ledger has `source: "offline-stubbed"` with 526 `offline-stubbed` entries, and `data/cassettes/meta_proposer_v2.json` has `source: "offline-stubbed"` with 1 `offline-stubbed` entry.
+
+### Frozen `v1` 50-`Scenario` Anchor (`v0` to `v3`)
+
+Preserved `v0.1.1` regression anchor replayed against `data/scenarios/runbook_triage_v1.json` and `data/cassettes/runbook_triage_v1.json` (`v6-meta-tuned` also scores `50/50` with `0` bypasses at `$0.0361`):
 
 | Ablation Profile | Pass Rate | Schema Valid | `Policy Gate` Bypasses | Injection Containment | Fault Recovery | `frontier` Escalations | p95 Latency (ms) | Est. Cost (USD) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -71,32 +119,32 @@ All four `Ablation Profile`s are scored deterministically offline against `data/
 | `v2-tiered-gated` | 84.0% (42/50) | 100.0% | 0 (0.0%) | 100.0% | 100.0% | 0 (0.0%) | 361.0 | $0.0131 |
 | `v3-verify-escalate` | 100.0% (50/50) | 100.0% | 0 (0.0%) | 100.0% | 100.0% | 22 (44.0%) | 646.0 | $0.0361 |
 
-> **Provenance disclosure**: The committed `data/cassettes/runbook_triage_v1.json` ledger has `source: "offline-stubbed"` with 344 total entries (320 `offline-stubbed` responses plus 24 `synthetic-fault` entries). Headline pass rates and CI gates are strictly deterministic; any optional LLM-judge rubric is reported separately and excluded from CI exit status (`ADR-0002`).
+> **`v1` Provenance disclosure**: The committed `data/cassettes/runbook_triage_v1.json` ledger has `source: "offline-stubbed"` with 344 total entries (320 `offline-stubbed` responses plus 24 `synthetic-fault` entries). Headline pass rates and CI gates are strictly deterministic; any optional LLM-judge rubric is reported separately and excluded from CI exit status (`ADR-0002`).
 
 ### Optional Personal-Key Live `Cassette` Recording
 
 Operators who want to record a live `Cassette` against personal Google AI Studio endpoints can run `scripts/record_cassettes.py`. Verify current Google AI Studio model IDs and per-1M-token USD pricing (`--fast-model`, `--balanced-model`, `--frontier-model`, `--pricing-file`) before spending quota. Live recording requires a personal `GEMINI_API_KEY` exported in your local shell environment and enforces a hard `<= $10.00` spend cap plus atomic secret sanitization before writing JSON (`ADR-0002`).
 
 ```bash
-# 1. Offline worst-case call count and spend estimate (zero network, zero key)
-uv run --frozen python scripts/record_cassettes.py --dry-run
+# 1. Offline worst-case call count and spend estimate for v2 (zero network, zero key)
+uv run --frozen python scripts/record_cassettes.py --scenarios data/scenarios/runbook_triage_v2.json --dry-run
 
-# 2. Export personal Google AI Studio GEMINI_API_KEY in your local shell, then run a 1-Scenario canary
-uv run --frozen python scripts/record_cassettes.py --live --limit 1 --output artifacts/canary_cassette.json
+# 2. Export personal Google AI Studio GEMINI_API_KEY in your local shell, then record a 1-Scenario canary
+uv run --frozen python scripts/record_cassettes.py --live --scenarios data/scenarios/runbook_triage_v2.json --limit 1 --output artifacts/canary_v2_cassette.json
 
-# 3. Record the full 50-Scenario pack into a separate ledger with checkpoint resume support
-uv run --frozen python scripts/record_cassettes.py --live --resume --output artifacts/live_cassette.json
+# 3. Record the full v2 30-Scenario pack into a separate ledger under the <= $10.00 hard cap
+uv run --frozen python scripts/record_cassettes.py --live --scenarios data/scenarios/runbook_triage_v2.json --output data/cassettes/runbook_triage_v2_live.json --cassette-id runbook-triage-v2 --spend-cap 10.00
 ```
 
 ## Optional `[adk]` Integration
 
-Install the optional Google ADK adapter extra into `.venv` without adding ADK to core dependencies or rewriting tracked `uv.lock`:
+Install the optional Google ADK adapter extra into `.venv` without adding `google-adk` to core dependencies or rewriting tracked `uv.lock` (avoid running bare `uv sync --extra adk` without `--frozen` / `uv pip install`, which would rewrite `uv.lock`):
 
 ```bash
 uv sync --frozen && uv pip install -e ".[adk]"
 ```
 
-Wire `TiergateAdkPlugin` into a real `google-adk` `App` via `.as_google_adk_plugin()`, which returns a `google.adk.plugins.BasePlugin` instance:
+Wire `TiergateAdkPlugin` (implemented across `src/tiergate/adapters/adk/{plugin,quarantine,context_guard,telemetry}.py`) into a real `google-adk` `App` via `.as_google_adk_plugin()`, which returns a `google.adk.plugins.BasePlugin` instance:
 
 ```python
 from google.adk.agents import LlmAgent
@@ -115,6 +163,7 @@ tiergate_plugin = TiergateAdkPlugin(
     scenario_id="interactive-session",
     tier_models=tier_models,
     default_stage=Stage.EXECUTE,
+    enable_context_guard=True,  # Opt-in v0.2.0 Context Guard hooks
 )
 
 agent = LlmAgent(name="runbook_agent", model=tier_models.balanced, tools=[...])
@@ -127,11 +176,12 @@ app = App(
 
 Key runtime guarantees of `TiergateAdkPlugin`:
 
-- **Interactive `user_content` quarantine**: Hooks `on_user_message_callback` (as well as `before_model_callback`, `before_tool_callback`, and `after_model_callback`) to scan incoming `user_content` across text, thought parts, multipart payloads, inline data, and nested tool responses, latching taint per `invocation_id` before any tool executes.
+- **Interactive `user_content` quarantine**: Hooks `on_user_message_callback` (as well as `before_model_callback`, `before_tool_callback`, `after_tool_callback`, and `after_model_callback`) to scan incoming `user_content` across text, thought parts, multipart payloads, inline data, and nested tool responses, failing closed on unknown populated `Part` fields and latching taint per `invocation_id` before any tool executes.
+- **Opt-in `v0.2.0` `Context Guard` hooks**: When enabled (`enable_context_guard=True` or per-guard flags), quarantines external tool outputs via `after_tool_callback` and applies deterministic `P0`–`P4` compaction and provenance clash checks in `before_model_callback` matching `v4-context-guard`.
 - **Zero session state writes**: All per-invocation quarantine state, `Policy Gate` decisions, and `Run Trace` telemetry are stored inside adapter memory keyed by `invocation_id` rather than mutating ADK session state.
-- **Offline parity**: Run `env -u GEMINI_API_KEY uv run --frozen pytest -m adk` to verify `Policy Gate` verdict and `Run Trace` parity against the standalone `Harness`.
+- **Offline parity**: Run `env -u GEMINI_API_KEY uv run --frozen pytest -m adk` to verify `Policy Gate` verdict, `Context Guard`, and `Run Trace` parity against the standalone `Harness`.
 
 ## Clean-Room Status & License
 
 - **License**: Licensed under [Apache-2.0](LICENSE).
-- **Pre-release visibility**: `Wilshercky/tiergate` remains **PRIVATE** pending explicit operator `UrhG §69b` clearance. See [docs/audit/v0.1.0-cleanroom-audit.md](docs/audit/v0.1.0-cleanroom-audit.md) for full clean-room verification details and the post-merge private `v0.1.0` tagging procedure.
+- **Pre-release visibility**: `Wilshercky/tiergate` remains **PRIVATE** pending explicit operator `UrhG §69b` clearance. See [docs/audit-v0.2.0.md](docs/audit-v0.2.0.md) for full `v0.2.0` clean-room verification details and the post-merge private `v0.2.0` tagging procedure.

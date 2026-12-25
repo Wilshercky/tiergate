@@ -40,10 +40,10 @@ jobs:
       - name: Offline test suite (pytest)
         run: env -u GEMINI_API_KEY uv run --frozen pytest -q --tb=short
 
-      - name: Offline deterministic ablation regression gate
-        run: env -u GEMINI_API_KEY uv run --frozen python scripts/check_regression_gate.py
+      - name: Offline deterministic ablation regression gate (v1 anchor + v2 v0-v6 ladder)
+        run: env -u GEMINI_API_KEY uv run --frozen python scripts/check_regression_gate.py --scenarios data/scenarios/runbook_triage_v1.json --cassette data/cassettes/runbook_triage_v1.json --v2-scenarios data/scenarios/runbook_triage_v2.json --v2-cassette data/cassettes/runbook_triage_v2.json --candidate-artifact data/candidates/v6_meta_tuned_v1.json
 
-      - name: Offline demo HTML report smoke verification
+      - name: Offline demo HTML report smoke verification (v0-v6 + v1 anchor)
         run: |
-          env -u GEMINI_API_KEY uv run --frozen python scripts/ablation_report.py --html-out artifacts/ablation-report.html
+          env -u GEMINI_API_KEY uv run --frozen python scripts/ablation_report.py --scenarios data/scenarios/runbook_triage_v1.json --cassette data/cassettes/runbook_triage_v1.json --v2-scenarios data/scenarios/runbook_triage_v2.json --v2-cassette data/cassettes/runbook_triage_v2.json --audit-artifact data/candidates/v6_meta_tuned_audit_v1.json --html-out artifacts/ablation-report.html
           test -s artifacts/ablation-report.html
