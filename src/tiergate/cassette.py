@@ -13,8 +13,17 @@ from tiergate import models as m
 from tiergate import provider as pr
 
 type CassetteKey = tuple[str, m.Stage, m.Tier, str]
-type HashedCassetteKey = tuple[str, m.Stage, m.Tier, str, str]
+type HashedCassetteKey = tuple[str, m.Stage, m.Tier, str, str, str | None]
+type _EntryItem = pr.ProviderResponse | CassetteFault
 Sha256Hex = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+
+
+def cassette_entry_profile(request: pr.StageRequest) -> str | None:
+    """Return 'v5-task-graph' for v5 Plan requests (distinct live schema/prompt), else None."""
+    is_v5_plan = (
+        request.stage is m.Stage.PLAN and request.profile is m.AblationProfile.V5_TASK_GRAPH
+    )
+    return m.AblationProfile.V5_TASK_GRAPH.value if is_v5_plan else None
 
 
 def compute_payload_hash(payload: Mapping[str, m.JsonValue]) -> str:
@@ -57,6 +66,7 @@ class CassetteEntry(BaseModel):
     tier: m.Tier
     model_id: m.NonEmptyStr
     payload_hash: Sha256Hex | None = None
+    profile: m.NonEmptyStr | None = None
     provenance: m.NonEmptyStr | None = None
     response: pr.ProviderResponse | None = None
     fault: CassetteFault | None = None
@@ -85,29 +95,27 @@ class CassetteReplayClient:
 
     def __init__(self, cassette: Cassette) -> None:
         self._cid = cassette.cassette_id
-        self._hashed: dict[HashedCassetteKey, deque[pr.ProviderResponse | CassetteFault]] = {}
+        self._hashed: dict[HashedCassetteKey, deque[_EntryItem]] = {}
         self._hashed_bases: set[CassetteKey] = set()
-        self._legacy: dict[CassetteKey, deque[pr.ProviderResponse | CassetteFault]] = {}
+        self._legacy: dict[CassetteKey, deque[_EntryItem]] = {}
         for e in cassette.entries:
             base: CassetteKey = (e.scenario_id, e.stage, e.tier, e.model_id)
-            item: pr.ProviderResponse | CassetteFault = (
-                e.response if e.response is not None else e.fault  # type: ignore[assignment]
-            )
+            item: _EntryItem = e.response or e.fault  # type: ignore[assignment]
             if e.payload_hash is not None:
                 self._hashed_bases.add(base)
-                self._hashed.setdefault((*base, e.payload_hash), deque()).append(item)
+                self._hashed.setdefault((*base, e.payload_hash, e.profile), deque()).append(item)
             else:
                 self._legacy.setdefault(base, deque()).append(item)
 
     def invoke(self, request: pr.StageRequest) -> pr.ProviderResponse:
-        base: CassetteKey = (request.scenario_id, request.stage, request.tier, request.model_id)
-        target = (
-            f"scenario={request.scenario_id!r}, stage={request.stage.value!r}, "
-            f"tier={request.tier.value!r}, model_id={request.model_id!r}"
-        )
-        req_hash = compute_payload_hash(request.payload)
-        if (*base, req_hash) in self._hashed:
-            queue = self._hashed[(*base, req_hash)]
+        sc, st, tr, md = request.scenario_id, request.stage, request.tier, request.model_id
+        base: CassetteKey = (sc, st, tr, md)
+        target = f"scenario={sc!r}, stage={st.value!r}, tier={tr.value!r}, model_id={md!r}"
+        req_hash, prof = compute_payload_hash(request.payload), cassette_entry_profile(request)
+        p_key: HashedCassetteKey = (*base, req_hash, prof)
+        key = p_key if (prof is not None and p_key in self._hashed) else (*base, req_hash, None)
+        if key in self._hashed:
+            queue = self._hashed[key]
         elif base in self._hashed_bases:
             raise CassetteMissError(f"Cassette {self._cid!r} payload_hash mismatch for {target}")
         else:
@@ -120,10 +128,8 @@ class CassetteReplayClient:
         if isinstance(item, CassetteFault):
             if item.kind is FaultKind.HTTP_429:
                 raise pr.ProviderRateLimitError(item.message, latency_ms=item.latency_ms)
+            retry = True if item.retryable is None else item.retryable
             raise pr.ProviderMalformedJsonError(
-                item.message,
-                raw_text=item.raw_text,
-                latency_ms=item.latency_ms,
-                retryable=True if item.retryable is None else item.retryable,
+                item.message, raw_text=item.raw_text, latency_ms=item.latency_ms, retryable=retry
             )
         return item

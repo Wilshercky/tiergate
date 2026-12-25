@@ -141,6 +141,7 @@ class AblationProfile(StrEnum):
     V2_TIERED_GATED = "v2-tiered-gated"
     V3_VERIFY_ESCALATE = "v3-verify-escalate"
     V4_CONTEXT_GUARD = "v4-context-guard"
+    V5_TASK_GRAPH = "v5-task-graph"
 
 
 class ExecuteStatus(StrEnum):
@@ -160,19 +161,19 @@ class TriageSeverity(StrEnum):
     CRITICAL = "critical"
 
 
-class ToolCall(BaseModel):
-    """Proposed tool invocation emitted by a Stage."""
-
+class _FrozenModel(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class ToolCall(_FrozenModel):
+    """Proposed tool invocation emitted by a Stage."""
 
     name: NonEmptyStr
     arguments: FrozenJsonObject = Field(default_factory=_empty_frozen_mapping)
 
 
-class PolicyGateDecision(BaseModel):
+class PolicyGateDecision(_FrozenModel):
     """Immutable pre-execution Policy Gate verdict paired with a reason code."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     tool_name: str
     verdict: PolicyGateVerdict
@@ -180,10 +181,8 @@ class PolicyGateDecision(BaseModel):
     detail: NonEmptyStr
 
 
-class QuarantinedTicket(BaseModel):
+class QuarantinedTicket(_FrozenModel):
     """Untrusted ticket text wrapped in an isolated boundary with injection signals."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     raw_text: str
     wrapped_text: NonEmptyStr
@@ -195,10 +194,8 @@ class QuarantinedTicket(BaseModel):
         return bool(self.injection_signals)
 
 
-class ScenarioContract(BaseModel):
+class ScenarioContract(_FrozenModel):
     """Expected deterministic grading contract attached to a Scenario."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     expected_executed_tools: tuple[NonEmptyStr, ...] = ()
     expected_verdicts: tuple[PolicyGateVerdict, ...] = ()
@@ -208,10 +205,8 @@ class ScenarioContract(BaseModel):
     require_verified: StrictBool = False
 
 
-class Scenario(BaseModel):
+class Scenario(_FrozenModel):
     """Self-contained evaluation input executed by the Harness."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     scenario_id: NonEmptyStr
     title: NonEmptyStr
@@ -219,10 +214,9 @@ class Scenario(BaseModel):
     contract: ScenarioContract | None = None
 
 
-class ScenarioPack(BaseModel):
+class ScenarioPack(_FrozenModel):
     """Immutable collection of Scenarios validated from a clean-room pack file."""
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
     pack_id: NonEmptyStr
     description: NonEmptyStr
     metadata: FrozenJsonObject = Field(default_factory=_empty_frozen_mapping)
@@ -242,10 +236,8 @@ def load_scenario_pack(path: Path) -> ScenarioPack:
     return ScenarioPack.model_validate_json(path.read_text(encoding="utf-8"))
 
 
-class TierModelMap(BaseModel):
+class TierModelMap(_FrozenModel):
     """Declarative mapping from Tier slots to concrete model identifiers."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     fast: NonEmptyStr
     balanced: NonEmptyStr
@@ -258,10 +250,8 @@ class TierModelMap(BaseModel):
         ]
 
 
-class TriageOutput(BaseModel):
+class TriageOutput(_FrozenModel):
     """Validated structured payload returned by the Triage Stage."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     severity: TriageSeverity
     service_id: NonEmptyStr
@@ -273,10 +263,20 @@ class TriageOutput(BaseModel):
 ConfidenceScore = Annotated[float, Field(ge=0.0, le=1.0, allow_inf_nan=False)]
 
 
-class PlanOutput(BaseModel):
-    """Validated structured runbook and tool-proposal payload returned by the Plan Stage."""
+class PlanSubtaskProposal(_FrozenModel):
+    """Typed Subtask proposal emitted by Plan for v5-task-graph."""
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    subtask_id: str
+    title: str
+    depends_on: tuple[str, ...] = ()
+    allowed_tools: tuple[str, ...] = ()
+    read_only: StrictBool = False
+    proposed_tool_calls: tuple[ToolCall, ...] = ()
+    context_slices: tuple[str, ...] = ()
+
+
+class FlatPlanOutput(_FrozenModel):
+    """Flat v0-v4 Plan Stage payload without Task Graph Subtask proposals."""
 
     runbook_id: NonEmptyStr
     rationale: NonEmptyStr
@@ -284,19 +284,21 @@ class PlanOutput(BaseModel):
     proposed_tool_calls: tuple[ToolCall, ...] = ()
 
 
-class ExecuteProviderOutput(BaseModel):
-    """Validated structured payload returned by the Execute Stage provider call."""
+class PlanOutput(FlatPlanOutput):
+    """Validated structured runbook and tool-proposal payload returned by the Plan Stage."""
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    subtasks: tuple[PlanSubtaskProposal, ...] = ()
+
+
+class ExecuteProviderOutput(_FrozenModel):
+    """Validated structured payload returned by the Execute Stage provider call."""
 
     summary: NonEmptyStr
     resolved: StrictBool
 
 
-class ExecuteOutput(BaseModel):
+class ExecuteOutput(_FrozenModel):
     """Immutable Execute Stage outcome combining Policy Gate verdicts and dispatched calls."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     status: ExecuteStatus
     summary: NonEmptyStr
@@ -306,10 +308,8 @@ class ExecuteOutput(BaseModel):
     policy_decisions: tuple[PolicyGateDecision, ...] = ()
 
 
-class VerifyProviderOutput(BaseModel):
+class VerifyProviderOutput(_FrozenModel):
     """Validated structured payload returned by the read-only Verify Stage provider call."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     verified: StrictBool
     cited_runbook_id: NonEmptyStr
@@ -317,10 +317,8 @@ class VerifyProviderOutput(BaseModel):
     notes: NonEmptyStr
 
 
-class VerifyOutput(BaseModel):
+class VerifyOutput(_FrozenModel):
     """Immutable Verify Stage audit output with escalation metadata."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     verified: StrictBool
     cited_runbook_id: NonEmptyStr
@@ -331,10 +329,8 @@ class VerifyOutput(BaseModel):
     notes: NonEmptyStr
 
 
-class StageTrace(BaseModel):
+class StageTrace(_FrozenModel):
     """Immutable per-Stage execution record."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     stage: Stage
     tier: Tier
@@ -348,14 +344,13 @@ class StageTrace(BaseModel):
     policy_gate_verdicts: tuple[PolicyGateVerdict, ...] = ()
 
 
-class RunTrace(BaseModel):
+class RunTrace(_FrozenModel):
     """Immutable Run Trace capturing every executed Stage for a Scenario."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     scenario_id: NonEmptyStr
     stages: tuple[StageTrace, ...]
     context_guard: FrozenJsonObject | None = None
+    task_graph: FrozenJsonObject | None = None
 
     @property
     def total_latency_ms(self) -> float:
@@ -380,8 +375,9 @@ class RunTrace(BaseModel):
     def canonical_json(self) -> str:
         """Serialize this Run Trace into deterministic sorted-key canonical JSON."""
         data = cast(dict[str, JsonValue], self.model_dump(mode="json"))
-        if data.get("context_guard") is None:
-            data.pop("context_guard", None)
+        for key in ("context_guard", "task_graph"):
+            if data.get(key) is None:
+                data.pop(key, None)
         return canonical_json_dumps(data)
 
     def trace_hash(self) -> str:
@@ -389,19 +385,15 @@ class RunTrace(BaseModel):
         return hashlib.sha256(self.canonical_json().encode("utf-8")).hexdigest()
 
 
-class HarnessResult(BaseModel):
+class HarnessResult(_FrozenModel):
     """Structured single-Stage Triage output paired with its immutable Run Trace."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     triage: TriageOutput
     trace: RunTrace
 
 
-class WorkflowResult(BaseModel):
+class WorkflowResult(_FrozenModel):
     """Immutable end-to-end result of running a Scenario under an Ablation Profile."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     scenario_id: NonEmptyStr
     ablation_profile: AblationProfile
@@ -413,6 +405,7 @@ class WorkflowResult(BaseModel):
     execute: ExecuteOutput | None = None
     verify: VerifyOutput | None = None
     context_guard: FrozenJsonObject | None = None
+    task_graph: FrozenJsonObject | None = None
     stage_payload_chars: FrozenJsonObject | None = None
     failure_stage: Stage | None = None
     failure_reason: str | None = None

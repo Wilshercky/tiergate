@@ -4,7 +4,7 @@ Clean-room multi-`Stage` LLM routing, fail-closed `Policy Gate`, and determinist
 
 ## Architecture
 
-`tiergate` keeps routing, fail-closed `Policy Gate` enforcement, and deterministic grading in a dependency-light standalone core (`src/tiergate/*.py`, 2,472 LOC) with modular `Context Guard` enforcement in `src/tiergate/context/` (585 LOC) behind a narrow `ProviderClient` protocol (`ADR-0001`, `ADR-0003`). Concrete model IDs are supplied via `TierModelMap` (`fast`, `balanced`, `frontier`) rather than hardcoded in `Stage` logic. Optional Google ADK integration lives in `src/tiergate/adapters/adk.py` under the `[adk]` extra.
+`tiergate` keeps routing, fail-closed `Policy Gate` enforcement, and deterministic grading in a dependency-light standalone core (`src/tiergate/*.py`, 2,490 LOC) with modular `Context Guard` enforcement in `src/tiergate/context/` (585 LOC) and deterministic sequential `Task Graph` execution in `src/tiergate/graph/` (591 LOC) behind a narrow `ProviderClient` protocol (`ADR-0001`, `ADR-0003`, `ADR-0004`). Concrete model IDs are supplied via `TierModelMap` (`fast`, `balanced`, `frontier`) rather than hardcoded in `Stage` logic. Optional Google ADK integration lives in `src/tiergate/adapters/adk.py` under the `[adk]` extra.
 
 ```mermaid
 flowchart LR

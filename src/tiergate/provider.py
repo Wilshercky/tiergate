@@ -5,6 +5,7 @@ from typing import Protocol, runtime_checkable
 from pydantic import BaseModel, ConfigDict
 
 from tiergate.models import (
+    AblationProfile,
     FrozenJsonObject,
     NonEmptyStr,
     NonNegativeFloat,
@@ -25,6 +26,7 @@ class StageRequest(BaseModel):
     tier: Tier
     model_id: NonEmptyStr
     payload: FrozenJsonObject
+    profile: AblationProfile | None = None
 
 
 class ProviderResponse(BaseModel):

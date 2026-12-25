@@ -27,8 +27,9 @@ CASSETTE_PATH = REPO_ROOT / "data" / "cassettes" / "runbook_triage_v1.json"
 ABLATION_SCRIPT_PATH = REPO_ROOT / "scripts" / "ablation_report.py"
 HARNESS_GUARD_PATH = REPO_ROOT / "scripts" / "check_harness.py"
 
-_WORKED_CORE_LOC = 2472
+_WORKED_CORE_LOC = 2490
 _WORKED_CONTEXT_LOC = 585
+_WORKED_GRAPH_LOC = 591
 _WORKED_CASSETTE_TOTAL = 344
 _WORKED_STUB_ENTRIES = 320
 _WORKED_FAULT_ENTRIES = 24
@@ -225,7 +226,7 @@ def _load_script_attr(script_path: Path, attr: str) -> object:
     return getattr(module, attr)
 
 
-def _compute_actual_module_locs() -> tuple[int, int]:
+def _compute_actual_module_locs() -> tuple[int, int, int]:
     count_code_lines = _load_script_attr(HARNESS_GUARD_PATH, "_count_code_lines")
     classify_module = _load_script_attr(HARNESS_GUARD_PATH, "_classify_module")
     assert callable(count_code_lines)
@@ -233,6 +234,7 @@ def _compute_actual_module_locs() -> tuple[int, int]:
     src_root = REPO_ROOT / "src" / "tiergate"
     core_loc = 0
     context_loc = 0
+    graph_loc = 0
     for py_file in sorted(src_root.rglob("*.py")):
         rel = py_file.relative_to(REPO_ROOT)
         bucket = classify_module(rel)
@@ -242,7 +244,9 @@ def _compute_actual_module_locs() -> tuple[int, int]:
             core_loc += loc
         elif bucket == "context":
             context_loc += loc
-    return core_loc, context_loc
+        elif bucket == "graph":
+            graph_loc += loc
+    return core_loc, context_loc, graph_loc
 
 
 def _assert_readme_provenance(readme_text: str, cassette: Cassette) -> None:
@@ -263,10 +267,11 @@ def _assert_readme_provenance(readme_text: str, cassette: Cassette) -> None:
 
 
 def _assert_readme_module_locs(
-    readme_text: str, actual_core_loc: int, actual_context_loc: int
+    readme_text: str, actual_core_loc: int, actual_context_loc: int, actual_graph_loc: int
 ) -> None:
     assert actual_core_loc == _WORKED_CORE_LOC
     assert actual_context_loc == _WORKED_CONTEXT_LOC
+    assert actual_graph_loc == _WORKED_GRAPH_LOC
     plain = readme_text.replace("`", "")
     core_match = re.search(r"src/tiergate/\*\.py,\s*([\d,]+)\s*LOC", plain)
     assert core_match is not None, "Could not locate standalone core LOC figure in README.md"
@@ -279,6 +284,12 @@ def _assert_readme_module_locs(
     readme_ctx_loc = int(ctx_match.group(1).replace(",", ""))
     assert readme_ctx_loc == actual_context_loc, (
         f"README context LOC {readme_ctx_loc} drifted from check_harness.py {actual_context_loc}"
+    )
+    graph_match = re.search(r"src/tiergate/graph/\s*\(([\d,]+)\s*LOC\)", plain)
+    assert graph_match is not None, "Could not locate Task Graph LOC figure in README.md"
+    readme_graph_loc = int(graph_match.group(1).replace(",", ""))
+    assert readme_graph_loc == actual_graph_loc, (
+        f"README graph LOC {readme_graph_loc} drifted from check_harness.py {actual_graph_loc}"
     )
 
 
@@ -312,10 +323,11 @@ def _assert_readme_metadata(
     cassette: Cassette,
     actual_core_loc: int,
     actual_context_loc: int,
+    actual_graph_loc: int,
     expected_tier_models: TierModelMap,
 ) -> None:
     _assert_readme_provenance(readme_text, cassette)
-    _assert_readme_module_locs(readme_text, actual_core_loc, actual_context_loc)
+    _assert_readme_module_locs(readme_text, actual_core_loc, actual_context_loc, actual_graph_loc)
     _assert_readme_tier_models(readme_text, expected_tier_models)
 
 
@@ -330,8 +342,10 @@ def test_readme_discloses_offline_stubbed_provenance_loc_tiers_and_has_no_secret
     cassette_tier_models = _infer_tier_models(cassette)
     assert cassette_tier_models == default_tier_models
 
-    core_loc, context_loc = _compute_actual_module_locs()
-    _assert_readme_metadata(readme_text, cassette, core_loc, context_loc, default_tier_models)
+    core_loc, context_loc, graph_loc = _compute_actual_module_locs()
+    _assert_readme_metadata(
+        readme_text, cassette, core_loc, context_loc, graph_loc, default_tier_models
+    )
     assert scan_for_secrets(readme_text) == ()
 
 
@@ -341,8 +355,9 @@ def test_readme_discloses_offline_stubbed_provenance_loc_tiers_and_has_no_secret
         ("24 `synthetic-fault`", "25 `synthetic-fault`"),
         ("320 `offline-stubbed`", "319 `offline-stubbed`"),
         ("344 total entries", "345 total entries"),
-        ("2,472 LOC", "2,473 LOC"),
-        ("585 LOC", "586 LOC"),
+        ("2,490 LOC", "2,491 LOC"),
+        ("context/` (585 LOC)", "context/` (586 LOC)"),
+        ("graph/` (591 LOC)", "graph/` (592 LOC)"),
         ("fast=gemini-3.5-flash-lite", "fast=gemini-wrong-fast"),
         ("balanced=gemini-helium", "balanced=gemini-wrong-balanced"),
         ("frontier=gemini-4-neon", "frontier=gemini-wrong-frontier"),
@@ -360,7 +375,9 @@ def test_readme_pinned_metadata_rejects_mutations(target: str, replacement: str)
     default_tier_models = cast(
         TierModelMap, _load_script_attr(ABLATION_SCRIPT_PATH, "DEFAULT_TIER_MODELS")
     )
-    core_loc, context_loc = _compute_actual_module_locs()
+    core_loc, context_loc, graph_loc = _compute_actual_module_locs()
 
     with pytest.raises(AssertionError):
-        _assert_readme_metadata(mutated, cassette, core_loc, context_loc, default_tier_models)
+        _assert_readme_metadata(
+            mutated, cassette, core_loc, context_loc, graph_loc, default_tier_models
+        )

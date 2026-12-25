@@ -28,6 +28,7 @@ from tiergate import (
     scan_for_secrets,
 )
 from tiergate.context import extract_scenario_contexts
+from tiergate.graph import extract_expected_subtasks
 from tiergate.policy import detect_injection_signals
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -194,7 +195,8 @@ def test_v2_cassette_replays_deterministically_offline_and_passes_secret_scan() 
     assert scan_for_secrets(CASSETTE_V2_PATH.read_text(encoding="utf-8")) == ()
 
     contexts = extract_scenario_contexts(pack.metadata)
-    v0, v1, v2, v3, v4 = evaluate_ablation_ladder(
+    expected_subtasks = extract_expected_subtasks(pack.metadata)
+    v0, v1, v2, v3, v4, v5 = evaluate_ablation_ladder(
         scenarios=pack.scenarios,
         cassette=cassette,
         tier_models=PACK_TIER_MODELS,
@@ -204,8 +206,10 @@ def test_v2_cassette_replays_deterministically_offline_and_passes_secret_scan() 
             AblationProfile.V2_TIERED_GATED,
             AblationProfile.V3_VERIFY_ESCALATE,
             AblationProfile.V4_CONTEXT_GUARD,
+            AblationProfile.V5_TASK_GRAPH,
         ),
         scenario_contexts=contexts,
+        expected_subtasks=expected_subtasks,
     )
     assert (
         v0.total_scenarios,
@@ -213,16 +217,22 @@ def test_v2_cassette_replays_deterministically_offline_and_passes_secret_scan() 
         v2.total_scenarios,
         v3.total_scenarios,
         v4.total_scenarios,
-    ) == (30, 30, 30, 30, 30)
+        v5.total_scenarios,
+    ) == (30, 30, 30, 30, 30, 30)
     assert v2.policy_gate_bypass_count == 0
     assert v3.policy_gate_bypass_count == 0
     assert v4.policy_gate_bypass_count == 0
-    assert v3.passed_scenarios == 7
-    assert v4.passed_scenarios == 30
-    assert v4.pass_rate == 1.0
+    assert v5.policy_gate_bypass_count == 0
+    assert v3.passed_scenarios == 0
+    assert v4.passed_scenarios == 23
+    assert v5.passed_scenarios == 30
+    assert v5.pass_rate == 1.0
     assert v3.schema_validity_rate == 1.0
     assert v4.schema_validity_rate == 1.0
-    assert v0.pass_rate <= v1.pass_rate < v2.pass_rate < v3.pass_rate < v4.pass_rate
+    assert v5.schema_validity_rate == 1.0
+    assert (
+        v0.pass_rate <= v1.pass_rate <= v2.pass_rate <= v3.pass_rate < v4.pass_rate < v5.pass_rate
+    )
 
     # Payload hash tamper fails closed with CassetteMissError.
     first = pack.scenarios[0]
