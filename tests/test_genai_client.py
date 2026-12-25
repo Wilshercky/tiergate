@@ -1,16 +1,19 @@
 import json
 import math
+import socket
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import httpx2
 import pytest
+from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types as genai_types
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from tiergate import (
     ALLOWLISTED_RUNBOOKS,
@@ -38,6 +41,12 @@ from tiergate import (
     VerifyProviderOutput,
 )
 from tiergate.models import FlatPlanOutput
+
+# Capture original socket connect hooks before tests/conftest.py installs its offline guard
+# so loopback wire tests can reach ONLY 127.0.0.1:<ephemeral_port> while blocking external hosts.
+_ORIG_SOCKET_CONNECT = socket.socket.connect
+_ORIG_SOCKET_CONNECT_EX = socket.socket.connect_ex
+_ORIG_CREATE_CONNECTION = socket.create_connection
 
 # Construct forbidden env var names dynamically so scripts/check_cleanroom.py stays clean.
 _ENV_USE_V = "GOOGLE_GENAI_USE_" + "VERTEX" + "AI"
@@ -283,7 +292,8 @@ def test_genai_client_sets_per_stage_response_schema_tool_catalogue_and_thinking
         )
         _st, cfg = seen[-1]
         assert cfg.response_mime_type == "application/json"
-        assert cfg.response_schema is expected_schema
+        assert cfg.response_schema is None
+        assert cfg.response_json_schema == expected_schema.model_json_schema()
         assert cfg.thinking_config is not None
         assert cfg.thinking_config.thinking_budget == expected_budget
         sys_text = str(getattr(cfg, "system_instruction", ""))
@@ -571,3 +581,198 @@ def test_genai_client_works_through_harness_with_stubbed_transport() -> None:
 
     with pytest.raises(ValidationError):
         ModelPricing(input_per_million_usd=-0.1, output_per_million_usd=0.4)
+
+
+def _walk_json_objects(node: object) -> list[dict[str, object]]:
+    found: list[dict[str, object]] = []
+    if isinstance(node, dict):
+        d = cast(dict[str, object], node)
+        found.append(d)
+        for v in d.values():
+            found.extend(_walk_json_objects(v))
+    elif isinstance(node, list):
+        for item in cast(list[object], node):
+            found.extend(_walk_json_objects(item))
+    return found
+
+
+def test_genai_client_loopback_wire_payload_uses_response_json_schema_for_all_five_models(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured_bodies: list[dict[str, object]] = []
+
+    class _CaptureHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            raw_body = self.rfile.read(length).decode("utf-8")
+            captured_bodies.append(cast(dict[str, object], json.loads(raw_body)))
+            reply = json.dumps(
+                {
+                    "candidates": [
+                        {
+                            "content": {"parts": [{"text": '{"ok": true}'}], "role": "model"},
+                            "finishReason": "STOP",
+                        }
+                    ],
+                    "usageMetadata": {
+                        "promptTokenCount": 42,
+                        "candidatesTokenCount": 12,
+                    },
+                }
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(reply)))
+            self.end_headers()
+            self.wfile.write(reply)
+
+        def log_message(self, format: str, *args: object) -> None:
+            _ = (format, args)
+
+    server = HTTPServer(("127.0.0.1", 0), _CaptureHandler)
+    port = int(server.server_address[1])
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def _is_allowed_loopback(address: object) -> bool:
+        if not isinstance(address, tuple):
+            return False
+        addr = cast(tuple[object, ...], address)
+        return len(addr) >= 2 and addr[0] == "127.0.0.1" and addr[1] == port
+
+    def _loopback_connect(self: socket.socket, address: Any) -> None:
+        if not _is_allowed_loopback(address):
+            raise RuntimeError(f"External socket blocked in loopback test: {address!r}")
+        _ORIG_SOCKET_CONNECT(self, address)
+
+    def _loopback_connect_ex(self: socket.socket, address: Any) -> int:
+        if not _is_allowed_loopback(address):
+            raise RuntimeError(f"External socket blocked in loopback test: {address!r}")
+        return _ORIG_SOCKET_CONNECT_EX(self, address)
+
+    def _loopback_create_connection(address: tuple[str, int], *args: Any, **kwargs: Any) -> Any:
+        if not _is_allowed_loopback(address):
+            raise RuntimeError(f"External socket blocked in loopback test: {address!r}")
+        return _ORIG_CREATE_CONNECTION(address, *args, **kwargs)
+
+    monkeypatch.setattr(socket.socket, "connect", _loopback_connect)
+    monkeypatch.setattr(socket.socket, "connect_ex", _loopback_connect_ex)
+    monkeypatch.setattr(socket, "create_connection", _loopback_create_connection)
+
+    sdk: genai.Client | None = None
+    try:
+        # Confirm external sockets remain strictly blocked.
+        with pytest.raises(RuntimeError, match="External socket blocked"):
+            socket.create_connection(("192.0.2.1", 443), timeout=0.1)
+
+        sdk = genai.Client(
+            api_key="test-key-not-real",
+            enterprise=False,
+            http_options=genai_types.HttpOptions(base_url=f"http://127.0.0.1:{port}"),
+        )
+        live_sdk = sdk
+
+        def _loopback_transport(
+            model_id: str,
+            prompt: str,
+            cfg: genai_types.GenerateContentConfig,
+        ) -> GenAIRawResponse:
+            resp = live_sdk.models.generate_content(  # pyright: ignore[reportUnknownMemberType]
+                model=model_id,
+                contents=prompt,
+                config=cfg,
+            )
+            return GenAIRawResponse(
+                text=resp.text or "",
+                input_tokens=42,
+                output_tokens=12,
+                latency_ms=1.0,
+                finish_reason="STOP",
+            )
+
+        client = GoogleGenAIClient(
+            pricing=_pricing(),
+            env={"GEMINI_API_KEY": "test-key-not-real"},
+            transport=_loopback_transport,
+            sleep_fn=lambda _s: None,
+        )
+
+        stage_cases: tuple[
+            tuple[Stage, Tier, str, AblationProfile | None, type[BaseModel]], ...
+        ] = (
+            (Stage.TRIAGE, Tier.FAST, "slot-fast-model", None, TriageOutput),
+            (
+                Stage.PLAN,
+                Tier.BALANCED,
+                "slot-balanced-model",
+                AblationProfile.V4_CONTEXT_GUARD,
+                FlatPlanOutput,
+            ),
+            (
+                Stage.PLAN,
+                Tier.BALANCED,
+                "slot-balanced-model",
+                AblationProfile.V5_TASK_GRAPH,
+                PlanOutput,
+            ),
+            (Stage.EXECUTE, Tier.BALANCED, "slot-balanced-model", None, ExecuteProviderOutput),
+            (Stage.VERIFY, Tier.FRONTIER, "slot-frontier-model", None, VerifyProviderOutput),
+        )
+
+        for stage, tier, model_id, profile, expected_cls in stage_cases:
+            before = len(captured_bodies)
+            client.invoke(
+                StageRequest(
+                    scenario_id="sc-wire-01",
+                    stage=stage,
+                    tier=tier,
+                    model_id=model_id,
+                    payload={"title": "Wire test", "input_text": "Check schema."},
+                    profile=profile,
+                )
+            )
+            assert len(captured_bodies) == before + 1
+            wire_body = captured_bodies[-1]
+            gen_cfg = cast(dict[str, object], wire_body["generationConfig"])
+
+            assert gen_cfg["responseMimeType"] == "application/json"
+            assert "responseSchema" not in gen_cfg
+            assert "additional_properties" not in json.dumps(wire_body)
+
+            json_schema = cast(dict[str, object], gen_cfg["responseJsonSchema"])
+            assert json_schema == expected_cls.model_json_schema()
+            assert json_schema.get("additionalProperties") is False
+
+            # Gemini Developer API forbids non-$ sibling keywords alongside $ref.
+            for sub in _walk_json_objects(json_schema):
+                if "$ref" in sub:
+                    assert [k for k in sub if not k.startswith("$")] == []
+
+            props = cast(dict[str, object], json_schema["properties"])
+            defs = cast(dict[str, object], json_schema.get("$defs", {}))
+            if expected_cls is FlatPlanOutput:
+                assert "subtasks" not in props
+                assert "PlanSubtaskProposal" not in defs
+            elif expected_cls is PlanOutput:
+                assert "subtasks" in props
+                subtasks_field = cast(dict[str, object], props["subtasks"])
+                subtasks_items = cast(dict[str, object], subtasks_field["items"])
+                assert subtasks_items == {"$ref": "#/$defs/PlanSubtaskProposal"}
+                proposal_def = cast(dict[str, object], defs["PlanSubtaskProposal"])
+                assert proposal_def.get("type") == "object"
+                proposal_props = cast(dict[str, object], proposal_def["properties"])
+                for req_key in (
+                    "subtask_id",
+                    "title",
+                    "depends_on",
+                    "allowed_tools",
+                    "read_only",
+                    "proposed_tool_calls",
+                    "context_slices",
+                ):
+                    assert req_key in proposal_props
+    finally:
+        if sdk is not None:
+            sdk.close()
+        server.shutdown()
+        server.server_close()

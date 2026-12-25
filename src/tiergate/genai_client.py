@@ -285,15 +285,15 @@ class GoogleGenAIClient:
             self._reserved_usd = round(self._reserved_usd + worst, 10)
         si, prompt = build_stage_prompt(request)
         tc = gt.ThinkingConfig(thinking_budget=self._thinking.get(request.tier, 0))
-        is_v5_plan = (
-            request.stage is m.Stage.PLAN and request.profile is m.AblationProfile.V5_TASK_GRAPH
-        )
+        is_v5 = (request.stage, request.profile) == (m.Stage.PLAN, m.AblationProfile.V5_TASK_GRAPH)
+        schema_cls = m.PlanOutput if is_v5 else _SCHEMAS[request.stage]
+        schema_json = schema_cls.model_json_schema()
         cfg = gt.GenerateContentConfig(
             system_instruction=si,
             temperature=0.0,
             max_output_tokens=self.max_output_tokens,
             response_mime_type="application/json",
-            response_schema=m.PlanOutput if is_v5_plan else _SCHEMAS[request.stage],
+            response_json_schema=schema_json,
             thinking_config=tc,
         )
         try:
