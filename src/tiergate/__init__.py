@@ -68,6 +68,14 @@ from tiergate.provider import (
     StageRequest,
 )
 from tiergate.recorder import CassetteRecorder, sanitize_value, scan_for_secrets
+from tiergate.reporting import (
+    AblationBenchmarkReport,
+    AdvisoryJudgeReport,
+    RegressionGateThresholds,
+    build_ablation_benchmark_report,
+    compute_p95_latency_ms,
+    evaluate_regression_gate,
+)
 
 __version__ = "0.1.0.dev0"
 
@@ -76,8 +84,10 @@ __all__ = [
     "ALLOWLISTED_TOOLS",
     "MAX_RECORDING_SPEND_CAP_USD",
     "STAGE_MAX_RETRIES",
+    "AblationBenchmarkReport",
     "AblationProfile",
     "AblationSummary",
+    "AdvisoryJudgeReport",
     "Cassette",
     "CassetteEntry",
     "CassetteExhaustedError",
@@ -104,6 +114,7 @@ __all__ = [
     "ProviderMalformedJsonError",
     "ProviderRateLimitError",
     "ProviderResponse",
+    "RegressionGateThresholds",
     "RunTrace",
     "Scenario",
     "ScenarioContract",
@@ -122,10 +133,13 @@ __all__ = [
     "VerifyProviderOutput",
     "WorkflowResult",
     "__version__",
+    "build_ablation_benchmark_report",
+    "compute_p95_latency_ms",
     "compute_payload_hash",
     "evaluate_ablation_ladder",
     "evaluate_ablation_profile",
     "evaluate_policy_gate",
+    "evaluate_regression_gate",
     "grade_workflow_result",
     "load_cassette",
     "load_scenario_pack",
