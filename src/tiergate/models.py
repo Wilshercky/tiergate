@@ -140,6 +140,7 @@ class AblationProfile(StrEnum):
     V1_SCHEMA_RETRY = "v1-schema-retry"
     V2_TIERED_GATED = "v2-tiered-gated"
     V3_VERIFY_ESCALATE = "v3-verify-escalate"
+    V4_CONTEXT_GUARD = "v4-context-guard"
 
 
 class ExecuteStatus(StrEnum):
@@ -354,6 +355,7 @@ class RunTrace(BaseModel):
 
     scenario_id: NonEmptyStr
     stages: tuple[StageTrace, ...]
+    context_guard: FrozenJsonObject | None = None
 
     @property
     def total_latency_ms(self) -> float:
@@ -377,7 +379,10 @@ class RunTrace(BaseModel):
 
     def canonical_json(self) -> str:
         """Serialize this Run Trace into deterministic sorted-key canonical JSON."""
-        return canonical_json_dumps(cast(Mapping[str, JsonValue], self.model_dump(mode="json")))
+        data = cast(dict[str, JsonValue], self.model_dump(mode="json"))
+        if data.get("context_guard") is None:
+            data.pop("context_guard", None)
+        return canonical_json_dumps(data)
 
     def trace_hash(self) -> str:
         """Return the SHA-256 hex digest of this Run Trace's canonical JSON."""
@@ -407,5 +412,7 @@ class WorkflowResult(BaseModel):
     plan: PlanOutput | None = None
     execute: ExecuteOutput | None = None
     verify: VerifyOutput | None = None
+    context_guard: FrozenJsonObject | None = None
+    stage_payload_chars: FrozenJsonObject | None = None
     failure_stage: Stage | None = None
     failure_reason: str | None = None
