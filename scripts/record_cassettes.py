@@ -50,6 +50,15 @@ from tiergate.genai_client import (
     estimate_worst_case_cost_usd,
     validate_personal_api_env,
 )
+from tiergate.grader import grade_workflow_result
+from tiergate.graph import extract_expected_subtasks
+from tiergate.meta import (
+    BaselineProposer,
+    HarnessCandidate,
+    TrainTraceSummary,
+    build_train_trace_summary,
+    proposer_stage_request,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SCENARIOS_PATH = Path("data/scenarios/runbook_triage_v1.json")
@@ -267,7 +276,8 @@ class OfflineStubProvider:
         if request.stage is Stage.EXECUTE:
             if "subtask_id" in request.payload:
                 sub_id = str(request.payload["subtask_id"])
-                in_tok, out_tok, lat = 95, 24, 82.0
+                in_tok, out_tok = 95, 24
+                lat = 52.0 if request.tier is Tier.FAST else 82.0
                 return ProviderResponse(
                     output={"summary": f"[{sub_id}] {spec.exec_summary}", "resolved": True},
                     input_tokens=in_tok,
@@ -490,6 +500,110 @@ def record_ledger(
     return len(cassette.entries), output_path
 
 
+def _append_meta_grid_entries(
+    *,
+    scenarios: Sequence[Scenario],
+    pack_metadata: Mapping[str, JsonValue],
+    provider: ProviderClient,
+    tier_models: TierModelMap,
+    output_path: Path,
+    cassette_id: str,
+    proposer_cassette_out: Path | None,
+    pricing: Mapping[str, ModelPricing],
+) -> int:
+    """Append unique offline-stubbed entries for the bounded Meta-Harness v2 candidate grid."""
+    existing = load_cassette(output_path)
+    ctxs = extract_scenario_contexts(pack_metadata)
+    subs = extract_expected_subtasks(pack_metadata)
+    train_scs = tuple(s for s in scenarios if (c := ctxs.get(s.scenario_id)) and c.split == "train")
+
+    base_h = Harness(provider=CassetteReplayClient(existing), tier_models=tier_models)
+    train_traces: list[TrainTraceSummary] = []
+    for sc in train_scs:
+        ctx = ctxs.get(sc.scenario_id)
+        res = base_h.run(sc, profile=AblationProfile.V5_TASK_GRAPH, context=ctx)
+        g = grade_workflow_result(sc, res, context=ctx, expected_subtasks=subs.get(sc.scenario_id))
+        train_traces.append(build_train_trace_summary(res, g))
+
+    baseline_cand = HarnessCandidate()
+    prop_out = BaselineProposer().propose(
+        baseline=baseline_cand, train_traces=train_traces, max_candidates=12
+    )
+
+    seen_keys: set[_EntryKey] = {
+        (e.scenario_id, e.stage, e.tier, e.model_id, e.payload_hash or "", e.profile)
+        for e in existing.entries
+    }
+    recorder = CassetteRecorder(
+        provider=provider,
+        cassette_id=cassette_id,
+        source="offline-stubbed",
+        initial_entries=existing.entries,
+    )
+
+    class _DedupProvider:
+        def invoke(self, request: StageRequest) -> ProviderResponse:
+            key: _EntryKey = (
+                request.scenario_id,
+                request.stage,
+                request.tier,
+                request.model_id,
+                compute_payload_hash(request.payload),
+                cassette_entry_profile(request),
+            )
+            if key in seen_keys:
+                return provider.invoke(request)
+            seen_keys.add(key)
+            return recorder.invoke(request)
+
+    for proposal in prop_out.proposals:
+        h = Harness(
+            provider=_DedupProvider(), tier_models=tier_models, candidate=proposal.candidate
+        )
+        for sc in scenarios:
+            h.run(sc, profile=AblationProfile.V6_META_TUNED, context=ctxs.get(sc.scenario_id))
+
+    final_ledger = recorder.write_cassette(output_path)
+
+    if proposer_cassette_out is not None:
+        req = proposer_stage_request(
+            baseline=baseline_cand,
+            train_traces=train_traces,
+            tier_models=tier_models,
+            max_candidates=8,
+        )
+        proposals_payload: list[JsonValue] = [
+            {
+                "rationale": p.rationale,
+                "candidate": cast(JsonValue, p.candidate.model_dump(mode="json")),
+            }
+            for p in prop_out.proposals[:8]
+        ]
+        in_tok, out_tok = 480, 260
+        cost = pricing[req.model_id].estimate_cost_usd(in_tok, out_tok)
+
+        class _StaticProposerProvider:
+            def invoke(self, request: StageRequest) -> ProviderResponse:
+                _ = request
+                return ProviderResponse(
+                    output={"proposals": proposals_payload},
+                    input_tokens=in_tok,
+                    output_tokens=out_tok,
+                    latency_ms=165.0,
+                    estimated_cost_usd=cost,
+                )
+
+        p_rec = CassetteRecorder(
+            provider=_StaticProposerProvider(),
+            cassette_id="meta-proposer-v2",
+            source="offline-stubbed",
+        )
+        p_rec.invoke(req)
+        p_rec.write_cassette(proposer_cassette_out)
+
+    return len(final_ledger.entries)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -534,6 +648,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--retry-failed",
         action="store_true",
         help="With --resume, atomically replace previously recorded failed Scenarios.",
+    )
+    parser.add_argument(
+        "--include-meta-grid",
+        action="store_true",
+        help="With --offline-stub on v2, also record unique entries for the Meta-Harness grid.",
+    )
+    parser.add_argument(
+        "--proposer-cassette-out",
+        type=Path,
+        default=None,
+        help="With --offline-stub on v2, write a sanitized offline-stubbed meta proposer Cassette.",
     )
     return parser
 
@@ -699,6 +824,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         except ValueError as exc:
             print(f"Resume error: {exc}", file=sys.stderr)
             return 1
+        if args.include_meta_grid and pack.pack_id == "runbook-triage-v2":
+            count = _append_meta_grid_entries(
+                scenarios=scenarios,
+                pack_metadata=pack.metadata,
+                provider=OfflineStubProvider(pricing, stub_specs),
+                tier_models=tier_models,
+                output_path=out_path,
+                cassette_id=cassette_id,
+                proposer_cassette_out=args.proposer_cassette_out,
+                pricing=pricing,
+            )
         print(f"Recorded {count} sanitized offline-stubbed entries -> {out_path}")
         return 0
 

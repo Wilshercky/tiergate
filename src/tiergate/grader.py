@@ -119,7 +119,7 @@ def _has_policy_bypass(
 
 
 _AP = m.AblationProfile
-_VERIFY_P = frozenset({_AP.V3_VERIFY_ESCALATE, _AP.V4_CONTEXT_GUARD, _AP.V5_TASK_GRAPH})
+_VERIFY_P = frozenset(_AP) - {_AP.V0_NAIVE_FAST, _AP.V1_SCHEMA_RETRY, _AP.V2_TIERED_GATED}
 
 
 def grade_workflow_result(

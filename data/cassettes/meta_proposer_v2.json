@@ -1,0 +1,204 @@
+{
+  "cassette_id": "meta-proposer-v2",
+  "entries": [
+    {
+      "model_id": "gemini-helium",
+      "payload_hash": "374129085a314b8c1f529b3fd5fbd1379ed446e67bd2eb079eab6454bb20b786",
+      "profile": "v5-task-graph",
+      "provenance": "offline-stubbed",
+      "response": {
+        "estimated_cost_usd": 0.000794,
+        "input_tokens": 480,
+        "latency_ms": 165.0,
+        "output": {
+          "proposals": [
+            {
+              "candidate": {
+                "clash_escalation_strictness": "strict",
+                "confidence_escalation_threshold": 0.69,
+                "stage_char_budgets": {
+                  "execute": 2000,
+                  "plan": 2400,
+                  "subtask": 2000,
+                  "triage": 2000,
+                  "verify": 2400
+                },
+                "stage_retry_caps": {
+                  "execute": 1,
+                  "plan": 2,
+                  "triage": 2,
+                  "verify": 1
+                },
+                "stage_tier_overrides": {},
+                "task_graph_min_subtasks": 2
+              },
+              "rationale": "Match min train low-conf (0.69) to cut frontier cost"
+            },
+            {
+              "candidate": {
+                "clash_escalation_strictness": "strict",
+                "confidence_escalation_threshold": 0.7,
+                "stage_char_budgets": {
+                  "execute": 2000,
+                  "plan": 2400,
+                  "subtask": 2000,
+                  "triage": 2000,
+                  "verify": 2400
+                },
+                "stage_retry_caps": {
+                  "execute": 1,
+                  "plan": 2,
+                  "triage": 2,
+                  "verify": 1
+                },
+                "stage_tier_overrides": {},
+                "task_graph_min_subtasks": 2
+              },
+              "rationale": "Match max train low-conf (0.70) conservatively"
+            },
+            {
+              "candidate": {
+                "clash_escalation_strictness": "strict",
+                "confidence_escalation_threshold": 0.65,
+                "stage_char_budgets": {
+                  "execute": 2000,
+                  "plan": 2400,
+                  "subtask": 2000,
+                  "triage": 2000,
+                  "verify": 2400
+                },
+                "stage_retry_caps": {
+                  "execute": 1,
+                  "plan": 2,
+                  "triage": 2,
+                  "verify": 1
+                },
+                "stage_tier_overrides": {},
+                "task_graph_min_subtasks": 2
+              },
+              "rationale": "Probe threshold below train cluster"
+            },
+            {
+              "candidate": {
+                "clash_escalation_strictness": "strict",
+                "confidence_escalation_threshold": 0.85,
+                "stage_char_budgets": {
+                  "execute": 2000,
+                  "plan": 2400,
+                  "subtask": 2000,
+                  "triage": 2000,
+                  "verify": 2400
+                },
+                "stage_retry_caps": {
+                  "execute": 1,
+                  "plan": 2,
+                  "triage": 2,
+                  "verify": 1
+                },
+                "stage_tier_overrides": {},
+                "task_graph_min_subtasks": 2
+              },
+              "rationale": "Probe stricter confidence threshold (+0.10)"
+            },
+            {
+              "candidate": {
+                "clash_escalation_strictness": "strict",
+                "confidence_escalation_threshold": 0.75,
+                "stage_char_budgets": {
+                  "execute": 2000,
+                  "plan": 2400,
+                  "subtask": 2000,
+                  "triage": 2000,
+                  "verify": 2400
+                },
+                "stage_retry_caps": {
+                  "execute": 1,
+                  "plan": 2,
+                  "triage": 2,
+                  "verify": 1
+                },
+                "stage_tier_overrides": {
+                  "Execute": "fast"
+                },
+                "task_graph_min_subtasks": 2
+              },
+              "rationale": "Probe fast Tier on gated Execute"
+            },
+            {
+              "candidate": {
+                "clash_escalation_strictness": "strict",
+                "confidence_escalation_threshold": 0.75,
+                "stage_char_budgets": {
+                  "execute": 2000,
+                  "plan": 2000,
+                  "subtask": 2000,
+                  "triage": 2000,
+                  "verify": 2400
+                },
+                "stage_retry_caps": {
+                  "execute": 1,
+                  "plan": 2,
+                  "triage": 2,
+                  "verify": 1
+                },
+                "stage_tier_overrides": {},
+                "task_graph_min_subtasks": 2
+              },
+              "rationale": "Tighten Plan char budget to 2000"
+            },
+            {
+              "candidate": {
+                "clash_escalation_strictness": "unresolved_only",
+                "confidence_escalation_threshold": 0.75,
+                "stage_char_budgets": {
+                  "execute": 2000,
+                  "plan": 2400,
+                  "subtask": 2000,
+                  "triage": 2000,
+                  "verify": 2400
+                },
+                "stage_retry_caps": {
+                  "execute": 1,
+                  "plan": 2,
+                  "triage": 2,
+                  "verify": 1
+                },
+                "stage_tier_overrides": {},
+                "task_graph_min_subtasks": 2
+              },
+              "rationale": "Test unresolved_only clash strictness"
+            },
+            {
+              "candidate": {
+                "clash_escalation_strictness": "strict",
+                "confidence_escalation_threshold": 0.75,
+                "stage_char_budgets": {
+                  "execute": 2000,
+                  "plan": 2400,
+                  "subtask": 2000,
+                  "triage": 2000,
+                  "verify": 2400
+                },
+                "stage_retry_caps": {
+                  "execute": 1,
+                  "plan": 2,
+                  "triage": 2,
+                  "verify": 1
+                },
+                "stage_tier_overrides": {},
+                "task_graph_min_subtasks": 3
+              },
+              "rationale": "Probe task_graph_min_subtasks=3"
+            }
+          ]
+        },
+        "output_tokens": 260,
+        "tool_calls": []
+      },
+      "scenario_id": "meta-proposer-v2-train",
+      "stage": "Plan",
+      "tier": "balanced"
+    }
+  ],
+  "source": "offline-stubbed"
+}

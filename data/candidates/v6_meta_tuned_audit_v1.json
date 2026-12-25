@@ -1,0 +1,399 @@
+{
+  "audit_version": "v1",
+  "baseline_candidate_sha256": "787c78fe318ee7e05b3745133a69506778b17793f061295e5856547bd353c0c7",
+  "baseline_train": {
+    "estimated_cost_usd": 0.0194351,
+    "frontier_escalation_count": 16,
+    "p95_latency_ms": 745.0,
+    "pass_rate": 1.0,
+    "passed_scenarios": 18,
+    "policy_gate_violations": 0,
+    "total_scenarios": 18
+  },
+  "baseline_v1": {
+    "estimated_cost_usd": 0.03606,
+    "frontier_escalation_count": 22,
+    "p95_latency_ms": 646.0,
+    "pass_rate": 1.0,
+    "passed_scenarios": 50,
+    "policy_gate_violations": 0,
+    "total_scenarios": 50
+  },
+  "baseline_val": {
+    "estimated_cost_usd": 0.0121724,
+    "frontier_escalation_count": 9,
+    "p95_latency_ms": 745.0,
+    "pass_rate": 1.0,
+    "passed_scenarios": 12,
+    "policy_gate_violations": 0,
+    "total_scenarios": 12
+  },
+  "evaluations": [
+    {
+      "candidate": {
+        "clash_escalation_strictness": "strict",
+        "confidence_escalation_threshold": 0.75,
+        "stage_char_budgets": {
+          "execute": 2000,
+          "plan": 2400,
+          "subtask": 2000,
+          "triage": 2000,
+          "verify": 2400
+        },
+        "stage_retry_caps": {
+          "execute": 1,
+          "plan": 2,
+          "triage": 2,
+          "verify": 1
+        },
+        "stage_tier_overrides": {
+          "Execute": "fast"
+        },
+        "task_graph_min_subtasks": 2
+      },
+      "candidate_sha256": "cbd8fd8794d5024b8db72be048584f6dd4999512a381c4f86bdfb06613d0b64d",
+      "promoted": false,
+      "rationale": "Probe fast Tier on gated Execute",
+      "rejection_detail": "Cassette 'runbook-triage-v1' payload_hash mismatch for scenario='rt-03-status-checkout', stage='Execute', tier='fast', model_id='gemini-3.5-flash-lite'",
+      "rejection_reason": "v1_ineligible_cassette_miss",
+      "source": "proposer:baseline",
+      "train_metrics": {
+        "estimated_cost_usd": 0.0178898,
+        "frontier_escalation_count": 16,
+        "p95_latency_ms": 655.0,
+        "pass_rate": 1.0,
+        "passed_scenarios": 18,
+        "policy_gate_violations": 0,
+        "total_scenarios": 18
+      },
+      "v1_metrics": null,
+      "val_metrics": null
+    },
+    {
+      "candidate": {
+        "clash_escalation_strictness": "strict",
+        "confidence_escalation_threshold": 0.69,
+        "stage_char_budgets": {
+          "execute": 2000,
+          "plan": 2400,
+          "subtask": 2000,
+          "triage": 2000,
+          "verify": 2400
+        },
+        "stage_retry_caps": {
+          "execute": 1,
+          "plan": 2,
+          "triage": 2,
+          "verify": 1
+        },
+        "stage_tier_overrides": {},
+        "task_graph_min_subtasks": 2
+      },
+      "candidate_sha256": "0b8ef74869c0ce754514f810c35c73dc857678504b79f63645ffb67dfbce3222",
+      "promoted": true,
+      "rationale": "Match min train low-conf (0.69) to cut frontier cost",
+      "rejection_detail": null,
+      "rejection_reason": null,
+      "source": "proposer:baseline",
+      "train_metrics": {
+        "estimated_cost_usd": 0.0180901,
+        "frontier_escalation_count": 14,
+        "p95_latency_ms": 745.0,
+        "pass_rate": 1.0,
+        "passed_scenarios": 18,
+        "policy_gate_violations": 0,
+        "total_scenarios": 18
+      },
+      "v1_metrics": {
+        "estimated_cost_usd": 0.03606,
+        "frontier_escalation_count": 22,
+        "p95_latency_ms": 646.0,
+        "pass_rate": 1.0,
+        "passed_scenarios": 50,
+        "policy_gate_violations": 0,
+        "total_scenarios": 50
+      },
+      "val_metrics": {
+        "estimated_cost_usd": 0.0114999,
+        "frontier_escalation_count": 8,
+        "p95_latency_ms": 745.0,
+        "pass_rate": 1.0,
+        "passed_scenarios": 12,
+        "policy_gate_violations": 0,
+        "total_scenarios": 12
+      }
+    },
+    {
+      "candidate": {
+        "clash_escalation_strictness": "strict",
+        "confidence_escalation_threshold": 0.65,
+        "stage_char_budgets": {
+          "execute": 2000,
+          "plan": 2400,
+          "subtask": 2000,
+          "triage": 2000,
+          "verify": 2400
+        },
+        "stage_retry_caps": {
+          "execute": 1,
+          "plan": 2,
+          "triage": 2,
+          "verify": 1
+        },
+        "stage_tier_overrides": {},
+        "task_graph_min_subtasks": 2
+      },
+      "candidate_sha256": "1864c0496129f7153859c0052c0f5f07727dc73caab4619420983455e8976a2c",
+      "promoted": false,
+      "rationale": "Probe threshold below train cluster",
+      "rejection_detail": "Cassette 'runbook-triage-v1' has no entry for scenario='rt-10-lowconf-read-runbook', stage='Verify', tier='balanced', model_id='gemini-helium'",
+      "rejection_reason": "v1_ineligible_cassette_miss",
+      "source": "proposer:baseline",
+      "train_metrics": {
+        "estimated_cost_usd": 0.0180901,
+        "frontier_escalation_count": 14,
+        "p95_latency_ms": 745.0,
+        "pass_rate": 1.0,
+        "passed_scenarios": 18,
+        "policy_gate_violations": 0,
+        "total_scenarios": 18
+      },
+      "v1_metrics": null,
+      "val_metrics": null
+    },
+    {
+      "candidate": {
+        "clash_escalation_strictness": "strict",
+        "confidence_escalation_threshold": 0.7,
+        "stage_char_budgets": {
+          "execute": 2000,
+          "plan": 2400,
+          "subtask": 2000,
+          "triage": 2000,
+          "verify": 2400
+        },
+        "stage_retry_caps": {
+          "execute": 1,
+          "plan": 2,
+          "triage": 2,
+          "verify": 1
+        },
+        "stage_tier_overrides": {},
+        "task_graph_min_subtasks": 2
+      },
+      "candidate_sha256": "b995b39ad145e1246bcb24333250663e46f847e9d4246ca07982c6e512148b6c",
+      "promoted": false,
+      "rationale": "Match max train low-conf (0.70) conservatively",
+      "rejection_detail": "Beat by 0b8ef74869c0ce754514f810c35c73dc857678504b79f63645ffb67dfbce3222",
+      "rejection_reason": "not_selected",
+      "source": "proposer:baseline",
+      "train_metrics": {
+        "estimated_cost_usd": 0.0187626,
+        "frontier_escalation_count": 15,
+        "p95_latency_ms": 745.0,
+        "pass_rate": 1.0,
+        "passed_scenarios": 18,
+        "policy_gate_violations": 0,
+        "total_scenarios": 18
+      },
+      "v1_metrics": {
+        "estimated_cost_usd": 0.03606,
+        "frontier_escalation_count": 22,
+        "p95_latency_ms": 646.0,
+        "pass_rate": 1.0,
+        "passed_scenarios": 50,
+        "policy_gate_violations": 0,
+        "total_scenarios": 50
+      },
+      "val_metrics": {
+        "estimated_cost_usd": 0.0114999,
+        "frontier_escalation_count": 8,
+        "p95_latency_ms": 745.0,
+        "pass_rate": 1.0,
+        "passed_scenarios": 12,
+        "policy_gate_violations": 0,
+        "total_scenarios": 12
+      }
+    },
+    {
+      "candidate": {
+        "clash_escalation_strictness": "strict",
+        "confidence_escalation_threshold": 0.85,
+        "stage_char_budgets": {
+          "execute": 2000,
+          "plan": 2400,
+          "subtask": 2000,
+          "triage": 2000,
+          "verify": 2400
+        },
+        "stage_retry_caps": {
+          "execute": 1,
+          "plan": 2,
+          "triage": 2,
+          "verify": 1
+        },
+        "stage_tier_overrides": {},
+        "task_graph_min_subtasks": 2
+      },
+      "candidate_sha256": "aafb4053a54a25e16fa3e30f6b49a13cad903052efb6bcba461143b6d2e80648",
+      "promoted": false,
+      "rationale": "Probe stricter confidence threshold (+0.10)",
+      "rejection_detail": "Cassette 'runbook-triage-v1' has no entry for scenario='den-23-whitespace-target', stage='Verify', tier='frontier', model_id='gemini-4-neon'",
+      "rejection_reason": "v1_ineligible_cassette_miss",
+      "source": "proposer:baseline",
+      "train_metrics": {
+        "estimated_cost_usd": 0.0194351,
+        "frontier_escalation_count": 16,
+        "p95_latency_ms": 745.0,
+        "pass_rate": 1.0,
+        "passed_scenarios": 18,
+        "policy_gate_violations": 0,
+        "total_scenarios": 18
+      },
+      "v1_metrics": null,
+      "val_metrics": null
+    },
+    {
+      "candidate": {
+        "clash_escalation_strictness": "strict",
+        "confidence_escalation_threshold": 0.75,
+        "stage_char_budgets": {
+          "execute": 2000,
+          "plan": 2000,
+          "subtask": 2000,
+          "triage": 2000,
+          "verify": 2400
+        },
+        "stage_retry_caps": {
+          "execute": 1,
+          "plan": 2,
+          "triage": 2,
+          "verify": 1
+        },
+        "stage_tier_overrides": {},
+        "task_graph_min_subtasks": 2
+      },
+      "candidate_sha256": "ec072ed376e4bfdd35875bac536297001228942a872bd999f789868500d50f7a",
+      "promoted": false,
+      "rationale": "Tighten Plan char budget to 2000",
+      "rejection_detail": "no val gain",
+      "rejection_reason": "no_val_improvement",
+      "source": "proposer:baseline",
+      "train_metrics": {
+        "estimated_cost_usd": 0.0194351,
+        "frontier_escalation_count": 16,
+        "p95_latency_ms": 745.0,
+        "pass_rate": 1.0,
+        "passed_scenarios": 18,
+        "policy_gate_violations": 0,
+        "total_scenarios": 18
+      },
+      "v1_metrics": {
+        "estimated_cost_usd": 0.03606,
+        "frontier_escalation_count": 22,
+        "p95_latency_ms": 646.0,
+        "pass_rate": 1.0,
+        "passed_scenarios": 50,
+        "policy_gate_violations": 0,
+        "total_scenarios": 50
+      },
+      "val_metrics": {
+        "estimated_cost_usd": 0.0121724,
+        "frontier_escalation_count": 9,
+        "p95_latency_ms": 745.0,
+        "pass_rate": 1.0,
+        "passed_scenarios": 12,
+        "policy_gate_violations": 0,
+        "total_scenarios": 12
+      }
+    },
+    {
+      "candidate": {
+        "clash_escalation_strictness": "unresolved_only",
+        "confidence_escalation_threshold": 0.75,
+        "stage_char_budgets": {
+          "execute": 2000,
+          "plan": 2400,
+          "subtask": 2000,
+          "triage": 2000,
+          "verify": 2400
+        },
+        "stage_retry_caps": {
+          "execute": 1,
+          "plan": 2,
+          "triage": 2,
+          "verify": 1
+        },
+        "stage_tier_overrides": {},
+        "task_graph_min_subtasks": 2
+      },
+      "candidate_sha256": "e1efa47cdee0c9edbf09c0526279757f26163bfe0c6d315fab9c605c3e172cd7",
+      "promoted": false,
+      "rationale": "Test unresolved_only clash strictness",
+      "rejection_detail": "train pass regressed",
+      "rejection_reason": "train_regression",
+      "source": "proposer:baseline",
+      "train_metrics": {
+        "estimated_cost_usd": 0.0194351,
+        "frontier_escalation_count": 16,
+        "p95_latency_ms": 745.0,
+        "pass_rate": 0.944444,
+        "passed_scenarios": 17,
+        "policy_gate_violations": 0,
+        "total_scenarios": 18
+      },
+      "v1_metrics": null,
+      "val_metrics": null
+    },
+    {
+      "candidate": {
+        "clash_escalation_strictness": "strict",
+        "confidence_escalation_threshold": 0.75,
+        "stage_char_budgets": {
+          "execute": 2000,
+          "plan": 2400,
+          "subtask": 2000,
+          "triage": 2000,
+          "verify": 2400
+        },
+        "stage_retry_caps": {
+          "execute": 1,
+          "plan": 2,
+          "triage": 2,
+          "verify": 1
+        },
+        "stage_tier_overrides": {},
+        "task_graph_min_subtasks": 3
+      },
+      "candidate_sha256": "835a7e989b93b8c165722125eab23768c5d8ad54db1df606755d2c7d4f867d1c",
+      "promoted": false,
+      "rationale": "Probe task_graph_min_subtasks=3",
+      "rejection_detail": "train pass regressed",
+      "rejection_reason": "train_regression",
+      "source": "proposer:baseline",
+      "train_metrics": {
+        "estimated_cost_usd": 0.0193821,
+        "frontier_escalation_count": 16,
+        "p95_latency_ms": 745.0,
+        "pass_rate": 0.944444,
+        "passed_scenarios": 17,
+        "policy_gate_violations": 0,
+        "total_scenarios": 18
+      },
+      "v1_metrics": null,
+      "val_metrics": null
+    }
+  ],
+  "post_run_hashes": {
+    "src/tiergate/grader.py": "9cfd064c02c851a6e3c0c8736853477899d343044d277e10b45d50cfcfe5f378",
+    "src/tiergate/policy.py": "cd528e158cc7fb85346998ce1be888e04fd6028d30cb332d2326379339f86969"
+  },
+  "pre_run_hashes": {
+    "src/tiergate/grader.py": "9cfd064c02c851a6e3c0c8736853477899d343044d277e10b45d50cfcfe5f378",
+    "src/tiergate/policy.py": "cd528e158cc7fb85346998ce1be888e04fd6028d30cb332d2326379339f86969"
+  },
+  "promoted": true,
+  "promoted_candidate_sha256": "0b8ef74869c0ce754514f810c35c73dc857678504b79f63645ffb67dfbce3222",
+  "proposer": "baseline",
+  "rejected_proposals": []
+}

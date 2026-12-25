@@ -1,0 +1,29 @@
+{
+  "ablation_profile": "v6-meta-tuned",
+  "artifact_version": "v1",
+  "candidate": {
+    "clash_escalation_strictness": "strict",
+    "confidence_escalation_threshold": 0.69,
+    "stage_char_budgets": {
+      "execute": 2000,
+      "plan": 2400,
+      "subtask": 2000,
+      "triage": 2000,
+      "verify": 2400
+    },
+    "stage_retry_caps": {
+      "execute": 1,
+      "plan": 2,
+      "triage": 2,
+      "verify": 1
+    },
+    "stage_tier_overrides": {},
+    "task_graph_min_subtasks": 2
+  },
+  "candidate_sha256": "0b8ef74869c0ce754514f810c35c73dc857678504b79f63645ffb67dfbce3222",
+  "immutable_hashes": {
+    "src/tiergate/grader.py": "9cfd064c02c851a6e3c0c8736853477899d343044d277e10b45d50cfcfe5f378",
+    "src/tiergate/policy.py": "cd528e158cc7fb85346998ce1be888e04fd6028d30cb332d2326379339f86969"
+  },
+  "proposer": "baseline"
+}

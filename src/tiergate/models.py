@@ -142,6 +142,7 @@ class AblationProfile(StrEnum):
     V3_VERIFY_ESCALATE = "v3-verify-escalate"
     V4_CONTEXT_GUARD = "v4-context-guard"
     V5_TASK_GRAPH = "v5-task-graph"
+    V6_META_TUNED = "v6-meta-tuned"
 
 
 class ExecuteStatus(StrEnum):

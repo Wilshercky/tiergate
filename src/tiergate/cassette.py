@@ -19,11 +19,9 @@ Sha256Hex = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 
 
 def cassette_entry_profile(request: pr.StageRequest) -> str | None:
-    """Return 'v5-task-graph' for v5 Plan requests (distinct live schema/prompt), else None."""
-    is_v5_plan = (
-        request.stage is m.Stage.PLAN and request.profile is m.AblationProfile.V5_TASK_GRAPH
-    )
-    return m.AblationProfile.V5_TASK_GRAPH.value if is_v5_plan else None
+    """Return 'v5-task-graph' for v5/v6 Plan requests (distinct live schema/prompt), else None."""
+    tg = request.profile in {m.AblationProfile.V5_TASK_GRAPH, m.AblationProfile.V6_META_TUNED}
+    return m.AblationProfile.V5_TASK_GRAPH.value if request.stage is m.Stage.PLAN and tg else None
 
 
 def compute_payload_hash(payload: Mapping[str, m.JsonValue]) -> str:
