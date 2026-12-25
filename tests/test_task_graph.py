@@ -3350,3 +3350,241 @@ def test_fix4a_round2_dual_retry_exhausted_resume_retry_failed_preserves_v4_tria
         assert res_v4.succeeded is False
         assert res_v4.failure_stage is Stage.VERIFY
         assert res_v4.plan is not None
+
+
+def test_fix4a_round3_reverse_order_v4_verify_recovery_preserves_succeeded_v5_triage(
+    tmp_path: Path,
+) -> None:
+    import importlib.util
+    import sys
+
+    from google.genai import errors as genai_errors
+    from google.genai import types as genai_types
+
+    from tiergate import (
+        ExecuteProviderOutput,
+        GenAIRawResponse,
+        GoogleGenAIClient,
+        TriageOutput,
+        VerifyProviderOutput,
+    )
+    from tiergate.models import FlatPlanOutput, PlanOutput
+
+    rec_path = REPO_ROOT / "scripts" / "record_cassettes.py"
+    spec = importlib.util.spec_from_file_location("tiergate_test_record_r3_reverse", rec_path)
+    assert spec is not None
+    assert spec.loader is not None
+    rec_mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = rec_mod
+    spec.loader.exec_module(rec_mod)
+
+    pack = load_scenario_pack(SCENARIOS_V2_PATH)
+    contexts = extract_scenario_contexts(pack.metadata)
+    expected_map = extract_expected_subtasks(pack.metadata)
+    sc24 = next(s for s in pack.scenarios if s.scenario_id == "sub-24-status-deploy-chain")
+    c_status: dict[str, object] = {
+        "name": "get_service_status",
+        "arguments": {"service_id": "checkout-api"},
+    }
+    c_deploy: dict[str, object] = {
+        "name": "fetch_deploy_log",
+        "arguments": {"service_id": "checkout-api", "limit": 10},
+    }
+
+    phase = "initial"
+    ctx_triage_calls = 0
+    ctx_triage_successes = 0
+    phase2_stages: list[str] = []
+    total_calls = 0
+
+    def _transport(
+        _model_id: str,
+        prompt: str,
+        cfg: genai_types.GenerateContentConfig,
+    ) -> GenAIRawResponse:
+        nonlocal ctx_triage_calls, ctx_triage_successes, total_calls
+        total_calls += 1
+        schema = cfg.response_json_schema
+        if schema == TriageOutput.model_json_schema():
+            if phase == "recover_v4":
+                phase2_stages.append("Triage")
+            if '"context_projection"' in prompt:
+                ctx_triage_calls += 1
+                if ctx_triage_calls == 1:
+                    raise genai_errors.ClientError(429, {"error": {"message": "Transient 429"}})
+                ctx_triage_successes += 1
+                summary = f"Context triage #{ctx_triage_successes}"
+            else:
+                summary = "Baseline triage"
+            payload: dict[str, object] = {
+                "severity": "high",
+                "service_id": "checkout-api",
+                "refund_requested": False,
+                "tags": ["deploy"],
+                "summary": summary,
+            }
+        elif schema == FlatPlanOutput.model_json_schema():
+            if phase == "recover_v4":
+                phase2_stages.append("Plan")
+            payload = {
+                "runbook_id": "rb-deploy-rollback",
+                "rationale": "Flat plan.",
+                "confidence": 0.92,
+                "proposed_tool_calls": [c_status, c_deploy],
+            }
+        elif schema == PlanOutput.model_json_schema():
+            if phase == "recover_v4":
+                phase2_stages.append("PlanGraph")
+            assert "Context triage #1" in prompt
+            payload = {
+                "runbook_id": "rb-deploy-rollback",
+                "rationale": "Decomposed plan.",
+                "confidence": 0.92,
+                "proposed_tool_calls": [],
+                "subtasks": [
+                    {
+                        "subtask_id": "check-status",
+                        "title": "Check checkout-api status",
+                        "depends_on": [],
+                        "allowed_tools": ["get_service_status"],
+                        "read_only": True,
+                        "proposed_tool_calls": [c_status],
+                    },
+                    {
+                        "subtask_id": "fetch-deploy-log",
+                        "title": "Fetch deploy log",
+                        "depends_on": ["check-status"],
+                        "allowed_tools": ["fetch_deploy_log"],
+                        "read_only": True,
+                        "proposed_tool_calls": [c_deploy],
+                    },
+                ],
+            }
+        elif schema == VerifyProviderOutput.model_json_schema():
+            if phase == "recover_v4":
+                phase2_stages.append("Verify")
+            # Fail only v4 Verify in initial phase while v1, v3, and v5 succeed.
+            if (
+                phase == "initial"
+                and '"context_projection"' in prompt
+                and '"task_graph"' not in prompt
+            ):
+                raise genai_errors.ClientError(429, {"error": {"message": "v4 Verify 429"}})
+            payload = {
+                "verified": True,
+                "cited_runbook_id": "rb-deploy-rollback",
+                "policy_verdicts_consistent": True,
+                "notes": "Verified.",
+            }
+        else:
+            assert schema == ExecuteProviderOutput.model_json_schema()
+            if phase == "recover_v4":
+                phase2_stages.append("Execute")
+            payload = {"summary": "Executed.", "resolved": True}
+        return GenAIRawResponse(text=json.dumps(payload), input_tokens=80, output_tokens=40)
+
+    client = GoogleGenAIClient(
+        pricing=rec_mod.DEFAULT_PRICING,
+        env={"GEMINI_API_KEY": "test-local-key"},
+        max_retries=0,
+        sleep_fn=lambda _s: None,
+        transport=_transport,
+    )
+    out_path = tmp_path / "live_r3_reverse.json"
+
+    # 1) Initial recording: v1, v3, and v5 succeed; v4 fails at Verify after sharing Triage K.
+    rec_mod.record_ledger(
+        scenarios=(sc24,),
+        provider=client,
+        tier_models=rec_mod.DEFAULT_TIER_MODELS,
+        cassette_id="live-r3-reverse",
+        source="live-gemini-api",
+        output_path=out_path,
+        stub_specs={},
+        profiles=rec_mod.V2_RECORDING_PROFILES,
+        scenario_contexts=contexts,
+    )
+    assert ctx_triage_calls == 2
+    assert ctx_triage_successes == 1
+    initial_cas = load_cassette(out_path)
+    init_v4 = Harness(
+        provider=CassetteReplayClient(initial_cas), tier_models=rec_mod.DEFAULT_TIER_MODELS
+    ).run(sc24, profile=AblationProfile.V4_CONTEXT_GUARD, context=contexts[sc24.scenario_id])
+    init_v5 = Harness(
+        provider=CassetteReplayClient(initial_cas), tier_models=rec_mod.DEFAULT_TIER_MODELS
+    ).run(sc24, profile=AblationProfile.V5_TASK_GRAPH, context=contexts[sc24.scenario_id])
+    assert init_v4.succeeded is False
+    assert init_v4.failure_stage is Stage.VERIFY
+    assert init_v5.succeeded is True
+
+    # 2) Follow-up --resume --retry-failed: v4 recovers Verify WITHOUT dropping v5's Triage key K.
+    phase = "recover_v4"
+    rec_mod.record_ledger(
+        scenarios=(sc24,),
+        provider=client,
+        tier_models=rec_mod.DEFAULT_TIER_MODELS,
+        cassette_id="live-r3-reverse",
+        source="live-gemini-api",
+        output_path=out_path,
+        stub_specs={},
+        profiles=rec_mod.V2_RECORDING_PROFILES,
+        scenario_contexts=contexts,
+        resume=True,
+        retry_failed=True,
+    )
+    assert ctx_triage_calls == 2
+    assert ctx_triage_successes == 1
+    assert "Triage" not in phase2_stages
+    assert "PlanGraph" not in phase2_stages
+    assert "Verify" in phase2_stages
+
+    # 3) Full offline replay of all profiles v0-v6 succeeds with 0 CassetteMissError!
+    recorded = load_cassette(out_path)
+    all_profiles = (
+        AblationProfile.V0_NAIVE_FAST,
+        AblationProfile.V1_SCHEMA_RETRY,
+        AblationProfile.V2_TIERED_GATED,
+        AblationProfile.V3_VERIFY_ESCALATE,
+        AblationProfile.V4_CONTEXT_GUARD,
+        AblationProfile.V5_TASK_GRAPH,
+        AblationProfile.V6_META_TUNED,
+    )
+    replay_results = {
+        prof: Harness(
+            provider=CassetteReplayClient(recorded), tier_models=rec_mod.DEFAULT_TIER_MODELS
+        ).run(sc24, profile=prof, context=contexts[sc24.scenario_id])
+        for prof in all_profiles
+    }
+    for prof, res in replay_results.items():
+        assert res.succeeded is True, f"{prof.value} failed replay: {res.failure_reason}"
+    v4_triage = replay_results[AblationProfile.V4_CONTEXT_GUARD].triage
+    v5_triage = replay_results[AblationProfile.V5_TASK_GRAPH].triage
+    assert v4_triage is not None
+    assert v5_triage is not None
+    assert v4_triage.summary == v5_triage.summary == "Context triage #1"
+    assert (
+        grade_workflow_result(
+            sc24,
+            replay_results[AblationProfile.V5_TASK_GRAPH],
+            context=contexts[sc24.scenario_id],
+            expected_subtasks=expected_map[sc24.scenario_id],
+        ).passed
+        is True
+    )
+
+    # 4) Subsequent --resume --retry-failed makes 0 extra calls!
+    calls_before_third = total_calls
+    rec_mod.record_ledger(
+        scenarios=(sc24,),
+        provider=client,
+        tier_models=rec_mod.DEFAULT_TIER_MODELS,
+        cassette_id="live-r3-reverse",
+        source="live-gemini-api",
+        output_path=out_path,
+        stub_specs={},
+        profiles=rec_mod.V2_RECORDING_PROFILES,
+        scenario_contexts=contexts,
+        resume=True,
+        retry_failed=True,
+    )
+    assert total_calls == calls_before_third

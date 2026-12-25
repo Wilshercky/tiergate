@@ -580,15 +580,21 @@ def record_ledger(
     harness = Harness(provider=_ReusingRecorder(), tier_models=tier_models)
     ctxs = scenario_contexts or {}
     skipped_ok, skipped_failed = 0, 0
-    succeeded_keys: set[_EntryKey] = set()
+    probed: dict[tuple[AblationProfile, str], tuple[_RecordedStatus, frozenset[_EntryKey]]] = {
+        (profile, scenario.scenario_id): _probe_recorded_run(
+            existing, scenario, profile, tier_models, ctxs.get(scenario.scenario_id)
+        )
+        for profile in profiles
+        for scenario in scenarios
+    }
+    succeeded_keys: set[_EntryKey] = {
+        k for st, ks in probed.values() if st == "succeeded" for k in ks
+    }
     for profile in profiles:
         for scenario in scenarios:
             ctx = ctxs.get(scenario.scenario_id)
-            status, consumed_keys = _probe_recorded_run(
-                existing, scenario, profile, tier_models, ctx
-            )
+            status, consumed_keys = probed[(profile, scenario.scenario_id)]
             if status == "succeeded":
-                succeeded_keys.update(consumed_keys)
                 skipped_ok += 1
                 continue
             if status == "failed":
