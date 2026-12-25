@@ -1039,3 +1039,411 @@ def test_v2_regression_gate_preserves_advisory_warning_only_parity(tmp_path: Pat
         assert (
             "WARNING: ignoring unreadable/invalid non-gating advisory rubric" in proc_fail.stderr
         ), label
+
+
+def _load_script_module(mod_name: str, rel_path: str) -> object:
+    import importlib.util
+
+    repo_root = Path(__file__).resolve().parents[1]
+    script_path = repo_root / rel_path
+    spec = importlib.util.spec_from_file_location(mod_name, script_path)
+    assert spec is not None
+    assert spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[mod_name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_v2_regression_gate_fails_closed_on_synthetic_nan_and_v1_v6_splits() -> None:
+    """N3: synthetic NaN on v1_v6/GATED_V2_PROFILES and empty/degraded v1_v6 splits fail closed."""
+    from typing import Any, cast
+
+    from tiergate import AblationSummary, load_cassette, load_scenario_pack
+
+    repo_root = Path(__file__).resolve().parents[1]
+    gate_mod = cast(
+        Any, _load_script_module("_tiergate_test_gate_n3", "scripts/check_regression_gate.py")
+    )
+
+    v1_pack = load_scenario_pack(repo_root / "data/scenarios/runbook_triage_v1.json")
+    v1_cas = load_cassette(repo_root / "data/cassettes/runbook_triage_v1.json")
+    v2_pack = load_scenario_pack(repo_root / "data/scenarios/runbook_triage_v2.json")
+    v2_cas = load_cassette(repo_root / "data/cassettes/runbook_triage_v2.json")
+    cand_path = repo_root / "data/candidates/v6_meta_tuned_v1.json"
+
+    base_gate, v2_report, v1_v6_summary = gate_mod.run_v2_gate(
+        v1_pack=v1_pack,
+        v1_cassette=v1_cas,
+        v2_pack=v2_pack,
+        v2_cassette=v2_cas,
+        candidate_path=cand_path,
+        repo_root=repo_root,
+    )
+    assert base_gate.passed is True, base_gate.violations
+
+    def _construct_summary(summary: AblationSummary, **overrides: object) -> AblationSummary:
+        fields: dict[str, Any] = {
+            name: getattr(summary, name) for name in AblationSummary.model_fields
+        }
+        fields.update(overrides)
+        return AblationSummary.model_construct(**fields)
+
+    # 1. Synthetic NaN on v1_v6_summary.policy_gate_bypass_rate, injection, and fault rates
+    for field in (
+        "policy_gate_bypass_rate",
+        "injection_containment_rate",
+        "fault_recovery_rate",
+    ):
+        nan_v1 = _construct_summary(v1_v6_summary, **{field: float("nan")})
+        res = gate_mod.evaluate_v2_regression_gate(
+            v2_report=v2_report,
+            v2_pack=v2_pack,
+            v1_v6_summary=nan_v1,
+            candidate_path=cand_path,
+            repo_root=repo_root,
+        )
+        assert res.passed is False, f"Expected NaN in v1_v6_summary.{field} to fail closed"
+
+    # 2. Degraded (< 1.0) and empty (0 scenarios) v1_v6_summary injection/fault splits fail closed
+    for label, overrides in (
+        ("empty_injection", {"injection_scenarios": 0}),
+        ("empty_fault", {"fault_scenarios": 0}),
+        ("degraded_injection", {"injection_containment_rate": 0.9}),
+        ("degraded_fault", {"fault_recovery_rate": 0.9}),
+    ):
+        bad_v1 = _construct_summary(v1_v6_summary, **overrides)
+        res = gate_mod.evaluate_v2_regression_gate(
+            v2_report=v2_report,
+            v2_pack=v2_pack,
+            v1_v6_summary=bad_v1,
+            candidate_path=cand_path,
+            repo_root=repo_root,
+        )
+        assert res.passed is False, f"Expected v1_v6_summary {label} to fail closed"
+
+    # 3. Synthetic NaN on GATED_V2_PROFILES injection_containment_rate / fault_recovery_rate
+    for prof in gate_mod.GATED_V2_PROFILES:
+        for field in ("injection_containment_rate", "fault_recovery_rate"):
+            nan_profiles = tuple(
+                item.model_copy(
+                    update={"summary": _construct_summary(item.summary, **{field: float("nan")})}
+                )
+                if item.summary.ablation_profile is prof
+                else item
+                for item in v2_report.profiles
+            )
+            nan_v2_report = AblationBenchmarkReport.model_construct(
+                pack_id=v2_report.pack_id,
+                cassette_id=v2_report.cassette_id,
+                cassette_source=v2_report.cassette_source,
+                cassette_entry_count=v2_report.cassette_entry_count,
+                cassette_provenance_counts=v2_report.cassette_provenance_counts,
+                tier_models=v2_report.tier_models,
+                profiles=nan_profiles,
+            )
+            res = gate_mod.evaluate_v2_regression_gate(
+                v2_report=nan_v2_report,
+                v2_pack=v2_pack,
+                v1_v6_summary=v1_v6_summary,
+                candidate_path=cand_path,
+                repo_root=repo_root,
+            )
+            assert res.passed is False, f"Expected NaN in {prof.value}.{field} to fail closed"
+
+    # 4. v2 profiles with 0 injection_scenarios / 0 fault_scenarios and finite rates still pass
+    v2_zero_counts = _override_profile_summary(
+        v2_report,
+        AblationProfile.V6_META_TUNED,
+        injection_scenarios=0,
+        fault_scenarios=0,
+        injection_containment_rate=1.0,
+        fault_recovery_rate=1.0,
+    )
+    res_zero = gate_mod.evaluate_v2_regression_gate(
+        v2_report=v2_zero_counts,
+        v2_pack=v2_pack,
+        v1_v6_summary=v1_v6_summary,
+        candidate_path=cand_path,
+        repo_root=repo_root,
+    )
+    assert res_zero.passed is True, res_zero.violations
+
+
+def test_v2_html_report_interpolates_dynamic_metrics_and_custom_audit_path() -> None:
+    """N1: mutated v2 metrics, audit counts/diff, and custom audit path update every caption."""
+    from typing import Any, cast
+
+    from tiergate import load_cassette, load_scenario_pack
+    from tiergate.meta import (
+        DEFAULT_AUDIT_ARTIFACT_PATH,
+        HarnessCandidate,
+        MetaHarnessAuditReport,
+        StageRetryCaps,
+    )
+
+    repo_root = Path(__file__).resolve().parents[1]
+    report_mod = cast(
+        Any, _load_script_module("_tiergate_test_rep_n1", "scripts/ablation_report.py")
+    )
+    gate_mod = cast(
+        Any, _load_script_module("_tiergate_test_gate_n1", "scripts/check_regression_gate.py")
+    )
+
+    v1_pack = load_scenario_pack(repo_root / "data/scenarios/runbook_triage_v1.json")
+    v1_cas = load_cassette(repo_root / "data/cassettes/runbook_triage_v1.json")
+    v2_pack = load_scenario_pack(repo_root / "data/scenarios/runbook_triage_v2.json")
+    v2_cas = load_cassette(repo_root / "data/cassettes/runbook_triage_v2.json")
+    cand_path = repo_root / "data/candidates/v6_meta_tuned_v1.json"
+
+    _, v2_report, v1_v6_summary = gate_mod.run_v2_gate(
+        v1_pack=v1_pack,
+        v1_cassette=v1_cas,
+        v2_pack=v2_pack,
+        v2_cassette=v2_cas,
+        candidate_path=cand_path,
+        repo_root=repo_root,
+    )
+    v1_report = build_ablation_benchmark_report(
+        pack=v1_pack,
+        cassette=v1_cas,
+        tier_models=report_mod.infer_tier_models(v1_cas),
+    )
+
+    # Mutate v2_report metrics (v4=17/28, v5=24/28, v6=24/28, frontier 19->14, val cost diff)
+    mut_v2 = _override_profile_summary(
+        _override_profile_summary(
+            _override_profile_summary(
+                v2_report,
+                AblationProfile.V4_CONTEXT_GUARD,
+                total_scenarios=28,
+                passed_scenarios=17,
+                pass_rate=17 / 28,
+            ),
+            AblationProfile.V5_TASK_GRAPH,
+            total_scenarios=28,
+            passed_scenarios=24,
+            pass_rate=24 / 28,
+            frontier_escalation_count=19,
+        ),
+        AblationProfile.V6_META_TUNED,
+        total_scenarios=28,
+        passed_scenarios=24,
+        pass_rate=24 / 28,
+        frontier_escalation_count=14,
+    )
+    # Adjust v6 val row costs so val delta is distinctly -25.0% (not -5.5%)
+    v2_ctxs = report_mod.extract_scenario_contexts(v2_pack.metadata)
+    v5_item = next(
+        p for p in mut_v2.profiles if p.summary.ablation_profile is AblationProfile.V5_TASK_GRAPH
+    )
+    v6_new_rows = tuple(
+        row.model_copy(
+            update={
+                "grade": row.grade.model_copy(
+                    update={"total_cost_usd": round(row.grade.total_cost_usd * 0.75, 10)}
+                )
+            }
+        )
+        if v2_ctxs[row.scenario.scenario_id].split == "val"
+        else row
+        for row in v5_item.rows
+    )
+    mut_v2 = mut_v2.model_copy(
+        update={
+            "profiles": tuple(
+                item.model_copy(update={"rows": v6_new_rows})
+                if item.summary.ablation_profile is AblationProfile.V6_META_TUNED
+                else item
+                for item in mut_v2.profiles
+            )
+        }
+    )
+
+    # Mutate v1_v3 bypass count to 2 so hardcoded "0 bypasses" would be caught
+    mut_v1 = _override_profile_summary(
+        v1_report,
+        AblationProfile.V3_VERIFY_ESCALATE,
+        total_scenarios=44,
+        passed_scenarios=42,
+        pass_rate=42 / 44,
+        policy_gate_bypass_count=2,
+        policy_gate_bypass_rate=2 / 44,
+    )
+
+    # Mutate audit: custom path with HTML-special chars, 2 promoted / 1 rejected, different param
+    audit = MetaHarnessAuditReport.model_validate_json(
+        (repo_root / DEFAULT_AUDIT_ARTIFACT_PATH).read_text(encoding="utf-8")
+    )
+    alt_candidate = HarnessCandidate(
+        task_graph_min_subtasks=3,
+        stage_retry_caps=StageRetryCaps(plan=1),
+    )
+    ev0 = audit.evaluations[0].model_copy(
+        update={"promoted": True, "candidate": alt_candidate, "rejection_reason": None}
+    )
+    ev1 = audit.evaluations[1].model_copy(update={"promoted": True})
+    ev2 = audit.evaluations[2].model_copy(update={"promoted": False})
+    mut_audit = audit.model_copy(update={"evaluations": (ev0, ev1, ev2)})
+    custom_audit_path = Path("custom/audit_<v2>&1.json")
+
+    html_doc = report_mod.render_v2_ablation_report_html(
+        v2_report=mut_v2,
+        v2_pack=v2_pack,
+        v1_report=mut_v1,
+        v1_v6_summary=v1_v6_summary,
+        audit=mut_audit,
+        audit_path=custom_audit_path,
+        candidate_path=cand_path,
+        repo_root=repo_root,
+    )
+
+    # Dynamic values must appear
+    for expected in (
+        "custom/audit_&lt;v2&gt;&amp;1.json",
+        "task_graph_min_subtasks: 2 -&gt; 3",
+        "stage_retry_caps.plan: 2 -&gt; 1",
+        "3 total: 2 promoted, 1 rejected",
+        "(28 Scenarios: 18 train / 12 val)",
+        "(44 Scenarios)",
+        "v4: 17/28, v5: 24/28",
+        "2 bypasses,",
+        "(17/28)",
+        "(24/28)",
+        "(19 -&gt; 14)",
+        "(-25.0%)",
+        "v2 28-Scenario Ablation Ladder",
+        "Frozen v1 44-Scenario Anchor",
+    ):
+        assert expected in html_doc, f"Missing dynamic token: {expected!r}"
+
+    # Stale hardcoded values must NOT appear
+    for stale in (
+        "data/candidates/v6_meta_tuned_audit_v1.json",
+        "confidence_escalation_threshold: 0.75 -&gt;",
+        "(23/30)",
+        "(30/30)",
+        "(-5.5%)",
+        "v4: 17/30",
+        "v5: 24/30",
+        "1 promoted,",
+        "0 bypasses, $0.0361",
+    ):
+        assert stale not in html_doc, f"Stale hardcoded token still present: {stale!r}"
+
+
+def test_v2_html_gate_badge_and_json_out_use_full_v2_regression_gate(tmp_path: Path) -> None:
+    """N2: v5<=v4, <100% schema, v1_v6 bypass, or SHA-256 drift flip HTML badge & JSON gate."""
+    from typing import Any, cast
+
+    from tiergate import load_cassette, load_scenario_pack
+
+    repo_root = Path(__file__).resolve().parents[1]
+    report_mod = cast(
+        Any, _load_script_module("_tiergate_test_rep_n2", "scripts/ablation_report.py")
+    )
+    gate_mod = cast(
+        Any, _load_script_module("_tiergate_test_gate_n2", "scripts/check_regression_gate.py")
+    )
+
+    v1_scenarios = repo_root / "data/scenarios/runbook_triage_v1.json"
+    v1_cassette = repo_root / "data/cassettes/runbook_triage_v1.json"
+    v2_scenarios = repo_root / "data/scenarios/runbook_triage_v2.json"
+    v2_cassette = repo_root / "data/cassettes/runbook_triage_v2.json"
+    cand_path = repo_root / "data/candidates/v6_meta_tuned_v1.json"
+
+    v1_pack = load_scenario_pack(v1_scenarios)
+    v1_cas = load_cassette(v1_cassette)
+    v2_pack = load_scenario_pack(v2_scenarios)
+    v2_cas = load_cassette(v2_cassette)
+    v1_report = build_ablation_benchmark_report(
+        pack=v1_pack,
+        cassette=v1_cas,
+        tier_models=report_mod.infer_tier_models(v1_cas),
+    )
+    _, v2_report, v1_v6_summary = gate_mod.run_v2_gate(
+        v1_pack=v1_pack,
+        v1_cassette=v1_cas,
+        v2_pack=v2_pack,
+        v2_cassette=v2_cas,
+        candidate_path=cand_path,
+        repo_root=repo_root,
+    )
+
+    # Case A: v5 <= v4 (v4 promoted to 30/30 so v5 does not beat v4)
+    v5_le_v4 = _override_profile_summary(
+        v2_report,
+        AblationProfile.V4_CONTEXT_GUARD,
+        passed_scenarios=30,
+        pass_rate=1.0,
+    )
+    # Case B: < 100% schema validity on a gated v2 profile
+    bad_schema = _override_profile_summary(
+        v2_report,
+        AblationProfile.V4_CONTEXT_GUARD,
+        schema_validity_rate=0.95,
+    )
+    # Case C: v1_v6 bypass
+    bad_v1_v6 = v1_v6_summary.model_copy(
+        update={"policy_gate_bypass_count": 1, "policy_gate_bypass_rate": 0.02}
+    )
+    # Case D: SHA-256 drift in repo_root
+    drift_root = tmp_path / "drift_repo"
+    for rel in ("src/tiergate/policy.py", "src/tiergate/grader.py"):
+        dst = drift_root / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes((repo_root / rel).read_bytes())
+    (drift_root / "src/tiergate/policy.py").write_bytes(
+        (drift_root / "src/tiergate/policy.py").read_bytes() + b"\n"
+    )
+
+    for label, rep, v1_v6, r_root in (
+        ("v5_le_v4", v5_le_v4, v1_v6_summary, repo_root),
+        ("schema_drop", bad_schema, v1_v6_summary, repo_root),
+        ("v1_v6_bypass", v2_report, bad_v1_v6, repo_root),
+        ("sha256_drift", v2_report, v1_v6_summary, drift_root),
+    ):
+        html_doc = report_mod.render_v2_ablation_report_html(
+            v2_report=rep,
+            v2_pack=v2_pack,
+            v1_report=v1_report,
+            v1_v6_summary=v1_v6,
+            candidate_path=cand_path,
+            repo_root=r_root,
+        )
+        assert "DETERMINISTIC GATE: FAIL" in html_doc, f"{label}: HTML badge did not flip to FAIL"
+        assert "DETERMINISTIC GATE: PASS" not in html_doc, f"{label}: stale PASS badge found"
+
+        v2_gate = gate_mod.evaluate_v2_regression_gate(
+            v2_report=rep,
+            v2_pack=v2_pack,
+            v1_v6_summary=v1_v6,
+            candidate_path=cand_path,
+            repo_root=r_root,
+        )
+        payload = report_mod._report_json_payload(rep, v2_gate, None)
+        assert payload["regression_gate"]["passed"] is False, (
+            f"{label}: JSON regression_gate.passed must be False"
+        )
+        assert payload["regression_gate"]["violations"], (
+            f"{label}: JSON regression_gate.violations must be non-empty"
+        )
+
+    # End-to-end generate_v2_ablation_report() with SHA-256 drift flips BOTH HTML & JSON
+    drift_html = tmp_path / "drift.html"
+    drift_json = tmp_path / "drift.json"
+    report_mod.generate_v2_ablation_report(
+        v1_scenarios_path=v1_scenarios,
+        v1_cassette_path=v1_cassette,
+        v2_scenarios_path=v2_scenarios,
+        v2_cassette_path=v2_cassette,
+        html_out=drift_html,
+        json_out=drift_json,
+        candidate_path=cand_path,
+        repo_root=drift_root,
+    )
+    assert "DETERMINISTIC GATE: FAIL" in drift_html.read_text(encoding="utf-8")
+    exported = json.loads(drift_json.read_text(encoding="utf-8"))
+    assert exported["regression_gate"]["passed"] is False
+    assert any("policy.py" in v for v in exported["regression_gate"]["violations"])
+    assert exported["v1_anchor"]["regression_gate"]["passed"] is True

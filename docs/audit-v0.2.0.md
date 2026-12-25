@@ -57,7 +57,8 @@ Verified via `uv run --frozen python scripts/check_harness.py --print-hashes`, `
 | --- | --- | --- |
 | `src/tiergate/policy.py` | `cd528e158cc7fb85346998ce1be888e04fd6028d30cb332d2326379339f86969` | Byte-identical across `v0.1.1` → `v0.2.0` |
 | `src/tiergate/grader.py` | `9cfd064c02c851a6e3c0c8736853477899d343044d277e10b45d50cfcfe5f378` | Pre/post `Meta-Harness` SHA-256 locked |
-| Promoted candidate (`v6_meta_tuned_v1.json`) | `0b8ef74869c0ce754514f810c35c73dc857678504b79f63645ffb67dfbce3222` | Verified by `make gate` & `load_candidate_artifact()` |
+| Promoted `candidate_sha256` (`v6_meta_tuned_v1.json`) | `0b8ef74869c0ce754514f810c35c73dc857678504b79f63645ffb67dfbce3222` | Canonical `HarnessCandidate` JSON digest verified by `make gate` & `load_candidate_artifact()` |
+| Raw file SHA-256 (`data/candidates/v6_meta_tuned_v1.json`) | `bfc5404ab9bed8e408a8ed0b3b0f6e4919d3bc94547d3af689c0d5f946564b4f` | Full on-disk candidate artifact envelope file digest (`shasum -a 256`) |
 
 ## 5. Exact Per-Module `ADR-0003` LOC Breakdown
 
