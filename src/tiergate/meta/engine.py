@@ -120,6 +120,7 @@ def run_meta_harness(
     expected_hashes: Mapping[str, str] | None = None,
     candidate_output_path: Path | None = None,
     audit_output_path: Path | None = None,
+    v1_tier_models: m.TierModelMap | None = None,
 ) -> MetaHarnessResult:
     """Run bounded offline Meta-Harness with SHA-256 locks, train ranking, and promotion gate."""
     pre = (
@@ -129,16 +130,9 @@ def run_meta_harness(
     )
     ctxs = cx.extract_scenario_contexts(v2_pack.metadata)
     subs = gx.extract_expected_subtasks(v2_pack.metadata)
-    tr_s = tuple(
-        s
-        for s in v2_pack.scenarios
-        if ctxs.get(s.scenario_id) and ctxs[s.scenario_id].split == "train"
-    )
-    va_s = tuple(
-        s
-        for s in v2_pack.scenarios
-        if ctxs.get(s.scenario_id) and ctxs[s.scenario_id].split == "val"
-    )
+    sp = {k: v.split for k, v in ctxs.items()}
+    tr_s = tuple(s for s in v2_pack.scenarios if sp.get(s.scenario_id) == "train")
+    va_s = tuple(s for s in v2_pack.scenarios if sp.get(s.scenario_id) == "val")
     if len(tr_s) + len(va_s) != len(v2_pack.scenarios) or not tr_s or not va_s:
         raise ValueError("v2 ScenarioPack must partition all Scenarios into non-empty train & val")
 
@@ -150,8 +144,8 @@ def run_meta_harness(
         use_ctx: bool = True,
         want_tr: bool = False,
     ) -> tuple[mm.SplitMetrics, tuple[mp.TrainTraceSummary, ...]]:
-        prov = cas.CassetteReplayClient(cas_l)
-        h = hr.Harness(provider=prov, tier_models=tier_models, candidate=cand)
+        tm_eff = tier_models if use_ctx else (v1_tier_models or tier_models)
+        h = hr.Harness(provider=cas.CassetteReplayClient(cas_l), tier_models=tm_eff, candidate=cand)
         grades, traces = list[gr.ScenarioGrade](), list[mp.TrainTraceSummary]()
         for sc in scs:
             c, es = (
@@ -174,11 +168,8 @@ def run_meta_harness(
         md["frontier_escalation_count"] = sm.frontier_escalation_count
         return mm.SplitMetrics.model_validate(md), tuple(traces)
 
-    v5, v6, base_c = (
-        m.AblationProfile.V5_TASK_GRAPH,
-        m.AblationProfile.V6_META_TUNED,
-        mm.HarnessCandidate(),
-    )
+    v5, v6 = m.AblationProfile.V5_TASK_GRAPH, m.AblationProfile.V6_META_TUNED
+    base_c = mm.HarnessCandidate()
     b_tr, tr_traces = _eval(tr_s, v2_cassette, v5, want_tr=True)
     b_va, _ = _eval(va_s, v2_cassette, v5)
     b_v1, _ = _eval(v1_pack.scenarios, v1_cassette, v5, use_ctx=False)
@@ -195,15 +186,14 @@ def run_meta_harness(
             continue
         if tm.policy_gate_violations > 0:
             tr_rej.append(_rec(p, sha, tm, rsn=_RR.POLICY_GATE_VIOLATION, dtl="train violation"))
+        elif tm.passed_scenarios < b_tr.passed_scenarios:
+            tr_rej.append(_rec(p, sha, tm, rsn=_RR.TRAIN_REGRESSION, dtl="train pass regressed"))
         else:
             ranked.append((p, sha, tm))
     ranked.sort(key=lambda r: r[2].ranking_key(r[1]))
 
-    evals, win_c, win_sha = (
-        list[mm.CandidateEvaluation](),
-        cast(mm.HarnessCandidate | None, None),
-        cast(str | None, None),
-    )
+    evals: list[mm.CandidateEvaluation] = []
+    win_c, win_sha = cast(mm.HarnessCandidate | None, None), cast(str | None, None)
     for p, sha, tm in ranked:
         try:
             v1m, _ = _eval(v1_pack.scenarios, v1_cassette, v6, p.candidate, use_ctx=False)
@@ -233,17 +223,14 @@ def run_meta_harness(
     evals.extend(tr_rej)
 
     post = verify_boundary_hashes(repo_root, pre, phase="post_run")
-    art = (
-        mm.CandidateArtifact(
+    art: mm.CandidateArtifact | None = None
+    if win_c is not None and win_sha is not None:
+        art = mm.CandidateArtifact(
             candidate_sha256=win_sha, proposer=proposer.name, candidate=win_c, immutable_hashes=post
         )
-        if win_c is not None and win_sha is not None
-        else None
-    )
     ad: dict[str, object] = {"proposer": proposer.name, "promoted": art is not None}
-    ad.update(
-        baseline_candidate_sha256=base_c.candidate_sha256(), promoted_candidate_sha256=win_sha
-    )
+    ad["baseline_candidate_sha256"] = base_c.candidate_sha256()
+    ad["promoted_candidate_sha256"] = win_sha
     ad.update(pre_run_hashes=pre, post_run_hashes=post, baseline_train=b_tr, baseline_val=b_va)
     ad.update(baseline_v1=b_v1, rejected_proposals=out_p.rejected_errors, evaluations=tuple(evals))
     audit = mm.MetaHarnessAuditReport.model_validate(ad)

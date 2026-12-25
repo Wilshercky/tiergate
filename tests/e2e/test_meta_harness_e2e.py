@@ -13,7 +13,6 @@ import pytest
 
 from tiergate import (
     AblationProfile,
-    Cassette,
     CassetteReplayClient,
     Harness,
     TierModelMap,
@@ -112,6 +111,7 @@ def test_meta_harness_baseline_and_gemini_proposers_run_offline_and_promote_winn
         reasons = {ev.rejection_reason for ev in res.audit.evaluations if not ev.promoted}
         assert RejectionReason.V1_INELIGIBLE_CASSETTE_MISS in reasons
         assert RejectionReason.NO_VAL_IMPROVEMENT in reasons
+        assert RejectionReason.TRAIN_REGRESSION in reasons
         promoted_evs = [ev for ev in res.audit.evaluations if ev.promoted]
         assert len(promoted_evs) == 1
         win = promoted_evs[0]
@@ -317,4 +317,32 @@ def test_cli_produces_byte_identical_artifacts_and_rejects_hash_drift(tmp_path: 
     )
     with pytest.raises(CandidateArtifactError, match="candidate_sha256"):
         h.run(pack_v2.scenarios[0], profile=AblationProfile.V6_META_TUNED)
-    assert isinstance(cas_v2, Cassette)
+
+    # N3: Incomplete cassette exits 1 cleanly with 'Meta-Harness error:' (no Python traceback).
+    empty_cas = tmp_path / "empty_v2_cas.json"
+    empty_cas.write_text(
+        json.dumps({"cassette_id": "empty-v2", "source": "offline-stubbed", "entries": []}),
+        encoding="utf-8",
+    )
+    err_proc = subprocess.run(  # noqa: S603
+        [
+            sys.executable,
+            str(META_CLI_PATH),
+            "--proposer",
+            "baseline",
+            "--v2-cassette",
+            str(empty_cas),
+            "--candidate-out",
+            str(tmp_path / "err_cand.json"),
+            "--audit-out",
+            str(tmp_path / "err_audit.json"),
+        ],
+        cwd=REPO_ROOT,
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert err_proc.returncode == 1
+    assert "Meta-Harness error:" in err_proc.stderr
+    assert "Traceback" not in err_proc.stderr

@@ -309,60 +309,6 @@
     },
     {
       "candidate": {
-        "clash_escalation_strictness": "strict",
-        "confidence_escalation_threshold": 0.75,
-        "stage_char_budgets": {
-          "execute": 2000,
-          "plan": 2400,
-          "subtask": 2000,
-          "triage": 2000,
-          "verify": 2400
-        },
-        "stage_retry_caps": {
-          "execute": 1,
-          "plan": 2,
-          "triage": 2,
-          "verify": 1
-        },
-        "stage_tier_overrides": {},
-        "task_graph_min_subtasks": 3
-      },
-      "candidate_sha256": "835a7e989b93b8c165722125eab23768c5d8ad54db1df606755d2c7d4f867d1c",
-      "promoted": false,
-      "rationale": "Probe task_graph_min_subtasks=3",
-      "rejection_detail": "no val gain",
-      "rejection_reason": "no_val_improvement",
-      "source": "proposer:baseline",
-      "train_metrics": {
-        "estimated_cost_usd": 0.0193821,
-        "frontier_escalation_count": 16,
-        "p95_latency_ms": 745.0,
-        "pass_rate": 0.944444,
-        "passed_scenarios": 17,
-        "policy_gate_violations": 0,
-        "total_scenarios": 18
-      },
-      "v1_metrics": {
-        "estimated_cost_usd": 0.03606,
-        "frontier_escalation_count": 22,
-        "p95_latency_ms": 646.0,
-        "pass_rate": 1.0,
-        "passed_scenarios": 50,
-        "policy_gate_violations": 0,
-        "total_scenarios": 50
-      },
-      "val_metrics": {
-        "estimated_cost_usd": 0.0121194,
-        "frontier_escalation_count": 9,
-        "p95_latency_ms": 745.0,
-        "pass_rate": 0.916667,
-        "passed_scenarios": 11,
-        "policy_gate_violations": 0,
-        "total_scenarios": 12
-      }
-    },
-    {
-      "candidate": {
         "clash_escalation_strictness": "unresolved_only",
         "confidence_escalation_threshold": 0.75,
         "stage_char_budgets": {
@@ -384,8 +330,8 @@
       "candidate_sha256": "e1efa47cdee0c9edbf09c0526279757f26163bfe0c6d315fab9c605c3e172cd7",
       "promoted": false,
       "rationale": "Test unresolved_only clash strictness",
-      "rejection_detail": "no val gain",
-      "rejection_reason": "no_val_improvement",
+      "rejection_detail": "train pass regressed",
+      "rejection_reason": "train_regression",
       "source": "proposer:baseline",
       "train_metrics": {
         "estimated_cost_usd": 0.0194351,
@@ -396,24 +342,46 @@
         "policy_gate_violations": 0,
         "total_scenarios": 18
       },
-      "v1_metrics": {
-        "estimated_cost_usd": 0.03606,
-        "frontier_escalation_count": 22,
-        "p95_latency_ms": 646.0,
-        "pass_rate": 1.0,
-        "passed_scenarios": 50,
-        "policy_gate_violations": 0,
-        "total_scenarios": 50
+      "v1_metrics": null,
+      "val_metrics": null
+    },
+    {
+      "candidate": {
+        "clash_escalation_strictness": "strict",
+        "confidence_escalation_threshold": 0.75,
+        "stage_char_budgets": {
+          "execute": 2000,
+          "plan": 2400,
+          "subtask": 2000,
+          "triage": 2000,
+          "verify": 2400
+        },
+        "stage_retry_caps": {
+          "execute": 1,
+          "plan": 2,
+          "triage": 2,
+          "verify": 1
+        },
+        "stage_tier_overrides": {},
+        "task_graph_min_subtasks": 3
       },
-      "val_metrics": {
-        "estimated_cost_usd": 0.0114999,
-        "frontier_escalation_count": 8,
+      "candidate_sha256": "835a7e989b93b8c165722125eab23768c5d8ad54db1df606755d2c7d4f867d1c",
+      "promoted": false,
+      "rationale": "Probe task_graph_min_subtasks=3",
+      "rejection_detail": "train pass regressed",
+      "rejection_reason": "train_regression",
+      "source": "proposer:baseline",
+      "train_metrics": {
+        "estimated_cost_usd": 0.0193821,
+        "frontier_escalation_count": 16,
         "p95_latency_ms": 745.0,
-        "pass_rate": 0.833333,
-        "passed_scenarios": 10,
+        "pass_rate": 0.944444,
+        "passed_scenarios": 17,
         "policy_gate_violations": 0,
-        "total_scenarios": 12
-      }
+        "total_scenarios": 18
+      },
+      "v1_metrics": null,
+      "val_metrics": null
     }
   ],
   "post_run_hashes": {

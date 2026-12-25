@@ -715,6 +715,13 @@ def test_genai_client_loopback_wire_payload_uses_response_json_schema_for_all_fi
                 AblationProfile.V5_TASK_GRAPH,
                 PlanOutput,
             ),
+            (
+                Stage.PLAN,
+                Tier.BALANCED,
+                "slot-balanced-model",
+                AblationProfile.V6_META_TUNED,
+                PlanOutput,
+            ),
             (Stage.EXECUTE, Tier.BALANCED, "slot-balanced-model", None, ExecuteProviderOutput),
             (Stage.VERIFY, Tier.FRONTIER, "slot-frontier-model", None, VerifyProviderOutput),
         )
@@ -771,6 +778,27 @@ def test_genai_client_loopback_wire_payload_uses_response_json_schema_for_all_fi
                     "context_slices",
                 ):
                     assert req_key in proposal_props
+
+        # meta_proposer=True sends responseMimeType="application/json" with NEITHER
+        # responseSchema NOR responseJsonSchema (untyped JSON proposals envelope).
+        before_meta = len(captured_bodies)
+        client.invoke(
+            StageRequest(
+                scenario_id="meta-proposer-v2-train",
+                stage=Stage.PLAN,
+                tier=Tier.BALANCED,
+                model_id="slot-balanced-model",
+                payload={"meta_proposer": True, "max_candidates": 4, "train_trace_summaries": []},
+                profile=AblationProfile.V6_META_TUNED,
+            )
+        )
+        assert len(captured_bodies) == before_meta + 1
+        meta_wire = captured_bodies[-1]
+        meta_gen_cfg = cast(dict[str, object], meta_wire["generationConfig"])
+        assert meta_gen_cfg["responseMimeType"] == "application/json"
+        assert "responseSchema" not in meta_gen_cfg
+        assert "responseJsonSchema" not in meta_gen_cfg
+        assert "additional_properties" not in json.dumps(meta_wire)
     finally:
         if sdk is not None:
             sdk.close()

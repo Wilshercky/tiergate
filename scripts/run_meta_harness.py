@@ -15,6 +15,7 @@ from tiergate import (
     MAX_RECORDING_SPEND_CAP_USD,
     Cassette,
     CassetteReplayClient,
+    CassetteReplayError,
     GenAIConfigError,
     GoogleGenAIClient,
     ModelPricing,
@@ -32,6 +33,7 @@ from tiergate.meta import (
     ImmutableBoundaryDriftError,
     run_meta_harness,
 )
+from tiergate.recorder import SecretLeakError
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_V2_SCENARIOS = Path("data/scenarios/runbook_triage_v2.json")
@@ -91,6 +93,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="For --proposer gemini only: invoke live GoogleGenAIClient using GEMINI_API_KEY.",
     )
+    parser.add_argument("--pricing-file", type=Path, default=None)
     parser.add_argument("--spend-cap", type=float, default=MAX_RECORDING_SPEND_CAP_USD)
     parser.add_argument("--max-candidates", type=int, default=8)
     parser.add_argument("--candidate-out", type=Path, default=DEFAULT_CANDIDATE_ARTIFACT_PATH)
@@ -108,6 +111,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Exit non-zero if no candidate passes the promotion gate.",
     )
     return parser
+
+
+def _load_pricing(path: Path | None) -> Mapping[str, ModelPricing]:
+    merged = dict(DEFAULT_PRICING)
+    if path is not None:
+        raw: object = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError(f"Expected JSON object in {path}")
+        for model_id, entry in cast(dict[object, object], raw).items():
+            merged[str(model_id)] = ModelPricing.model_validate(entry)
+    return merged
 
 
 def _load_expected_hashes(path: Path | None) -> Mapping[str, str] | None:
@@ -137,14 +151,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         v1_pack = load_scenario_pack(args.v1_scenarios)
         v1_cassette = load_cassette(args.v1_cassette)
         tier_models = infer_tier_models(v2_cassette)
+        v1_tier_models = infer_tier_models(v1_cassette)
         expected_hashes = _load_expected_hashes(args.expected_hashes)
 
         proposer: CandidateProposer
         if args.proposer == "baseline":
             proposer = BaselineProposer()
         elif args.live_proposer:
+            pricing = _load_pricing(args.pricing_file)
             client = GoogleGenAIClient(
-                pricing=DEFAULT_PRICING, spend_cap_usd=args.spend_cap, env=os.environ
+                pricing=pricing, spend_cap_usd=args.spend_cap, env=os.environ
             )
             proposer = GeminiProposer(provider=client, tier_models=tier_models)
         else:
@@ -159,6 +175,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             v1_pack=v1_pack,
             v1_cassette=v1_cassette,
             tier_models=tier_models,
+            v1_tier_models=v1_tier_models,
             proposer=proposer,
             repo_root=args.repo_root,
             max_candidates=args.max_candidates,
@@ -166,7 +183,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             candidate_output_path=args.candidate_out,
             audit_output_path=args.audit_out,
         )
-    except (ImmutableBoundaryDriftError, GenAIConfigError, ValueError, OSError) as exc:
+    except (
+        ImmutableBoundaryDriftError,
+        GenAIConfigError,
+        CassetteReplayError,
+        SecretLeakError,
+        ValueError,
+        OSError,
+    ) as exc:
         print(f"Meta-Harness error: {exc}", file=sys.stderr)
         return 1
 

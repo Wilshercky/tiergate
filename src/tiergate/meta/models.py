@@ -40,8 +40,7 @@ class CandidateArtifactError(ValueError):
 def _val_conf(value: object) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError("confidence_escalation_threshold must be a float in [0.50, 0.95]")
-    num = float(value)
-    if not math.isfinite(num) or not (0.50 <= num <= 0.95):
+    if not math.isfinite(num := float(value)) or not (0.50 <= num <= 0.95):
         raise ValueError(f"confidence_escalation_threshold out of [0.50, 0.95]: {value!r}")
     return round(num, 6)
 
@@ -90,6 +89,7 @@ class ClashEscalationStrictness(StrEnum):
 
 class RejectionReason(StrEnum):
     POLICY_GATE_VIOLATION = "policy_gate_violation"
+    TRAIN_REGRESSION = "train_regression"
     V1_INELIGIBLE_CASSETTE_MISS = "v1_ineligible_cassette_miss"
     V1_REGRESSION = "v1_regression"
     NO_VAL_IMPROVEMENT = "no_val_improvement"
@@ -261,7 +261,7 @@ def filter_context_guard_escalation_reasons(
     reasons = cg.escalation_reasons()
     if strictness is ClashEscalationStrictness.STRICT or "provenance_clash" not in reasons:
         return reasons
-    snap = ContextGuardResult.model_validate(cg.snapshot())
-    if any((not c.resolved_by_tool_fact) or c.policy_forbids for c in snap.clashes):
+    clashes = ContextGuardResult.model_validate(cg.snapshot()).clashes
+    if any((not c.resolved_by_tool_fact) or c.policy_forbids for c in clashes):
         return reasons
     return tuple(r for r in reasons if r != "provenance_clash")

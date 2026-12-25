@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from types import MappingProxyType
 from typing import Protocol, cast, runtime_checkable
 
-from pydantic import StrictBool, ValidationError
+from pydantic import Field, StrictBool, ValidationError
 
 from tiergate import models as m
 from tiergate import provider as pr
@@ -36,7 +36,7 @@ class TrainTraceSummary(mm._FrozenMetaModel):  # pyright: ignore[reportPrivateUs
     subtask_count: m.NonNegativeInt = 0
     plan_payload_chars: m.NonNegativeInt = 0
     has_resolved_clash: StrictBool = False
-    stage_tiers: mm.FrozenStrMapping = MappingProxyType({})
+    stage_tiers: mm.FrozenStrMapping = Field(default_factory=lambda: MappingProxyType({}))
 
 
 class CandidateProposal(mm._FrozenMetaModel):  # pyright: ignore[reportPrivateUsage]
@@ -230,27 +230,28 @@ class GeminiProposer:
                 continue
             im = cast(Mapping[str, object], item)
             rat, craw = im.get("rationale"), im.get("candidate")
-            bad_k = bool(set(im) - {"rationale", "candidate"})
-            if (
-                bad_k
-                or not isinstance(rat, str)
-                or not rat.strip()
-                or not isinstance(craw, Mapping)
-            ):
+            ok_env = not (set(im) - {"rationale", "candidate"}) and isinstance(rat, str)
+            if not (ok_env and isinstance(rat, str) and rat.strip() and isinstance(craw, Mapping)):
                 errs.append(f"proposal[{i}]: invalid envelope or extra keys")
             elif detect_injection_signals(rat) or _UNSAFE_RE.search(rat):
                 errs.append(f"proposal[{i}]: unsafe code/prompt text in rationale")
             else:
                 try:
-                    m_d = {**base_d, **dict(cast(Mapping[str, object], craw))}
+                    cm = cast(Mapping[str, object], craw)
+                    m_d: dict[str, object] = {**base_d, **cm}
+                    for nk in ("stage_retry_caps", "stage_char_budgets"):
+                        if isinstance(nv := cm.get(nk), Mapping):
+                            b_sub = cast(dict[str, object], base_d[nk])
+                            m_d[nk] = {**b_sub, **cast(Mapping[str, object], nv)}
                     c = mm.HarnessCandidate.model_validate(m_d)
                 except (ValidationError, ValueError) as exc:
                     errs.append(f"proposal[{i}]: invalid candidate ({exc})")
                 else:
-                    p = CandidateProposal(
-                        candidate=c, rationale=rat.strip(), source="proposer:gemini"
+                    valid.append(
+                        CandidateProposal(
+                            candidate=c, rationale=rat.strip(), source="proposer:gemini"
+                        )
                     )
-                    valid.append(p)
         return ProposerOutput(
             proposals=_dedup(baseline, valid, max_candidates), rejected_errors=tuple(errs)
         )

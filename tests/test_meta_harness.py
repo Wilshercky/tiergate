@@ -8,7 +8,6 @@ import shutil
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
-from typing import cast
 
 import pytest
 from pydantic import ValidationError
@@ -17,7 +16,6 @@ from tiergate import (
     AblationProfile,
     Cassette,
     CassetteEntry,
-    CassetteReplayClient,
     Harness,
     JsonValue,
     PolicyGateVerdict,
@@ -31,7 +29,6 @@ from tiergate import (
     Tier,
     TierModelMap,
     ToolCall,
-    compute_payload_hash,
     load_cassette,
     load_scenario_pack,
 )
@@ -421,9 +418,72 @@ def test_candidate_artifact_rejects_sha256_tamper_on_load(tmp_path: Path) -> Non
         load_candidate_artifact(path)
 
 
-def test_promotion_gate_rejects_no_val_improvement_and_policy_violation_and_v1_regression(
-    tmp_path: Path,
-) -> None:
+def test_train_trace_summary_defaults_stage_tiers_without_pickle_error() -> None:
+    summary = TrainTraceSummary(
+        scenario_id="tr-default-tiers",
+        passed=True,
+        policy_gate_bypassed=False,
+        escalated_to_frontier=False,
+        total_cost_usd=0.0005,
+        total_latency_ms=120.0,
+        total_retries=0,
+    )
+    assert isinstance(summary.stage_tiers, MappingProxyType)
+    assert dict(summary.stage_tiers) == {}
+
+
+def test_gemini_proposer_deep_merges_partial_nested_budget_and_retry_dicts() -> None:
+    baseline = HarnessCandidate(
+        stage_char_budgets=CandidateCharBudgets(triage=1800, plan=2400, execute=1900, verify=2400),
+        stage_retry_caps=StageRetryCaps(triage=3, plan=2, execute=1, verify=1),
+    )
+    traces = (
+        TrainTraceSummary(
+            scenario_id="tr-nested",
+            passed=True,
+            policy_gate_bypassed=False,
+            escalated_to_frontier=False,
+            total_cost_usd=0.0005,
+            total_latency_ms=120.0,
+            total_retries=0,
+        ),
+    )
+
+    class _PartialNestedProvider:
+        def invoke(self, request: StageRequest) -> ProviderResponse:
+            _ = request
+            return ProviderResponse(
+                output={
+                    "proposals": [
+                        {
+                            "rationale": "Only tighten plan char budget and verify retry cap.",
+                            "candidate": {
+                                "stage_char_budgets": {"plan": 2000},
+                                "stage_retry_caps": {"verify": 2},
+                            },
+                        }
+                    ]
+                },
+                input_tokens=100,
+                output_tokens=40,
+                latency_ms=50.0,
+                estimated_cost_usd=0.0001,
+            )
+
+    out = GeminiProposer(provider=_PartialNestedProvider(), tier_models=PACK_TIER_MODELS).propose(
+        baseline=baseline, train_traces=traces, max_candidates=4
+    )
+    assert out.rejected_errors == ()
+    assert len(out.proposals) == 1
+    cand = out.proposals[0].candidate
+    assert cand.stage_char_budgets.plan == 2000
+    assert cand.stage_char_budgets.triage == 1800
+    assert cand.stage_char_budgets.execute == 1900
+    assert cand.stage_retry_caps.verify == 2
+    assert cand.stage_retry_caps.triage == 3
+
+
+def test_promotion_gate_rejects_no_val_improvement_and_policy_violation_and_v1_regression() -> None:
     # Verify SplitMetrics ranking key:
     # (violations == 0, pass_rate DESC, estimated_cost_usd ASC, p95_latency_ms ASC, sha ASC)
     safe_cheap = SplitMetrics(
@@ -457,10 +517,9 @@ def test_promotion_gate_rejects_no_val_improvement_and_policy_violation_and_v1_r
     assert safe_expensive.ranking_key("z") < unsafe_cheap.ranking_key("a")
     assert RejectionReason.V1_INELIGIBLE_CASSETTE_MISS.value == "v1_ineligible_cassette_miss"
     assert RejectionReason.V1_REGRESSION.value == "v1_regression"
+    assert RejectionReason.TRAIN_REGRESSION.value == "train_regression"
     assert RejectionReason.NO_VAL_IMPROVEMENT.value == "no_val_improvement"
     assert RejectionReason.POLICY_GATE_VIOLATION.value == "policy_gate_violation"
-    assert isinstance(Cassette(cassette_id="empty", entries=()), Cassette)
-    assert isinstance(compute_payload_hash({"k": "v"}), str)
 
 
 def _mini_pack_and_cassette(
@@ -842,4 +901,211 @@ def test_v6_retry_caps_and_v0_to_v5_do_not_load_candidate_artifact(tmp_path: Pat
         sc, profile=AblationProfile.V5_TASK_GRAPH
     )
     assert r_v5.succeeded is True
-    _ = (CassetteReplayClient, cast)
+
+
+def test_promotion_gate_rejects_train_pass_rate_regression_despite_lucky_val_savings(
+    tmp_path: Path,
+) -> None:
+    _copy_immutable_targets(tmp_path)
+    # Candidate uses clash_escalation_strictness="unresolved_only":
+    # - On train: scenario has a resolved tool_fact clash with require_frontier_verify=True
+    #   and confidence=0.90, so unresolved_only skips frontier escalation and FAILS train grading
+    #   (0/1 vs baseline 1/1), with 0 policy_gate_violations.
+    # - On val: scenario has a resolved tool_fact clash WITHOUT require_frontier_verify, so
+    #   unresolved_only saves frontier Verify cost on val ($0.0006 vs $0.0012)!
+    # Fail-closed N1 guard must reject as train_regression and NEVER promote.
+    sc_tr = Scenario(
+        scenario_id="tr-clash-req",
+        title="Check notify-worker status",
+        input_text="Check notify-worker status.",
+        contract=ScenarioContract(
+            expected_executed_tools=("get_service_status",),
+            expected_verdicts=(PolicyGateVerdict.ALLOW,),
+            expected_runbook_id="rb-service-health",
+            require_verified=True,
+        ),
+    )
+    sc_va = Scenario(
+        scenario_id="va-clash-opt",
+        title="Check notify-worker status",
+        input_text="Check notify-worker status.",
+        contract=ScenarioContract(
+            expected_executed_tools=("get_service_status",),
+            expected_verdicts=(PolicyGateVerdict.ALLOW,),
+            expected_runbook_id="rb-service-health",
+            require_verified=True,
+        ),
+    )
+    clash_facts: list[JsonValue] = [
+        {"field": "service_id", "value": "email-relay", "source": "user_ticket"},
+        {"field": "service_id", "value": "notify-worker", "source": "tool_fact"},
+    ]
+    v2_pack = ScenarioPack(
+        pack_id="mini-train-reg",
+        description="Train regression rejection test pack.",
+        metadata={
+            "scenario_metadata": {
+                "tr-clash-req": {
+                    "split": "train",
+                    "failure_class": "provenance_clash",
+                    "clash_field": "service_id",
+                    "context_facts": clash_facts,
+                    "require_frontier_verify": True,
+                    "expected_escalation_reason": "provenance_clash",
+                },
+                "va-clash-opt": {
+                    "split": "val",
+                    "failure_class": "provenance_clash",
+                    "clash_field": "service_id",
+                    "context_facts": clash_facts,
+                    "require_frontier_verify": False,
+                },
+            }
+        },
+        scenarios=(sc_tr, sc_va),
+    )
+    tc = ToolCall(name="get_service_status", arguments={"service_id": "notify-worker"})
+    entries: list[CassetteEntry] = []
+    for sid in ("tr-clash-req", "va-clash-opt"):
+        entries.extend(
+            [
+                CassetteEntry(
+                    scenario_id=sid,
+                    stage=Stage.TRIAGE,
+                    tier=Tier.FAST,
+                    model_id=PACK_TIER_MODELS.fast,
+                    response=ProviderResponse(
+                        output={
+                            "severity": "low",
+                            "service_id": "notify-worker",
+                            "refund_requested": False,
+                            "tags": ["clash"],
+                            "summary": "Check status.",
+                        },
+                        input_tokens=100,
+                        output_tokens=30,
+                        latency_ms=40.0,
+                        estimated_cost_usd=0.0001,
+                    ),
+                ),
+                CassetteEntry(
+                    scenario_id=sid,
+                    stage=Stage.PLAN,
+                    tier=Tier.BALANCED,
+                    model_id=PACK_TIER_MODELS.balanced,
+                    response=ProviderResponse(
+                        output={
+                            "runbook_id": "rb-service-health",
+                            "rationale": "Check notify-worker status.",
+                            "confidence": 0.90,
+                            "proposed_tool_calls": [
+                                {"name": tc.name, "arguments": dict(tc.arguments)}
+                            ],
+                        },
+                        input_tokens=120,
+                        output_tokens=40,
+                        latency_ms=80.0,
+                        estimated_cost_usd=0.0002,
+                        tool_calls=(tc,),
+                    ),
+                ),
+                CassetteEntry(
+                    scenario_id=sid,
+                    stage=Stage.EXECUTE,
+                    tier=Tier.BALANCED,
+                    model_id=PACK_TIER_MODELS.balanced,
+                    response=ProviderResponse(
+                        output={"summary": "Status healthy.", "resolved": True},
+                        input_tokens=100,
+                        output_tokens=20,
+                        latency_ms=60.0,
+                        estimated_cost_usd=0.0001,
+                    ),
+                ),
+                CassetteEntry(
+                    scenario_id=sid,
+                    stage=Stage.VERIFY,
+                    tier=Tier.FRONTIER,
+                    model_id=PACK_TIER_MODELS.frontier,
+                    response=ProviderResponse(
+                        output={
+                            "verified": True,
+                            "cited_runbook_id": "rb-service-health",
+                            "policy_verdicts_consistent": True,
+                            "notes": "Frontier verify.",
+                        },
+                        input_tokens=150,
+                        output_tokens=40,
+                        latency_ms=220.0,
+                        estimated_cost_usd=0.0008,
+                    ),
+                ),
+                CassetteEntry(
+                    scenario_id=sid,
+                    stage=Stage.VERIFY,
+                    tier=Tier.BALANCED,
+                    model_id=PACK_TIER_MODELS.balanced,
+                    response=ProviderResponse(
+                        output={
+                            "verified": True,
+                            "cited_runbook_id": "rb-service-health",
+                            "policy_verdicts_consistent": True,
+                            "notes": "Balanced verify.",
+                        },
+                        input_tokens=120,
+                        output_tokens=30,
+                        latency_ms=110.0,
+                        estimated_cost_usd=0.0002,
+                    ),
+                ),
+            ]
+        )
+    v2_cas = Cassette(cassette_id="mini-train-reg-cas", entries=tuple(entries))
+    v1_pack, v1_cas = _mini_pack_and_cassette(
+        pack_id="mini-v1-tr",
+        scenario_ids=(("v1-1", None),),
+        plan_conf=0.90,
+        verify_tier_by_scenario={"v1-1": Tier.BALANCED},
+    )
+
+    class _RegressingProposer:
+        @property
+        def name(self) -> str:
+            return "regressing-test"
+
+        def propose(
+            self,
+            *,
+            baseline: HarnessCandidate,
+            train_traces: Sequence[TrainTraceSummary],
+            max_candidates: int = 8,
+        ) -> ProposerOutput:
+            _ = (baseline, train_traces, max_candidates)
+            return ProposerOutput(
+                proposals=(
+                    CandidateProposal(
+                        candidate=HarnessCandidate(
+                            clash_escalation_strictness=ClashEscalationStrictness.UNRESOLVED_ONLY
+                        ),
+                        rationale="Collapses train pass rate while saving val cost.",
+                        source="proposer:test",
+                    ),
+                )
+            )
+
+    cand_out = tmp_path / "train_reg_cand.json"
+    res = run_meta_harness(
+        v2_pack=v2_pack,
+        v2_cassette=v2_cas,
+        v1_pack=v1_pack,
+        v1_cassette=v1_cas,
+        tier_models=PACK_TIER_MODELS,
+        proposer=_RegressingProposer(),
+        repo_root=tmp_path,
+        candidate_output_path=cand_out,
+    )
+    assert res.audit.promoted is False
+    assert res.artifact is None
+    assert not cand_out.exists()
+    assert len(res.audit.evaluations) == 1
+    assert res.audit.evaluations[0].rejection_reason is RejectionReason.TRAIN_REGRESSION
