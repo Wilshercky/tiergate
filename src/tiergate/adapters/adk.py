@@ -32,9 +32,6 @@ _PART_KEYS: frozenset[str] = frozenset(
         "function_response",
         "executable_code",
         "code_execution_result",
-        "video_metadata",
-        "thought_signature",
-        "media_resolution",
     }
 )
 _ALLOWED_PART_FIELDS: frozenset[str] = _PART_KEYS | frozenset({"thought"})
