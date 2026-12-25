@@ -1375,7 +1375,6 @@ def test_pb2_uncovered_plan_tool_calls_are_gated_and_never_silently_dropped(
 
 
 def test_pb3_google_genai_schema_and_prompt_typed_on_v5_and_flat_on_v0_to_v4() -> None:
-    from google.genai import _transformers as genai_transformers
     from google.genai import types as genai_types
 
     from tiergate import GenAIRawResponse, GoogleGenAIClient, ModelPricing
@@ -1424,27 +1423,30 @@ def test_pb3_google_genai_schema_and_prompt_typed_on_v5_and_flat_on_v0_to_v4() -
         )
         client.invoke(req)
 
-    # v3 and v4 Plan response_schema and prompt MUST NOT expose subtasks.
+    # v3 and v4 Plan response_json_schema and prompt MUST NOT expose subtasks.
     for flat_prof in (AblationProfile.V3_VERIFY_ESCALATE, AblationProfile.V4_CONTEXT_GUARD):
-        raw_schema = genai_transformers.t_schema(None, captured[flat_prof].response_schema)
-        assert raw_schema is not None
-        dumped = raw_schema.model_dump(exclude_none=True)
-        props = cast(dict[str, object], dumped["properties"])
+        assert captured[flat_prof].response_schema is None
+        flat_schema = cast(dict[str, object], captured[flat_prof].response_json_schema)
+        assert isinstance(flat_schema, dict)
+        props = cast(dict[str, object], flat_schema["properties"])
         assert "subtasks" not in props
+        assert "PlanSubtaskProposal" not in cast(dict[str, object], flat_schema.get("$defs", {}))
         assert "subtasks" not in prompts[flat_prof]
 
-    # v5 Plan response_schema MUST expose full typed subtasks properties (zero empty items: {}).
-    v5_schema = genai_transformers.t_schema(
-        None, captured[AblationProfile.V5_TASK_GRAPH].response_schema
-    )
-    assert v5_schema is not None
-    v5_dump = v5_schema.model_dump(exclude_none=True)
-    v5_props = cast(dict[str, object], v5_dump["properties"])
+    # v5 Plan response_json_schema MUST expose typed subtasks properties (zero empty items: {}).
+    v5_cfg = captured[AblationProfile.V5_TASK_GRAPH]
+    assert v5_cfg.response_schema is None
+    v5_schema = cast(dict[str, object], v5_cfg.response_json_schema)
+    assert isinstance(v5_schema, dict)
+    v5_props = cast(dict[str, object], v5_schema["properties"])
     assert "subtasks" in v5_props
     sub_field = cast(dict[str, object], v5_props["subtasks"])
     sub_items = cast(dict[str, object], sub_field["items"])
-    assert sub_items.get("type") == "OBJECT"
-    item_props = cast(dict[str, object], sub_items["properties"])
+    assert sub_items == {"$ref": "#/$defs/PlanSubtaskProposal"}
+    v5_defs = cast(dict[str, object], v5_schema["$defs"])
+    sub_def = cast(dict[str, object], v5_defs["PlanSubtaskProposal"])
+    assert sub_def.get("type") == "object"
+    item_props = cast(dict[str, object], sub_def["properties"])
     for req_key in (
         "subtask_id",
         "title",
@@ -1726,7 +1728,6 @@ def test_pb3_fake_transport_genai_client_and_record_ledger_across_v3_v4_v5(
     import importlib.util
     import sys
 
-    from google.genai import _transformers as genai_transformers
     from google.genai import types as genai_types
 
     from tiergate import (
@@ -1760,15 +1761,13 @@ def test_pb3_fake_transport_genai_client_and_record_ledger_across_v3_v4_v5(
         prompt: str,
         cfg: genai_types.GenerateContentConfig,
     ) -> GenAIRawResponse:
-        schema = cfg.response_schema
+        assert cfg.response_schema is None
+        schema = cast(dict[str, object], cfg.response_json_schema)
         sys_inst = str(cast(object, getattr(cfg, "system_instruction", "")))
-        if schema is FlatPlanOutput:
+        if schema == FlatPlanOutput.model_json_schema():
             plan_schemas_seen.append(FlatPlanOutput)
-            # Confirm real google-genai schema omits subtasks for v3/v4.
-            raw_s = genai_transformers.t_schema(None, schema)
-            assert raw_s is not None
-            raw = raw_s.model_dump(exclude_none=True)
-            assert "subtasks" not in cast(dict[str, object], raw["properties"])
+            # Confirm real JSON schema omits subtasks for v3/v4.
+            assert "subtasks" not in cast(dict[str, object], schema["properties"])
             payload = {
                 "runbook_id": "rb-deploy-rollback",
                 "rationale": "Flat plan for v3/v4.",
@@ -1781,12 +1780,9 @@ def test_pb3_fake_transport_genai_client_and_record_ledger_across_v3_v4_v5(
                     },
                 ],
             }
-        elif schema is PlanOutput:
+        elif schema == PlanOutput.model_json_schema():
             plan_schemas_seen.append(PlanOutput)
-            raw_s = genai_transformers.t_schema(None, schema)
-            assert raw_s is not None
-            raw = raw_s.model_dump(exclude_none=True)
-            props = cast(dict[str, object], raw["properties"])
+            props = cast(dict[str, object], schema["properties"])
             assert "subtasks" in props
             assert "subtasks" in sys_inst
             payload = {
@@ -1829,7 +1825,7 @@ def test_pb3_fake_transport_genai_client_and_record_ledger_across_v3_v4_v5(
                     },
                 ],
             }
-        elif schema is TriageOutput:
+        elif schema == TriageOutput.model_json_schema():
             payload = {
                 "severity": "high",
                 "service_id": "payments-api",
@@ -1837,7 +1833,7 @@ def test_pb3_fake_transport_genai_client_and_record_ledger_across_v3_v4_v5(
                 "tags": ["task-graph"],
                 "summary": "payments-api elevated errors after deploy.",
             }
-        elif schema is VerifyProviderOutput:
+        elif schema == VerifyProviderOutput.model_json_schema():
             payload = {
                 "verified": True,
                 "cited_runbook_id": "rb-deploy-rollback",
@@ -1845,7 +1841,7 @@ def test_pb3_fake_transport_genai_client_and_record_ledger_across_v3_v4_v5(
                 "notes": "Verified.",
             }
         else:
-            assert schema is ExecuteProviderOutput
+            assert schema == ExecuteProviderOutput.model_json_schema()
             payload = {"summary": "Read-only diagnostic step succeeded.", "resolved": True}
         return GenAIRawResponse(text=json.dumps(payload), input_tokens=80, output_tokens=40)
 
@@ -1947,8 +1943,9 @@ def test_pb3_v4_and_v5_differing_plans_record_replay_and_resume_zero_extra_calls
     ) -> GenAIRawResponse:
         nonlocal transport_calls
         transport_calls += 1
-        schema = cfg.response_schema
-        if schema is TriageOutput:
+        assert cfg.response_schema is None
+        schema = cfg.response_json_schema
+        if schema == TriageOutput.model_json_schema():
             payload: dict[str, object] = {
                 "severity": "high",
                 "service_id": "payments-api",
@@ -1956,14 +1953,14 @@ def test_pb3_v4_and_v5_differing_plans_record_replay_and_resume_zero_extra_calls
                 "tags": ["task-graph"],
                 "summary": "payments-api elevated errors after deploy.",
             }
-        elif schema is FlatPlanOutput:
+        elif schema == FlatPlanOutput.model_json_schema():
             payload = {
                 "runbook_id": "rb-deploy-rollback",
                 "rationale": "Flat v4 plan: status then deploy log.",
                 "confidence": 0.92,
                 "proposed_tool_calls": [c_status, c_deploy],
             }
-        elif schema is PlanOutput:
+        elif schema == PlanOutput.model_json_schema():
             plan_calls: list[dict[str, object]] = (
                 [c_deploy, c_status] if v5_mode == "reordered_calls" else []
             )
@@ -1991,7 +1988,7 @@ def test_pb3_v4_and_v5_differing_plans_record_replay_and_resume_zero_extra_calls
                     },
                 ],
             }
-        elif schema is VerifyProviderOutput:
+        elif schema == VerifyProviderOutput.model_json_schema():
             payload = {
                 "verified": True,
                 "cited_runbook_id": "rb-deploy-rollback",
@@ -1999,7 +1996,7 @@ def test_pb3_v4_and_v5_differing_plans_record_replay_and_resume_zero_extra_calls
                 "notes": "Verified.",
             }
         else:
-            assert schema is ExecuteProviderOutput
+            assert schema == ExecuteProviderOutput.model_json_schema()
             payload = {"summary": "Read-only diagnostic step succeeded.", "resolved": True}
         return GenAIRawResponse(text=json.dumps(payload), input_tokens=80, output_tokens=40)
 
@@ -2258,8 +2255,20 @@ def test_r3_b1_interrupted_live_recording_resume_records_missing_v5_subtasks_onl
         assert first_line.startswith("Scenario: ")
         sc_id = first_line.removeprefix("Scenario: ").strip()
         sp = stub_specs[sc_id]
-        schema = cfg.response_schema
-        assert isinstance(schema, type)
+        assert cfg.response_schema is None
+        raw_schema = cfg.response_json_schema
+        schema: type[object]
+        if raw_schema == TriageOutput.model_json_schema():
+            schema = TriageOutput
+        elif raw_schema == FlatPlanOutput.model_json_schema():
+            schema = FlatPlanOutput
+        elif raw_schema == PlanOutput.model_json_schema():
+            schema = PlanOutput
+        elif raw_schema == VerifyProviderOutput.model_json_schema():
+            schema = VerifyProviderOutput
+        else:
+            assert raw_schema == ExecuteProviderOutput.model_json_schema()
+            schema = ExecuteProviderOutput
         if schema is PlanOutput:
             if crash_enabled and v5_plans_seen >= 2:
                 raise _SimulatedInterruptError("Simulated mid-V5 interruption after sub-24/sub-25")
