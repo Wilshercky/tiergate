@@ -1419,6 +1419,20 @@ def render_ablation_report_html(
     )
 
 
+def _load_optional_advisory(path: Path | None) -> AdvisoryJudgeReport | None:
+    """Load an optional non-gating advisory rubric; warn and ignore if missing or invalid."""
+    if path is None:
+        return None
+    try:
+        return AdvisoryJudgeReport.model_validate_json(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        print(
+            f"WARNING: ignoring unreadable/invalid non-gating advisory rubric {path}: {exc}",
+            file=sys.stderr,
+        )
+        return None
+
+
 def generate_ablation_report(
     *,
     scenarios_path: Path,
@@ -1436,11 +1450,7 @@ def generate_ablation_report(
         cassette=cassette,
         tier_models=tier_models,
     )
-    advisory = (
-        AdvisoryJudgeReport.model_validate_json(advisory_path.read_text(encoding="utf-8"))
-        if advisory_path is not None
-        else None
-    )
+    advisory = _load_optional_advisory(advisory_path)
     html_text = render_ablation_report_html(report, advisory=advisory)
     html_out.parent.mkdir(parents=True, exist_ok=True)
     html_out.write_text(html_text, encoding="utf-8")

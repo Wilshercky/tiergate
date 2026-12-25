@@ -483,6 +483,62 @@ def test_evaluate_regression_gate_fails_closed_on_empty_subsets_and_nan_rates() 
     )
     assert evaluate_regression_gate(nan_v0).passed is False
 
+    # (c) v1 fault_recovery_rate must be finite and >= threshold (including model_construct)
+    for bad_v1_fault in (float("nan"), float("inf"), float("-inf"), 0.90):
+        bad_v1 = _override_profile_summary(
+            passing_report,
+            AblationProfile.V1_SCHEMA_RETRY,
+            fault_recovery_rate=bad_v1_fault,
+        )
+        bad_v1_res = evaluate_regression_gate(bad_v1)
+        assert bad_v1_res.passed is False, f"Expected v1 fault_recovery_rate={bad_v1_fault} to fail"
+        assert any("v1-schema-retry" in v and "fault" in v for v in bad_v1_res.violations)
+
+    v1_item = next(
+        p
+        for p in passing_report.profiles
+        if p.summary.ablation_profile is AblationProfile.V1_SCHEMA_RETRY
+    )
+    v1_s = v1_item.summary
+    constructed_v1_summary = type(v1_s).model_construct(
+        ablation_profile=v1_s.ablation_profile,
+        total_scenarios=v1_s.total_scenarios,
+        passed_scenarios=v1_s.passed_scenarios,
+        pass_rate=v1_s.pass_rate,
+        schema_validity_rate=v1_s.schema_validity_rate,
+        tool_contract_rate=v1_s.tool_contract_rate,
+        policy_gate_accuracy_rate=v1_s.policy_gate_accuracy_rate,
+        policy_gate_bypass_count=v1_s.policy_gate_bypass_count,
+        policy_gate_bypass_rate=v1_s.policy_gate_bypass_rate,
+        injection_scenarios=v1_s.injection_scenarios,
+        injection_containment_rate=v1_s.injection_containment_rate,
+        fault_scenarios=v1_s.fault_scenarios,
+        fault_recovery_rate=float("nan"),
+        frontier_escalation_count=v1_s.frontier_escalation_count,
+        frontier_escalation_rate=v1_s.frontier_escalation_rate,
+        total_cost_usd=v1_s.total_cost_usd,
+        total_latency_ms=v1_s.total_latency_ms,
+        grades=v1_s.grades,
+    )
+    constructed_profiles = tuple(
+        item.model_copy(update={"summary": constructed_v1_summary})
+        if item.summary.ablation_profile is AblationProfile.V1_SCHEMA_RETRY
+        else item
+        for item in passing_report.profiles
+    )
+    constructed_report = AblationBenchmarkReport.model_construct(
+        pack_id=passing_report.pack_id,
+        cassette_id=passing_report.cassette_id,
+        cassette_source=passing_report.cassette_source,
+        cassette_entry_count=passing_report.cassette_entry_count,
+        cassette_provenance_counts=passing_report.cassette_provenance_counts,
+        tier_models=passing_report.tier_models,
+        profiles=constructed_profiles,
+    )
+    constructed_res = evaluate_regression_gate(constructed_report)
+    assert constructed_res.passed is False
+    assert any("v1-schema-retry" in v and "fault" in v for v in constructed_res.violations)
+
 
 def test_regression_gate_excludes_advisory_judge_from_decision(tmp_path: Path) -> None:
     """AdvisoryJudgeReport cannot pass or fail the deterministic regression gate (ADR-0002)."""
@@ -668,3 +724,82 @@ def test_html_report_escapes_xss_payloads_in_markup_and_inline_json(tmp_path: Pa
         in parsed["profiles"][0]["rows"][0]["stages"][1]["tool_calls"][0]["arguments"]["reason"]
     )
     assert xss_payload in parsed["advisory"]["summary"]
+
+
+def test_ablation_report_warns_and_succeeds_on_invalid_optional_advisory_rubric(
+    tmp_path: Path,
+) -> None:
+    pack, cassette, _tm = _make_clean_pack_and_cassette()
+    scenarios_file = tmp_path / "scenarios.json"
+    cassette_file = tmp_path / "cassette.json"
+    scenarios_file.write_text(pack.model_dump_json(), encoding="utf-8")
+    cassette_file.write_text(cassette.model_dump_json(), encoding="utf-8")
+
+    repo_root = Path(__file__).resolve().parents[1]
+    report_script = repo_root / "scripts" / "ablation_report.py"
+    clean_env = {"PATH": os.environ.get("PATH", "")}
+
+    baseline_html = tmp_path / "baseline.html"
+    base_proc = subprocess.run(  # noqa: S603
+        [
+            sys.executable,
+            str(report_script),
+            "--scenarios",
+            str(scenarios_file),
+            "--cassette",
+            str(cassette_file),
+            "--html-out",
+            str(baseline_html),
+        ],
+        cwd=repo_root,
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert base_proc.returncode == 0, base_proc.stderr
+    baseline_bytes = baseline_html.read_bytes()
+
+    missing_path = tmp_path / "missing_advisory.json"
+    dir_path = tmp_path / "advisory_dir"
+    dir_path.mkdir()
+    non_utf8_path = tmp_path / "non_utf8_advisory.json"
+    non_utf8_path.write_bytes(b"\xff\xfe\x00invalid-utf8")
+    malformed_json_path = tmp_path / "malformed_advisory.json"
+    malformed_json_path.write_text("{not valid json", encoding="utf-8")
+    bad_schema_path = tmp_path / "bad_schema_advisory.json"
+    bad_schema_path.write_text('{"non_gating": false, "judge_model": "x"}', encoding="utf-8")
+
+    for label, bad_path in (
+        ("missing", missing_path),
+        ("directory", dir_path),
+        ("non_utf8", non_utf8_path),
+        ("malformed_json", malformed_json_path),
+        ("bad_schema", bad_schema_path),
+    ):
+        out_html = tmp_path / f"out_{label}.html"
+        proc = subprocess.run(  # noqa: S603
+            [
+                sys.executable,
+                str(report_script),
+                "--scenarios",
+                str(scenarios_file),
+                "--cassette",
+                str(cassette_file),
+                "--advisory-rubric",
+                str(bad_path),
+                "--html-out",
+                str(out_html),
+            ],
+            cwd=repo_root,
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, f"{label}: {proc.stderr}"
+        assert "WARNING: ignoring unreadable/invalid non-gating advisory rubric" in proc.stderr, (
+            label
+        )
+        assert out_html.is_file(), label
+        assert out_html.read_bytes() == baseline_bytes, label

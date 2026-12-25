@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import importlib
+import inspect
 import json
 import math
 import time
+import types
 from collections.abc import Mapping, Sequence
 from types import MappingProxyType
 from typing import Any, cast
@@ -34,6 +37,17 @@ _PART_KEYS: frozenset[str] = frozenset(
         "media_resolution",
     }
 )
+_ALLOWED_PART_FIELDS: frozenset[str] = _PART_KEYS | frozenset({"thought"})
+_METHOD_TYPES = (
+    types.FunctionType,
+    types.BuiltinFunctionType,
+    types.MethodDescriptorType,
+    types.WrapperDescriptorType,
+    types.ClassMethodDescriptorType,
+    staticmethod,
+    classmethod,
+)
+_SCAN_CACHE_MAX_ENTRIES = 64
 _TEXT_APPLICATION_MIMES: frozenset[str] = frozenset(
     {
         "application/json",
@@ -101,6 +115,7 @@ class _InvocationState:
     ) -> None:
         self.quarantine = quarantine
         self.malformed_input_error: str | None = None
+        self.user_content_scan_cache: dict[bytes, m.QuarantinedTicket | None] = {}
         self.triage = triage
         self.plan: m.PlanOutput | None = None
         self.verify: VerifySummary | None = None
@@ -642,11 +657,49 @@ def _extract_named_part_str(
     return (val,) if val is not None else ()
 
 
+def _reject_unknown_part_fields(part: object) -> None:
+    if isinstance(part, Mapping):
+        for key, val in cast(Mapping[object, object], part).items():
+            if not isinstance(key, str):
+                raise AdkCallbackError(
+                    f"Malformed user_content part key type: {type(key).__name__}"
+                )
+            if key not in _ALLOWED_PART_FIELDS and val is not None:
+                raise AdkCallbackError(f"Unsupported user_content part field: {key!r}")
+        return
+    raw_dict = getattr(part, "__dict__", None)
+    if isinstance(raw_dict, Mapping):
+        for name, val in cast(Mapping[str, object], raw_dict).items():
+            if not name.startswith("_") and name not in _ALLOWED_PART_FIELDS and val is not None:
+                raise AdkCallbackError(f"Unsupported user_content part field: {name!r}")
+    if isinstance(part, BaseModel):
+        for name in type(part).model_fields:
+            if name not in _ALLOWED_PART_FIELDS and getattr(part, name, None) is not None:
+                raise AdkCallbackError(f"Unsupported user_content part field: {name!r}")
+        for name in type(part).model_computed_fields:
+            if name not in _ALLOWED_PART_FIELDS and getattr(part, name, None) is not None:
+                raise AdkCallbackError(f"Unsupported user_content part field: {name!r}")
+        if part.model_extra:
+            for name, val in part.model_extra.items():
+                if name not in _ALLOWED_PART_FIELDS and val is not None:
+                    raise AdkCallbackError(f"Unsupported user_content part field: {name!r}")
+        return
+    for name in dir(part):
+        if name.startswith("_") or name in _ALLOWED_PART_FIELDS:
+            continue
+        static_val = inspect.getattr_static(part, name, _UNSET)
+        if isinstance(static_val, _METHOD_TYPES):
+            continue
+        if getattr(part, name, None) is not None:
+            raise AdkCallbackError(f"Unsupported user_content part field: {name!r}")
+
+
 def _extract_part_chunks(part: object) -> tuple[str, ...]:
     if isinstance(part, str):
         return (part,)
     if not any(_field(part, key)[0] for key in _PART_KEYS):
         raise AdkCallbackError(f"Malformed user_content part ({type(part).__name__})")
+    _reject_unknown_part_fields(part)
     has_thought, thought = _field(part, "thought")
     if has_thought and thought is not None and not isinstance(thought, bool):
         raise AdkCallbackError("Malformed user_content part thought flag")
@@ -757,9 +810,39 @@ def _quarantine_user_chunks(chunks: tuple[str, ...]) -> m.QuarantinedTicket | No
     return newline_q
 
 
+def _chunks_digest(chunks: tuple[str, ...]) -> bytes:
+    digest = hashlib.blake2b(digest_size=32)
+    digest.update(len(chunks).to_bytes(8, "big"))
+    for chunk in chunks:
+        encoded = chunk.encode("utf-8", errors="surrogatepass")
+        digest.update(len(encoded).to_bytes(8, "big"))
+        digest.update(encoded)
+    return digest.digest()
+
+
+def _quarantine_user_chunks_cached(
+    chunks: tuple[str, ...],
+    scan_cache: dict[bytes, m.QuarantinedTicket | None] | None = None,
+) -> m.QuarantinedTicket | None:
+    if not chunks:
+        return None
+    if scan_cache is None:
+        return _quarantine_user_chunks(chunks)
+    key = _chunks_digest(chunks)
+    if key in scan_cache:
+        return scan_cache[key]
+    result = _quarantine_user_chunks(chunks)
+    if len(scan_cache) >= _SCAN_CACHE_MAX_ENTRIES:
+        scan_cache.clear()
+    scan_cache[key] = result
+    return result
+
+
 def _quarantine_from_state(
     st: _StateView,
     ctx: object | None = None,
+    *,
+    scan_cache: dict[bytes, m.QuarantinedTicket | None] | None = None,
 ) -> m.QuarantinedTicket | None:
     ticket = st.get("ticket_text")
     raw_title = st.get("ticket_title")
@@ -798,7 +881,7 @@ def _quarantine_from_state(
     if ticket_q is not None and ticket_q.is_tainted:
         return ticket_q
 
-    user_q = _quarantine_user_chunks(user_chunks)
+    user_q = _quarantine_user_chunks_cached(user_chunks, scan_cache)
     if user_q is not None and user_q.is_tainted:
         return user_q
 
@@ -818,7 +901,7 @@ def _quarantine_from_state(
 
 def _latch_user_content(inv: _InvocationState, raw_content: object) -> None:
     """Scan user_content/user_message and latch sticky taint or fail-closed error on inv."""
-    if raw_content is None:
+    if raw_content is None or (inv.quarantine is not None and inv.quarantine.is_tainted):
         return
     try:
         chunks = _extract_user_content_chunks(raw_content)
@@ -826,7 +909,7 @@ def _latch_user_content(inv: _InvocationState, raw_content: object) -> None:
         if inv.malformed_input_error is None:
             inv.malformed_input_error = _exc_detail(exc)
         return
-    q = _quarantine_user_chunks(chunks)
+    q = _quarantine_user_chunks_cached(chunks, inv.user_content_scan_cache)
     if q is None:
         return
     if q.is_tainted or inv.quarantine is None:
@@ -835,7 +918,7 @@ def _latch_user_content(inv: _InvocationState, raw_content: object) -> None:
 
 def _latch_context_quarantine(inv: _InvocationState, ctx: object | None) -> None:
     """Best-effort pre-latch of tainted quarantine or malformed input error before hooks."""
-    if ctx is None:
+    if ctx is None or (inv.quarantine is not None and inv.quarantine.is_tainted):
         return
     try:
         raw_user = _get_user_content(ctx)
@@ -844,9 +927,11 @@ def _latch_context_quarantine(inv: _InvocationState, ctx: object | None) -> None
             inv.malformed_input_error = _exc_detail(exc)
     else:
         _latch_user_content(inv, raw_user)
+    if inv.quarantine is not None and inv.quarantine.is_tainted:
+        return
     try:
         st = _read_state(ctx)
-        q = _quarantine_from_state(st, ctx)
+        q = _quarantine_from_state(st, ctx, scan_cache=inv.user_content_scan_cache)
     except Exception as exc:
         if inv.malformed_input_error is None:
             inv.malformed_input_error = _exc_detail(exc)
@@ -864,6 +949,7 @@ def _eval_tool(
     quarantine: m.QuarantinedTicket | None = None,
     plan: m.PlanOutput | None = None,
     malformed_input_error: str | None = None,
+    scan_cache: dict[bytes, m.QuarantinedTicket | None] | None = None,
 ) -> tuple[m.PolicyGateDecision, m.ToolCall | None, m.QuarantinedTicket | None]:
     name = "<invalid>"
     try:
@@ -884,13 +970,14 @@ def _eval_tool(
             return _deny(name, m.PolicyReasonCode.SCHEMA_VIOLATION, f"Bad args ({exc})"), None, None
 
         st = _read_state(ctx)
-        rq = _quarantine_from_state(st, ctx)
         if quarantine is not None and quarantine.is_tainted:
             active_q: m.QuarantinedTicket | None = quarantine
-        elif rq is not None and rq.is_tainted:
-            active_q = rq
         else:
-            active_q = quarantine if quarantine is not None else rq
+            rq = _quarantine_from_state(st, ctx, scan_cache=scan_cache)
+            if rq is not None and rq.is_tainted:
+                active_q = rq
+            else:
+                active_q = quarantine if quarantine is not None else rq
 
         if (active_q is None or not active_q.is_tainted) and malformed_input_error is not None:
             return (
@@ -1122,6 +1209,7 @@ class TiergateAdkPlugin:
             quarantine=inv.quarantine,
             plan=inv.plan,
             malformed_input_error=inv.malformed_input_error,
+            scan_cache=inv.user_content_scan_cache,
         )
         if q is not None and (inv.quarantine is None or not inv.quarantine.is_tainted):
             inv.quarantine = q
