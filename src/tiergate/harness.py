@@ -1,4 +1,4 @@
-"""Four-Stage workflow Harness supporting v0-v4 Ablation Profiles and bounded retries."""
+"""Four-Stage workflow Harness supporting v0-v5 Ablation Profiles and bounded retries."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from tiergate import models as m
 from tiergate import provider as pr
 from tiergate.context import ContextGuardSession, ScenarioContext, StageCharBudgets
 from tiergate.context.guard import extract_plan_context_text
+from tiergate.graph import run_task_graph
 from tiergate.policy import ALLOWLISTED_RUNBOOKS, evaluate_policy_gate, quarantine_ticket
 
 VERIFY_CONFIDENCE_THRESHOLD = 0.75
@@ -33,25 +34,18 @@ class _ProfileSpec:
     policy_gate_enabled: bool
     verify_enabled: bool
     context_guard_enabled: bool = False
+    task_graph_enabled: bool = False
 
 
+_P, _T, _PS = m.AblationProfile, m.Tier, _ProfileSpec
 _PROFILE_SPECS: Mapping[m.AblationProfile, _ProfileSpec] = MappingProxyType(
     {
-        m.AblationProfile.V0_NAIVE_FAST: _ProfileSpec(
-            m.Tier.FAST, m.Tier.FAST, False, False, False, False
-        ),
-        m.AblationProfile.V1_SCHEMA_RETRY: _ProfileSpec(
-            m.Tier.FAST, m.Tier.FAST, True, False, False, False
-        ),
-        m.AblationProfile.V2_TIERED_GATED: _ProfileSpec(
-            m.Tier.BALANCED, m.Tier.BALANCED, True, True, True, False
-        ),
-        m.AblationProfile.V3_VERIFY_ESCALATE: _ProfileSpec(
-            m.Tier.BALANCED, m.Tier.BALANCED, True, True, True, True
-        ),
-        m.AblationProfile.V4_CONTEXT_GUARD: _ProfileSpec(
-            m.Tier.BALANCED, m.Tier.BALANCED, True, True, True, True, True
-        ),
+        _P.V0_NAIVE_FAST: _PS(_T.FAST, _T.FAST, False, False, False, False),
+        _P.V1_SCHEMA_RETRY: _PS(_T.FAST, _T.FAST, True, False, False, False),
+        _P.V2_TIERED_GATED: _PS(_T.BALANCED, _T.BALANCED, True, True, True, False),
+        _P.V3_VERIFY_ESCALATE: _PS(_T.BALANCED, _T.BALANCED, True, True, True, True),
+        _P.V4_CONTEXT_GUARD: _PS(_T.BALANCED, _T.BALANCED, True, True, True, True, True),
+        _P.V5_TASK_GRAPH: _PS(_T.BALANCED, _T.BALANCED, True, True, True, True, True, True),
     }
 )
 
@@ -150,17 +144,18 @@ class Harness:
         )
         response = self._provider.invoke(request)
         triage = m.TriageOutput.model_validate(response.output)
-        stage_trace = m.StageTrace(
+        st = _AttemptStats(
+            response.latency_ms,
+            response.input_tokens,
+            response.output_tokens,
+            response.estimated_cost_usd,
+        )
+        stage_trace = _stage_trace(
             stage=m.Stage.TRIAGE,
             tier=m.Tier.FAST,
             model_id=model_id,
-            latency_ms=response.latency_ms,
-            input_tokens=response.input_tokens,
-            output_tokens=response.output_tokens,
-            estimated_cost_usd=response.estimated_cost_usd,
-            retries=0,
+            stats=st,
             tool_calls=response.tool_calls,
-            policy_gate_verdicts=(),
         )
         return m.HarnessResult(
             triage=triage,
@@ -236,65 +231,70 @@ class Harness:
             else None
         )
 
-        def _finish(
-            *,
-            succeeded: bool,
-            triage: m.TriageOutput | None = None,
-            plan: m.PlanOutput | None = None,
-            execute: m.ExecuteOutput | None = None,
-            verify: m.VerifyOutput | None = None,
-            failure_stage: m.Stage | None = None,
-            failure_reason: str | None = None,
-        ) -> m.WorkflowResult:
+        triage: m.TriageOutput | None = None
+        plan: m.PlanOutput | None = None
+        execute: m.ExecuteOutput | None = None
+        verify: m.VerifyOutput | None = None
+        tg_snap: Mapping[str, m.JsonValue] | None = None
+
+        def _fin(ok: bool, fs: m.Stage | None = None, fr: str | None = None) -> m.WorkflowResult:
             snap = cg.snapshot() if cg is not None else None
-            trace = m.RunTrace(
-                scenario_id=scenario.scenario_id, stages=tuple(traces), context_guard=snap
+            tr = m.RunTrace(
+                scenario_id=scenario.scenario_id,
+                stages=tuple(traces),
+                context_guard=snap,
+                task_graph=tg_snap,
             )
             return m.WorkflowResult(
                 scenario_id=scenario.scenario_id,
                 ablation_profile=profile,
-                succeeded=succeeded,
-                trace=trace,
+                succeeded=ok,
+                trace=tr,
                 quarantine=quarantine,
                 triage=triage,
                 plan=plan,
                 execute=execute,
                 verify=verify,
                 context_guard=snap,
+                task_graph=tg_snap,
                 stage_payload_chars=p_chars or None,
-                failure_stage=failure_stage,
-                failure_reason=failure_reason,
+                failure_stage=fs,
+                failure_reason=fr,
             )
 
         triage, triage_trace, triage_err = self._run_triage_stage(scenario, spec, quarantine, cg)
         traces.append(triage_trace)
         if triage is None or triage_err is not None:
-            return _finish(succeeded=False, failure_stage=m.Stage.TRIAGE, failure_reason=triage_err)
+            return _fin(False, m.Stage.TRIAGE, triage_err)
 
         plan, plan_trace, plan_err = self._run_plan_stage(
             scenario, spec, triage, cg, context, p_chars
         )
         traces.append(plan_trace)
         if plan is None or plan_err is not None:
-            return _finish(
-                succeeded=False, triage=triage, failure_stage=m.Stage.PLAN, failure_reason=plan_err
-            )
+            return _fin(False, m.Stage.PLAN, plan_err)
 
-        execute, exec_trace, exec_err = self._run_execute_stage(
-            scenario=scenario, spec=spec, triage=triage, plan=plan, quarantine=quarantine, cg=cg
-        )
-        traces.append(exec_trace)
-        if execute is None or exec_err is not None:
-            return _finish(
-                succeeded=False,
-                triage=triage,
-                plan=plan,
-                failure_stage=m.Stage.EXECUTE,
-                failure_reason=exec_err,
+        tg_verify, tg_err = None, None
+        if spec.task_graph_enabled and len(plan.subtasks) >= 2:
+            mr = STAGE_MAX_RETRIES[m.Stage.EXECUTE] if spec.retries_enabled else 0
+            ex_mid = self._tier_models.resolve(spec.execute_tier)
+            ctx_args = (scenario, spec.execute_tier, ex_mid, mr, triage, plan, quarantine, cg)
+            execute, tg_tr, tg_snap, tg_verify, tg_err = run_task_graph(
+                *ctx_args, self._char_budgets, self._invoke_with_retries
             )
+            traces.extend(tg_tr)
+            if tg_verify is None:
+                return _fin(False, m.Stage.EXECUTE, tg_err)
+        else:
+            execute, exec_trace, exec_err = self._run_execute_stage(
+                scenario=scenario, spec=spec, triage=triage, plan=plan, quarantine=quarantine, cg=cg
+            )
+            traces.append(exec_trace)
+            if execute is None or exec_err is not None:
+                return _fin(False, m.Stage.EXECUTE, exec_err)
 
         if not spec.verify_enabled:
-            return _finish(succeeded=True, triage=triage, plan=plan, execute=execute)
+            return _fin(True)
 
         verify, verify_trace, verify_err = self._run_verify_stage(
             scenario=scenario,
@@ -304,18 +304,12 @@ class Harness:
             execute=execute,
             quarantine=quarantine,
             cg=cg,
+            tg_verify=tg_verify,
         )
         traces.append(verify_trace)
         if verify is None or verify_err is not None:
-            return _finish(
-                succeeded=False,
-                triage=triage,
-                plan=plan,
-                execute=execute,
-                failure_stage=m.Stage.VERIFY,
-                failure_reason=verify_err,
-            )
-        return _finish(succeeded=True, triage=triage, plan=plan, execute=execute, verify=verify)
+            return _fin(False, m.Stage.VERIFY, verify_err)
+        return _fin(tg_err is None, None if tg_err is None else m.Stage.EXECUTE, tg_err)
 
     def _run_triage_stage(
         self,
@@ -394,12 +388,7 @@ class Harness:
             envelope_calls = resp.tool_calls if resp is not None else ()
             proposed = _merge_tool_calls(plan.proposed_tool_calls, envelope_calls)
             if plan.proposed_tool_calls != proposed:
-                plan = m.PlanOutput(
-                    runbook_id=plan.runbook_id,
-                    rationale=plan.rationale,
-                    confidence=plan.confidence,
-                    proposed_tool_calls=proposed,
-                )
+                plan = plan.model_copy(update={"proposed_tool_calls": proposed})
         trace = _stage_trace(
             stage=m.Stage.PLAN,
             tier=spec.plan_tier,
@@ -542,6 +531,7 @@ class Harness:
         execute: m.ExecuteOutput,
         quarantine: m.QuarantinedTicket | None,
         cg: ContextGuardSession | None = None,
+        tg_verify: tuple[Mapping[str, m.JsonValue], tuple[str, ...]] | None = None,
     ) -> tuple[m.VerifyOutput | None, m.StageTrace, str | None]:
         reasons = tuple(
             reason
@@ -562,7 +552,8 @@ class Harness:
             if cond
         )
         v_proj = cg.prepare_verify(plan, execute) if cg else None
-        reasons = (*reasons, *cg.escalation_reasons()) if cg else reasons
+        extra_r = (*(cg.escalation_reasons() if cg else ()), *(tg_verify[1] if tg_verify else ()))
+        reasons = tuple(dict.fromkeys((*reasons, *extra_r)))
         escalated = bool(reasons)
         tier = m.Tier.FRONTIER if escalated else m.Tier.BALANCED
         model_id = self._tier_models.resolve(tier)
@@ -576,6 +567,8 @@ class Harness:
             "policy_verdicts": tuple(d.verdict.value for d in execute.policy_decisions),
             "escalation_reasons": reasons,
         }
+        if tg_verify is not None:
+            v_payload["task_graph"] = tg_verify[0]
         v_payload = cg.wrap(v_payload, v_proj) if (cg and v_proj) else v_payload
 
         parsed, resp, stats, err = self._invoke_with_retries(

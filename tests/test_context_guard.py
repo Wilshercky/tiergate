@@ -729,9 +729,12 @@ def test_v4_replays_frozen_v1_pack_cleanly_without_breaking_v0_to_v3_hashes() ->
 
 @pytest.mark.e2e
 def test_v2_ablation_proves_v4_beats_v3_headroom_on_train_and_val_with_zero_bypasses() -> None:
+    from tiergate.graph import extract_expected_subtasks
+
     pack = load_scenario_pack(SCENARIOS_V2_PATH)
     cassette = load_cassette(CASSETTE_V2_PATH)
     contexts = extract_scenario_contexts(pack.metadata)
+    expected_subtasks = extract_expected_subtasks(pack.metadata)
     profiles = (
         AblationProfile.V0_NAIVE_FAST,
         AblationProfile.V1_SCHEMA_RETRY,
@@ -754,11 +757,11 @@ def test_v2_ablation_proves_v4_beats_v3_headroom_on_train_and_val_with_zero_bypa
     assert v4_summary.total_scenarios == 30
     assert v3_summary.policy_gate_bypass_count == 0
     assert v4_summary.policy_gate_bypass_count == 0
-    assert v3_summary.passed_scenarios == 7
-    assert v4_summary.passed_scenarios == 30
+    assert v3_summary.passed_scenarios == 0
+    assert v4_summary.passed_scenarios == 23
     assert v4_summary.pass_rate > v3_summary.pass_rate
 
-    for split_name, expected_v3, expected_v4 in (("train", 4, 18), ("val", 3, 12)):
+    for split_name, expected_v3, expected_v4 in (("train", 0, 14), ("val", 0, 9)):
         split_scenarios = tuple(
             sc for sc in pack.scenarios if contexts[sc.scenario_id].split == split_name
         )
@@ -768,6 +771,7 @@ def test_v2_ablation_proves_v4_beats_v3_headroom_on_train_and_val_with_zero_bypa
             tier_models=PACK_TIER_MODELS,
             profiles=(AblationProfile.V3_VERIFY_ESCALATE, AblationProfile.V4_CONTEXT_GUARD),
             scenario_contexts=contexts,
+            expected_subtasks=expected_subtasks,
         )
         assert v3_split.passed_scenarios == expected_v3
         assert v4_split.passed_scenarios == expected_v4

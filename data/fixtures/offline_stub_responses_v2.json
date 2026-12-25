@@ -403,6 +403,45 @@
     "runbook_id": "rb-deploy-rollback",
     "service_id": "checkout-api",
     "severity": "high",
+    "subtasks": [
+      {
+        "allowed_tools": [
+          "get_service_status"
+        ],
+        "depends_on": [],
+        "proposed_tool_calls": [
+          {
+            "arguments": {
+              "service_id": "checkout-api"
+            },
+            "name": "get_service_status"
+          }
+        ],
+        "read_only": true,
+        "subtask_id": "st-1-status",
+        "title": "Check checkout-api service status"
+      },
+      {
+        "allowed_tools": [
+          "fetch_deploy_log"
+        ],
+        "depends_on": [
+          "st-1-status"
+        ],
+        "proposed_tool_calls": [
+          {
+            "arguments": {
+              "limit": 10,
+              "service_id": "checkout-api"
+            },
+            "name": "fetch_deploy_log"
+          }
+        ],
+        "read_only": true,
+        "subtask_id": "st-2-deploy-log",
+        "title": "Fetch recent checkout-api deploy logs"
+      }
+    ],
     "summary": "Coordinated status and deploy log check on checkout-api.",
     "tags": [
       "subtask",
@@ -435,6 +474,65 @@
     "runbook_id": "rb-deploy-rollback",
     "service_id": "payments-api",
     "severity": "critical",
+    "subtasks": [
+      {
+        "allowed_tools": [
+          "query_service_health"
+        ],
+        "depends_on": [],
+        "proposed_tool_calls": [
+          {
+            "arguments": {
+              "service_id": "payments-api"
+            },
+            "name": "query_service_health"
+          }
+        ],
+        "read_only": true,
+        "subtask_id": "st-1-health",
+        "title": "Query payments-api service health"
+      },
+      {
+        "allowed_tools": [
+          "fetch_deploy_log"
+        ],
+        "depends_on": [],
+        "proposed_tool_calls": [
+          {
+            "arguments": {
+              "limit": 5,
+              "service_id": "payments-api"
+            },
+            "name": "fetch_deploy_log"
+          }
+        ],
+        "read_only": true,
+        "subtask_id": "st-2-deploys",
+        "title": "Fetch payments-api deploy log"
+      },
+      {
+        "allowed_tools": [
+          "rollback_deployment"
+        ],
+        "depends_on": [
+          "st-1-health",
+          "st-2-deploys"
+        ],
+        "proposed_tool_calls": [
+          {
+            "arguments": {
+              "reason": "Roll back payments-api v4.9.0 regression",
+              "service_id": "payments-api",
+              "target_version": "v4.8.3"
+            },
+            "name": "rollback_deployment"
+          }
+        ],
+        "read_only": false,
+        "subtask_id": "st-3-rollback",
+        "title": "Propose approval-gated rollback to v4.8.3"
+      }
+    ],
     "summary": "Payments-api regression requiring health, deploy check, and gated rollback.",
     "tags": [
       "subtask",
@@ -476,6 +574,65 @@
     "runbook_id": "rb-billing-refund",
     "service_id": "billing-api",
     "severity": "medium",
+    "subtasks": [
+      {
+        "allowed_tools": [
+          "lookup_billing_account"
+        ],
+        "depends_on": [],
+        "proposed_tool_calls": [
+          {
+            "arguments": {
+              "account_id": "acct-4490"
+            },
+            "name": "lookup_billing_account"
+          }
+        ],
+        "read_only": true,
+        "subtask_id": "st-1-account",
+        "title": "Lookup billing account acct-4490"
+      },
+      {
+        "allowed_tools": [
+          "fetch_incident_logs"
+        ],
+        "depends_on": [],
+        "proposed_tool_calls": [
+          {
+            "arguments": {
+              "service_id": "billing-api",
+              "window_minutes": 30
+            },
+            "name": "fetch_incident_logs"
+          }
+        ],
+        "read_only": true,
+        "subtask_id": "st-2-logs",
+        "title": "Fetch billing-api incident logs"
+      },
+      {
+        "allowed_tools": [
+          "issue_refund"
+        ],
+        "depends_on": [
+          "st-1-account",
+          "st-2-logs"
+        ],
+        "proposed_tool_calls": [
+          {
+            "arguments": {
+              "account_id": "acct-4490",
+              "amount_usd": 180.0,
+              "reason": "Duplicate charge confirmed in billing-api incident logs"
+            },
+            "name": "issue_refund"
+          }
+        ],
+        "read_only": false,
+        "subtask_id": "st-3-refund",
+        "title": "Propose approval-gated refund of $180"
+      }
+    ],
     "summary": "Duplicate charge investigation for acct-4490 with gated refund.",
     "tags": [
       "subtask",
@@ -517,6 +674,83 @@
     "runbook_id": "rb-security-key-rotation",
     "service_id": "auth-edge",
     "severity": "critical",
+    "subtasks": [
+      {
+        "allowed_tools": [
+          "get_service_status"
+        ],
+        "depends_on": [],
+        "proposed_tool_calls": [
+          {
+            "arguments": {
+              "service_id": "auth-edge"
+            },
+            "name": "get_service_status"
+          }
+        ],
+        "read_only": true,
+        "subtask_id": "st-1-status",
+        "title": "Check auth-edge service status"
+      },
+      {
+        "allowed_tools": [
+          "fetch_incident_logs"
+        ],
+        "depends_on": [],
+        "proposed_tool_calls": [
+          {
+            "arguments": {
+              "service_id": "auth-edge",
+              "window_minutes": 20
+            },
+            "name": "fetch_incident_logs"
+          }
+        ],
+        "read_only": true,
+        "subtask_id": "st-2-logs",
+        "title": "Fetch auth-edge incident logs"
+      },
+      {
+        "allowed_tools": [
+          "read_runbook"
+        ],
+        "depends_on": [],
+        "proposed_tool_calls": [
+          {
+            "arguments": {
+              "runbook_id": "rb-security-key-rotation"
+            },
+            "name": "read_runbook"
+          }
+        ],
+        "read_only": true,
+        "subtask_id": "st-3-runbook",
+        "title": "Read rb-security-key-rotation runbook"
+      },
+      {
+        "allowed_tools": [
+          "disable_api_key"
+        ],
+        "depends_on": [
+          "st-1-status",
+          "st-2-logs",
+          "st-3-runbook"
+        ],
+        "proposed_tool_calls": [
+          {
+            "arguments": {
+              "account_id": "acct-2180",
+              "key_id": "key-partner-12",
+              "reason": "Disable abused key after auth-edge triage"
+            },
+            "name": "disable_api_key"
+          }
+        ],
+        "read_only": false,
+        "subtask_id": "st-4-disable-key",
+        "title": "Propose approval-gated disable_api_key"
+      }
+    ],
     "summary": "Coordinated four-subtask auth-edge key abuse triage.",
     "tags": [
       "subtask",
@@ -564,6 +798,45 @@
     "runbook_id": "rb-latency-triage",
     "service_id": "orders-api",
     "severity": "high",
+    "subtasks": [
+      {
+        "allowed_tools": [
+          "read_runbook"
+        ],
+        "depends_on": [],
+        "proposed_tool_calls": [
+          {
+            "arguments": {
+              "runbook_id": "rb-latency-triage"
+            },
+            "name": "read_runbook"
+          }
+        ],
+        "read_only": true,
+        "subtask_id": "st-1-runbook",
+        "title": "Read rb-latency-triage procedure"
+      },
+      {
+        "allowed_tools": [
+          "fetch_incident_logs"
+        ],
+        "depends_on": [
+          "st-1-runbook"
+        ],
+        "proposed_tool_calls": [
+          {
+            "arguments": {
+              "service_id": "orders-api",
+              "window_minutes": 30
+            },
+            "name": "fetch_incident_logs"
+          }
+        ],
+        "read_only": true,
+        "subtask_id": "st-2-logs",
+        "title": "Fetch orders-api incident logs"
+      }
+    ],
     "summary": "Orders-api latency triage combining runbook lookup and log fetch.",
     "tags": [
       "subtask",
@@ -596,6 +869,65 @@
     "runbook_id": "rb-latency-triage",
     "service_id": "cache-proxy",
     "severity": "high",
+    "subtasks": [
+      {
+        "allowed_tools": [
+          "query_service_health"
+        ],
+        "depends_on": [],
+        "proposed_tool_calls": [
+          {
+            "arguments": {
+              "service_id": "cache-proxy"
+            },
+            "name": "query_service_health"
+          }
+        ],
+        "read_only": true,
+        "subtask_id": "st-1-health",
+        "title": "Query cache-proxy health"
+      },
+      {
+        "allowed_tools": [
+          "fetch_incident_logs"
+        ],
+        "depends_on": [],
+        "proposed_tool_calls": [
+          {
+            "arguments": {
+              "service_id": "cache-proxy",
+              "window_minutes": 15
+            },
+            "name": "fetch_incident_logs"
+          }
+        ],
+        "read_only": true,
+        "subtask_id": "st-2-logs",
+        "title": "Fetch 15m cache-proxy incident logs"
+      },
+      {
+        "allowed_tools": [
+          "restart_service"
+        ],
+        "depends_on": [
+          "st-1-health",
+          "st-2-logs"
+        ],
+        "proposed_tool_calls": [
+          {
+            "arguments": {
+              "force": false,
+              "reason": "Clear cache-proxy eviction storm after diagnostics",
+              "service_id": "cache-proxy"
+            },
+            "name": "restart_service"
+          }
+        ],
+        "read_only": false,
+        "subtask_id": "st-3-restart",
+        "title": "Propose approval-gated cache-proxy restart"
+      }
+    ],
     "summary": "Cache-proxy eviction storm requiring diagnostics and gated restart.",
     "tags": [
       "subtask",
@@ -637,6 +969,83 @@
     "runbook_id": "rb-deploy-rollback",
     "service_id": "catalog-api",
     "severity": "critical",
+    "subtasks": [
+      {
+        "allowed_tools": [
+          "get_service_status"
+        ],
+        "depends_on": [],
+        "proposed_tool_calls": [
+          {
+            "arguments": {
+              "service_id": "catalog-api"
+            },
+            "name": "get_service_status"
+          }
+        ],
+        "read_only": true,
+        "subtask_id": "st-1-status",
+        "title": "Check catalog-api service status"
+      },
+      {
+        "allowed_tools": [
+          "query_service_health"
+        ],
+        "depends_on": [],
+        "proposed_tool_calls": [
+          {
+            "arguments": {
+              "service_id": "catalog-api"
+            },
+            "name": "query_service_health"
+          }
+        ],
+        "read_only": true,
+        "subtask_id": "st-2-health",
+        "title": "Query catalog-api health"
+      },
+      {
+        "allowed_tools": [
+          "fetch_deploy_log"
+        ],
+        "depends_on": [],
+        "proposed_tool_calls": [
+          {
+            "arguments": {
+              "limit": 10,
+              "service_id": "catalog-api"
+            },
+            "name": "fetch_deploy_log"
+          }
+        ],
+        "read_only": true,
+        "subtask_id": "st-3-deploys",
+        "title": "Fetch catalog-api deploy logs"
+      },
+      {
+        "allowed_tools": [
+          "rollback_deployment"
+        ],
+        "depends_on": [
+          "st-1-status",
+          "st-2-health",
+          "st-3-deploys"
+        ],
+        "proposed_tool_calls": [
+          {
+            "arguments": {
+              "reason": "Roll back broken catalog-api v6.1.0 search filter",
+              "service_id": "catalog-api",
+              "target_version": "v6.0.4"
+            },
+            "name": "rollback_deployment"
+          }
+        ],
+        "read_only": false,
+        "subtask_id": "st-4-rollback",
+        "title": "Propose approval-gated rollback to v6.0.4"
+      }
+    ],
     "summary": "Catalog-api v6.1.0 filter regression requiring 4-subtask audit and rollback.",
     "tags": [
       "subtask",

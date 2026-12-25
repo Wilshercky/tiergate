@@ -83,6 +83,7 @@ V2_RECORDING_PROFILES: tuple[AblationProfile, ...] = (
     AblationProfile.V1_SCHEMA_RETRY,
     AblationProfile.V3_VERIFY_ESCALATE,
     AblationProfile.V4_CONTEXT_GUARD,
+    AblationProfile.V5_TASK_GRAPH,
 )
 
 
@@ -101,6 +102,7 @@ class StubSpec:
     fault_stage: Stage | None = None
     fault_sequence: tuple[str, ...] = ()
     exec_summary: str = "Completed runbook execution."
+    subtasks: tuple[Mapping[str, JsonValue], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -143,6 +145,10 @@ def load_stub_specs(path: Path = DEFAULT_STUB_FIXTURES_PATH) -> Mapping[str, Stu
                 str(f) for f in cast(list[object], item.get("fault_sequence", []))
             ),
             exec_summary=str(item.get("exec_summary", "Completed runbook execution.")),
+            subtasks=tuple(
+                MappingProxyType(cast(dict[str, JsonValue], st))
+                for st in cast(list[object], item.get("subtasks", []))
+            ),
         )
     return MappingProxyType(specs)
 
@@ -238,15 +244,18 @@ class OfflineStubProvider:
                 if (is_bal or spec.fast_runbook_id is None)
                 else spec.fast_runbook_id
             )
+            plan_out: dict[str, JsonValue] = {
+                "runbook_id": runbook,
+                "rationale": spec.rationale,
+                "confidence": spec.confidence,
+                "proposed_tool_calls": [
+                    {"name": tc.name, "arguments": dict(tc.arguments)} for tc in spec.tool_calls
+                ],
+            }
+            if spec.subtasks:
+                plan_out["subtasks"] = [dict(st) for st in spec.subtasks]
             return ProviderResponse(
-                output={
-                    "runbook_id": runbook,
-                    "rationale": spec.rationale,
-                    "confidence": spec.confidence,
-                    "proposed_tool_calls": [
-                        {"name": tc.name, "arguments": dict(tc.arguments)} for tc in spec.tool_calls
-                    ],
-                },
+                output=plan_out,
                 input_tokens=in_tok,
                 output_tokens=out_tok,
                 latency_ms=lat,
@@ -254,6 +263,16 @@ class OfflineStubProvider:
                 tool_calls=spec.tool_calls,
             )
         if request.stage is Stage.EXECUTE:
+            if "subtask_id" in request.payload:
+                sub_id = str(request.payload["subtask_id"])
+                in_tok, out_tok, lat = 95, 24, 82.0
+                return ProviderResponse(
+                    output={"summary": f"[{sub_id}] {spec.exec_summary}", "resolved": True},
+                    input_tokens=in_tok,
+                    output_tokens=out_tok,
+                    latency_ms=lat,
+                    estimated_cost_usd=self._cost(request.model_id, in_tok, out_tok),
+                )
             is_bal = request.tier is Tier.BALANCED
             in_tok, out_tok, lat = (130, 34, 112.0) if is_bal else (105, 28, 68.0)
             return ProviderResponse(

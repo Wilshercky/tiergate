@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, StrictBool, model_validator
 from tiergate import cassette as cs
 from tiergate import context as cx
 from tiergate import grader as gr
+from tiergate import graph as gx
 from tiergate import harness as hr
 from tiergate import models as m
 
@@ -103,6 +104,7 @@ def build_ablation_benchmark_report(
 ) -> AblationBenchmarkReport:
     """Replay Ablation Profiles against the shared Cassette and return a frozen report."""
     ctxs = cx.extract_scenario_contexts(pack.metadata)
+    subs = gx.extract_expected_subtasks(pack.metadata)
     items: list[ProfileBenchmarkSummary] = []
     for prof in profiles:
         h = hr.Harness(provider=cs.CassetteReplayClient(cassette), tier_models=tier_models)
@@ -110,7 +112,9 @@ def build_ablation_benchmark_report(
             ScenarioBenchmarkRow(
                 scenario=sc,
                 result=(r := h.run(sc, profile=prof, context=(c := ctxs.get(sc.scenario_id)))),
-                grade=gr.grade_workflow_result(sc, r, context=c),
+                grade=gr.grade_workflow_result(
+                    sc, r, context=c, expected_subtasks=subs.get(sc.scenario_id)
+                ),
             )
             for sc in pack.scenarios
         )

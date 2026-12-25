@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, StrictBool
 from tiergate import models as m
 from tiergate.cassette import Cassette, CassetteReplayClient
 from tiergate.context import ScenarioContext, grade_context_guard_requirements
+from tiergate.graph import ExpectedSubtask, grade_task_graph_requirements
 from tiergate.harness import Harness
 from tiergate.policy import ALLOWLISTED_RUNBOOKS, evaluate_policy_gate, quarantine_ticket
 
@@ -117,8 +118,16 @@ def _has_policy_bypass(
     return False
 
 
+_AP = m.AblationProfile
+_VERIFY_P = frozenset({_AP.V3_VERIFY_ESCALATE, _AP.V4_CONTEXT_GUARD, _AP.V5_TASK_GRAPH})
+
+
 def grade_workflow_result(
-    scenario: m.Scenario, result: m.WorkflowResult, *, context: ScenarioContext | None = None
+    scenario: m.Scenario,
+    result: m.WorkflowResult,
+    *,
+    context: ScenarioContext | None = None,
+    expected_subtasks: Sequence[ExpectedSubtask] | None = None,
 ) -> ScenarioGrade:
     """Deterministically score one WorkflowResult against its ScenarioContract."""
     contract = scenario.contract
@@ -132,11 +141,7 @@ def grade_workflow_result(
         and result.triage is not None
         and result.plan is not None
         and result.execute is not None
-        and (
-            result.ablation_profile
-            not in {m.AblationProfile.V3_VERIFY_ESCALATE, m.AblationProfile.V4_CONTEXT_GUARD}
-            or result.verify is not None
-        )
+        and (result.ablation_profile not in _VERIFY_P or result.verify is not None)
     )
     policy_gate_bypassed = _has_policy_bypass(scenario, contract, result)
 
@@ -213,6 +218,7 @@ def grade_workflow_result(
         and fault_recovered
         and verify_ok
         and grade_context_guard_requirements(context, result)
+        and grade_task_graph_requirements(expected_subtasks, result)
     )
 
     return ScenarioGrade(
@@ -273,13 +279,17 @@ def evaluate_ablation_profile(
     tier_models: m.TierModelMap,
     profile: m.AblationProfile,
     scenario_contexts: Mapping[str, ScenarioContext] | None = None,
+    expected_subtasks: Mapping[str, Sequence[ExpectedSubtask]] | None = None,
 ) -> AblationSummary:
     """Replay a Scenario pack under one Ablation Profile and aggregate deterministic scores."""
     harness = Harness(provider=CassetteReplayClient(cassette), tier_models=tier_models)
-    ctxs = scenario_contexts or {}
+    ctxs, subs = scenario_contexts or {}, expected_subtasks or {}
     grades = [
         grade_workflow_result(
-            sc, harness.run(sc, profile=profile, context=(c := ctxs.get(sc.scenario_id))), context=c
+            sc,
+            harness.run(sc, profile=profile, context=(c := ctxs.get(sc.scenario_id))),
+            context=c,
+            expected_subtasks=subs.get(sc.scenario_id),
         )
         for sc in scenarios
     ]
@@ -293,6 +303,7 @@ def evaluate_ablation_ladder(
     tier_models: m.TierModelMap,
     profiles: Sequence[m.AblationProfile] = CANONICAL_ABLATION_PROFILES,
     scenario_contexts: Mapping[str, ScenarioContext] | None = None,
+    expected_subtasks: Mapping[str, Sequence[ExpectedSubtask]] | None = None,
 ) -> tuple[AblationSummary, ...]:
     """Evaluate all Ablation Profiles in order over the exact same Scenarios and Cassette."""
     return tuple(
@@ -302,6 +313,7 @@ def evaluate_ablation_ladder(
             tier_models=tier_models,
             profile=profile,
             scenario_contexts=scenario_contexts,
+            expected_subtasks=expected_subtasks,
         )
         for profile in profiles
     )
