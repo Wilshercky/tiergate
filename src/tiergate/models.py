@@ -413,5 +413,6 @@ class WorkflowResult(BaseModel):
     execute: ExecuteOutput | None = None
     verify: VerifyOutput | None = None
     context_guard: FrozenJsonObject | None = None
+    stage_payload_chars: FrozenJsonObject | None = None
     failure_stage: Stage | None = None
     failure_reason: str | None = None

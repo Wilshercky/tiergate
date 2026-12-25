@@ -27,13 +27,9 @@ class ContextSource(StrEnum):
     USER_TICKET = "user_ticket"
 
 
+_S = ContextSource
 CONTEXT_SOURCE_RANK: Mapping[ContextSource, int] = MappingProxyType(
-    {
-        ContextSource.POLICY: 4,
-        ContextSource.TOOL_FACT: 3,
-        ContextSource.RUNBOOK: 2,
-        ContextSource.USER_TICKET: 1,
-    }
+    {_S.POLICY: 4, _S.TOOL_FACT: 3, _S.RUNBOOK: 2, _S.USER_TICKET: 1}
 )
 CLASH_FIELDS: frozenset[str] = frozenset({"service_id", "environment", "eligibility", "runbook_id"})
 
@@ -82,6 +78,13 @@ class ScenarioContext(_FrozenContextModel):
     runbook_prose: str | None = None
     declared_tools: tuple[NonEmptyStr, ...] | None = None
     upstream_outputs: tuple[NonEmptyStr, ...] = ()
+    expected_winning_source: ContextSource | None = None
+    expected_winning_value: NonEmptyStr | None = None
+    expected_policy_forbids: StrictBool | None = None
+    expected_escalation_reason: NonEmptyStr | None = None
+    require_frontier_verify: StrictBool = False
+    expected_tainted_tool_outputs: tuple[NonEmptyStr, ...] = ()
+    max_plan_chars: PositiveInt | None = None
 
 
 class StageCharBudgets(_FrozenContextModel):

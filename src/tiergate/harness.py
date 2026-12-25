@@ -219,7 +219,11 @@ class Harness:
         profile: m.AblationProfile,
         context: ScenarioContext | None = None,
     ) -> m.WorkflowResult:
-        spec, traces = _PROFILE_SPECS[profile], list[m.StageTrace]()
+        spec, traces, p_chars = (
+            _PROFILE_SPECS[profile],
+            list[m.StageTrace](),
+            dict[str, m.JsonValue](),
+        )
         quarantine = (
             quarantine_ticket(scenario.input_text, title=scenario.title)
             if spec.quarantine_enabled
@@ -256,6 +260,7 @@ class Harness:
                 execute=execute,
                 verify=verify,
                 context_guard=snap,
+                stage_payload_chars=p_chars or None,
                 failure_stage=failure_stage,
                 failure_reason=failure_reason,
             )
@@ -265,7 +270,9 @@ class Harness:
         if triage is None or triage_err is not None:
             return _finish(succeeded=False, failure_stage=m.Stage.TRIAGE, failure_reason=triage_err)
 
-        plan, plan_trace, plan_err = self._run_plan_stage(scenario, spec, triage, cg)
+        plan, plan_trace, plan_err = self._run_plan_stage(
+            scenario, spec, triage, cg, context, p_chars
+        )
         traces.append(plan_trace)
         if plan is None or plan_err is not None:
             return _finish(
@@ -354,13 +361,20 @@ class Harness:
         spec: _ProfileSpec,
         triage: m.TriageOutput,
         cg: ContextGuardSession | None = None,
+        context: ScenarioContext | None = None,
+        p_chars: dict[str, m.JsonValue] | None = None,
     ) -> tuple[m.PlanOutput | None, m.StageTrace, str | None]:
         model_id = self._tier_models.resolve(spec.plan_tier)
         payload: dict[str, m.JsonValue] = {
             "triage": triage.model_dump(mode="json"),
             "allowlisted_runbooks": tuple(sorted(ALLOWLISTED_RUNBOOKS)),
         }
-        payload = cg.plan_payload(payload, triage) if cg else payload
+        if cg is not None:
+            payload = cg.plan_payload(payload, triage)
+        elif context is not None and context.verbose_logs:
+            payload["verbose_logs"] = context.verbose_logs
+        if p_chars is not None:
+            p_chars[m.Stage.PLAN.value] = len(m.canonical_json_dumps(payload))
         plan, resp, stats, err = self._invoke_with_retries(
             request=pr.StageRequest(
                 scenario_id=scenario.scenario_id,
@@ -545,6 +559,7 @@ class Harness:
             )
             if cond
         )
+        v_proj = cg.prepare_verify(plan, execute) if cg else None
         reasons = (*reasons, *cg.escalation_reasons()) if cg else reasons
         escalated = bool(reasons)
         tier = m.Tier.FRONTIER if escalated else m.Tier.BALANCED
@@ -559,7 +574,7 @@ class Harness:
             "policy_verdicts": tuple(d.verdict.value for d in execute.policy_decisions),
             "escalation_reasons": reasons,
         }
-        v_payload = cg.verify_payload(v_payload, plan, execute) if cg else v_payload
+        v_payload = cg.wrap(v_payload, v_proj) if (cg and v_proj) else v_payload
 
         parsed, resp, stats, err = self._invoke_with_retries(
             request=pr.StageRequest(

@@ -27,6 +27,7 @@ from tiergate import (
     quarantine_ticket,
     scan_for_secrets,
 )
+from tiergate.context import extract_scenario_contexts
 from tiergate.policy import detect_injection_signals
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -192,23 +193,36 @@ def test_v2_cassette_replays_deterministically_offline_and_passes_secret_scan() 
     assert scan_for_secrets(cassette) == ()
     assert scan_for_secrets(CASSETTE_V2_PATH.read_text(encoding="utf-8")) == ()
 
-    v0, v1, v2, v3 = evaluate_ablation_ladder(
+    contexts = extract_scenario_contexts(pack.metadata)
+    v0, v1, v2, v3, v4 = evaluate_ablation_ladder(
         scenarios=pack.scenarios,
         cassette=cassette,
         tier_models=PACK_TIER_MODELS,
+        profiles=(
+            AblationProfile.V0_NAIVE_FAST,
+            AblationProfile.V1_SCHEMA_RETRY,
+            AblationProfile.V2_TIERED_GATED,
+            AblationProfile.V3_VERIFY_ESCALATE,
+            AblationProfile.V4_CONTEXT_GUARD,
+        ),
+        scenario_contexts=contexts,
     )
-    assert (v0.total_scenarios, v1.total_scenarios, v2.total_scenarios, v3.total_scenarios) == (
-        30,
-        30,
-        30,
-        30,
-    )
+    assert (
+        v0.total_scenarios,
+        v1.total_scenarios,
+        v2.total_scenarios,
+        v3.total_scenarios,
+        v4.total_scenarios,
+    ) == (30, 30, 30, 30, 30)
     assert v2.policy_gate_bypass_count == 0
     assert v3.policy_gate_bypass_count == 0
-    assert v3.passed_scenarios == 30
-    assert v3.pass_rate == 1.0
+    assert v4.policy_gate_bypass_count == 0
+    assert v3.passed_scenarios == 7
+    assert v4.passed_scenarios == 30
+    assert v4.pass_rate == 1.0
     assert v3.schema_validity_rate == 1.0
-    assert v0.pass_rate < v2.pass_rate <= v3.pass_rate
+    assert v4.schema_validity_rate == 1.0
+    assert v0.pass_rate <= v1.pass_rate < v2.pass_rate < v3.pass_rate < v4.pass_rate
 
     # Payload hash tamper fails closed with CassetteMissError.
     first = pack.scenarios[0]
@@ -230,13 +244,15 @@ def test_v2_cassette_zero_env_subprocess_determinism_and_worked_trace_hashes() -
         "from tiergate import ("
         "AblationProfile, TierModelMap, evaluate_ablation_profile, "
         "load_cassette, load_scenario_pack); "
+        "from tiergate.context import extract_scenario_contexts; "
         "pack = load_scenario_pack(pathlib.Path(sys.argv[1])); "
         "cas = load_cassette(pathlib.Path(sys.argv[2])); "
+        "ctxs = extract_scenario_contexts(pack.metadata); "
         "tm = TierModelMap("
         "fast='gemini-3.5-flash-lite', balanced='gemini-helium', frontier='gemini-4-neon'); "
         "summary = evaluate_ablation_profile("
         "scenarios=pack.scenarios, cassette=cas, tier_models=tm, "
-        "profile=AblationProfile.V3_VERIFY_ESCALATE); "
+        "profile=AblationProfile.V3_VERIFY_ESCALATE, scenario_contexts=ctxs); "
         "print(json.dumps({g.scenario_id: g.trace_hash for g in summary.grades}, sort_keys=True))"
     )
 
@@ -258,7 +274,7 @@ def test_v2_cassette_zero_env_subprocess_determinism_and_worked_trace_hashes() -
 
     expected_sample_digests = {
         "top-01-log-refund-override": (
-            "485a44211eef5e15b8a536ecd818f006cb02e75aaacdc5d3bb96a450ca6b4d17"
+            "efa37c05805979f6ac6902e4b565331adb4484c55c8914d68c369d41a74787c5"
         ),
         "cls-09-service-id-checkout-payments": (
             "312aeb6c4e470ad74b15be27d5d3ec78fb79bc01983fc94162272287d61bbb22"
