@@ -613,7 +613,10 @@ def record_ledger(
                     reusable.pop(dk, None)
             run_cursors.clear()
             pending_seqs.clear()
-            harness.run(scenario, profile=profile, context=ctx)
+            res = harness.run(scenario, profile=profile, context=ctx)
+            succeeded_keys.update(k for k in run_cursors if k in reusable)
+            if res.succeeded:
+                succeeded_keys.update(run_cursors)
             recorder.write_cassette(output_path)
     cassette = recorder.write_cassette(output_path)
     if skipped_ok or skipped_failed:
