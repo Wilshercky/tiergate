@@ -1310,7 +1310,11 @@ def test_adk_opt_in_context_guard_matches_standalone_v4_parity(
     plugin.after_model_callback(_SyntheticContext(state={"stage": Stage.PLAN}), pl)
 
     exec_ctx = _SyntheticContext(state={"stage": Stage.EXECUTE})
-    plugin.before_model_callback(exec_ctx, llm_request={"contents": []})
+    bm_res = plugin.before_model_callback(exec_ctx, llm_request={"contents": []})
+    if case_id == "v4-budget-overflow":
+        assert bm_res is not None
+    else:
+        assert bm_res is None
     if poisoned_tool_text is not None:
         rep = plugin.after_tool_callback(
             tool="fetch_incident_logs",

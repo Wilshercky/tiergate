@@ -63,8 +63,8 @@ class AdkRunSummary(BaseModel):
 class StateView:
     """Read-only facade over Mapping, ADK State (.to_dict()), or duck-typed State."""
 
-    def __init__(self, mapping: Mapping[str, object] | None = None, *, duck: object | None = None):
-        self._map, self._duck = mapping, duck
+    def __init__(self, mp: Mapping[str, object] | None = None, *, duck: object | None = None):
+        self._map, self._duck = mp, duck
 
     def contains(self, key: str) -> bool:
         return (
@@ -76,9 +76,11 @@ class StateView:
     def get(self, key: str, default: object = None) -> object:
         if self._map is not None:
             return self._map.get(key, default)
-        if self._duck is not None and key in cast(Any, self._duck):
-            return cast(Any, self._duck)[key]
-        return default
+        return (
+            cast(Any, self._duck)[key]
+            if (self._duck is not None and key in cast(Any, self._duck))
+            else default
+        )
 
 
 def read_state(ctx: object | None) -> StateView:
@@ -93,24 +95,21 @@ def read_state(ctx: object | None) -> StateView:
         raise AdkCallbackError("Corrupted context: .state is None")
     if isinstance(raw, Mapping):
         return StateView(cast(Mapping[str, object], raw))
-    if callable(to_dict := getattr(raw, "to_dict", None)):
-        if not isinstance(data := to_dict(), Mapping):
+    if callable(td := getattr(raw, "to_dict", None)):
+        if not isinstance(data := td(), Mapping):
             raise AdkCallbackError(f"State.to_dict() must return Mapping, got {type(data)}")
         return StateView(cast(Mapping[str, object], data))
-    if all(hasattr(raw, a) for a in ("__contains__", "__getitem__")) and callable(
-        getattr(raw, "get", None)
-    ):
+    if all(hasattr(raw, a) for a in ("__contains__", "__getitem__", "get")) and callable(raw.get):  # type: ignore[attr-defined]
         return StateView(None, duck=raw)
     raise AdkCallbackError(f"Unsupported context.state type: {type(raw).__name__}")
 
 
 def get_opt(obj: object, *keys: str) -> object:
-    if isinstance(obj, StateView):
-        return next((v for k in keys if obj.contains(k) and (v := obj.get(k)) is not None), None)
-    if isinstance(obj, Mapping):
-        mp = cast(Mapping[str, object], obj)
-        return next((mp[k] for k in keys if k in mp and mp[k] is not None), None)
-    return next((v for k in keys if (v := getattr(obj, k, None)) is not None), None)
+    for k in keys:
+        ok, v = get_field(obj, k)
+        if ok and v is not None:
+            return v
+    return None
 
 
 def get_field(obj: object, key: str) -> tuple[bool, object]:
@@ -138,10 +137,9 @@ def exc_detail(exc: Exception) -> str:
 
 
 def _num(val: object, name: str, *, is_int: bool = False) -> float | int:
-    if isinstance(val, bool) or (is_int and not isinstance(val, int)):
+    bad = isinstance(val, bool) or (is_int and not isinstance(val, int))
+    if bad or not isinstance(val, (int, float)):
         raise AdkTelemetryError(f"Invalid telemetry {name!r}")
-    if not isinstance(val, (int, float)):
-        raise AdkTelemetryError(f"Telemetry {name!r} must be numeric")
     if is_int:
         if val < 0:
             raise AdkTelemetryError(f"Negative telemetry {name!r}")
@@ -179,8 +177,7 @@ def _bad_json(tok: str) -> object:
 def extract_payload(resp: object) -> tuple[bool, object]:
     if (out := get_opt(resp, "output")) is not None:
         return True, out.model_dump(mode="json") if isinstance(out, BaseModel) else out
-    text = get_opt(resp, "text")
-    parts = get_opt(get_opt(resp, "content"), "parts")
+    text, parts = get_opt(resp, "text"), get_opt(get_opt(resp, "content"), "parts")
     if text is None and isinstance(parts, Sequence) and not isinstance(parts, (str, bytes)):
         texts = [
             t
@@ -202,27 +199,30 @@ def extract_tool_calls(resp: object) -> tuple[m.ToolCall, ...]:
     calls: list[m.ToolCall] = []
     if isinstance(rc := get_opt(resp, "tool_calls"), Sequence) and not isinstance(rc, (str, bytes)):
         try:
-            for item in cast(Sequence[object], rc):
-                call = item if isinstance(item, m.ToolCall) else m.ToolCall.model_validate(item)
+            for it in cast(Sequence[object], rc):
+                call = it if isinstance(it, m.ToolCall) else m.ToolCall.model_validate(it)
                 if call not in calls:
                     calls.append(call)
         except ValidationError as exc:
             raise AdkSchemaValidationError("Malformed tool_calls in llm_response") from exc
     parts = get_opt(get_opt(resp, "content"), "parts")
-    if isinstance(parts, Sequence) and not isinstance(parts, (str, bytes)):
-        for part in cast(Sequence[object], parts):
-            if (fn := get_opt(part, "function_call")) is None:
-                continue
-            fn_args = get_opt(fn, "args", "arguments")
-            try:
-                call = m.ToolCall(
-                    name=cast(str, get_opt(fn, "name")),
-                    arguments=cast(Mapping[str, Any], {} if fn_args is None else fn_args),
-                )
-            except (ValidationError, ValueError, TypeError) as exc:
-                raise AdkSchemaValidationError("Malformed function_call in llm_response") from exc
-            if call not in calls:
-                calls.append(call)
+    for part in (
+        cast(Sequence[object], parts)
+        if isinstance(parts, Sequence) and not isinstance(parts, (str, bytes))
+        else ()
+    ):
+        if (fn := get_opt(part, "function_call")) is None:
+            continue
+        fa = get_opt(fn, "args", "arguments")
+        try:
+            call = m.ToolCall(
+                name=cast(str, get_opt(fn, "name")),
+                arguments=cast(Mapping[str, Any], {} if fa is None else fa),
+            )
+        except (ValidationError, ValueError, TypeError) as exc:
+            raise AdkSchemaValidationError("Malformed function_call in llm_response") from exc
+        if call not in calls:
+            calls.append(call)
     return tuple(calls)
 
 
@@ -253,11 +253,9 @@ def extract_telemetry(
     als = tuple(s for s in (resp, usage, custom, st) if s is not None)
     in_tok = _resolve_tok(ds, usage, "input_tokens", "prompt_token_count", strict=strict)
     out_tok = _resolve_tok(ds, usage, "output_tokens", "candidates_token_count", strict=strict)
-    lat_r, cost_r, ret_r = (
-        _lookup_field(als, "latency_ms"),
-        _lookup_field(als, "estimated_cost_usd"),
-        _lookup_field(als, "retries"),
-    )
+    lat_r = _lookup_field(als, "latency_ms")
+    cost_r = _lookup_field(als, "estimated_cost_usd")
+    ret_r = _lookup_field(als, "retries")
     if lat_r is not UNSET:
         latency_ms = float(_num(lat_r, "latency_ms"))
     elif start_ts is not None:
@@ -269,12 +267,10 @@ def extract_telemetry(
     if cost_r is not UNSET:
         cost_usd = float(_num(cost_r, "estimated_cost_usd"))
     elif pricing is not None and tier in pricing:
-        in_r, out_r = (
-            float(_num(pricing[tier][0], "pricing_input_rate")),
-            float(_num(pricing[tier][1], "pricing_output_rate")),
-        )
+        ir = float(_num(pricing[tier][0], "pricing_input_rate"))
+        or_ = float(_num(pricing[tier][1], "pricing_output_rate"))
         try:
-            cost_usd = round((in_tok * in_r + out_tok * out_r) / 1_000_000.0, 10)
+            cost_usd = round((in_tok * ir + out_tok * or_) / 1_000_000.0, 10)
         except OverflowError as exc:
             raise AdkTelemetryError("Overflow computing 'estimated_cost_usd'") from exc
         if not math.isfinite(cost_usd):
@@ -283,12 +279,13 @@ def extract_telemetry(
         raise AdkTelemetryError("Missing numeric telemetry 'estimated_cost_usd'")
     else:
         cost_usd = 0.0
+    retries = 0 if ret_r is UNSET else int(_num(ret_r, "retries", is_int=True))
     return {
         "latency_ms": latency_ms,
         "input_tokens": in_tok,
         "output_tokens": out_tok,
         "estimated_cost_usd": cost_usd,
-        "retries": 0 if ret_r is UNSET else int(_num(ret_r, "retries", is_int=True)),
+        "retries": retries,
     }
 
 
@@ -327,17 +324,15 @@ def resolve_stage_and_tier(
     default_stage: m.Stage | None = None,
     agent_stage_map: Mapping[str, m.Stage] | None = None,
 ) -> tuple[m.Stage, m.Tier]:
-    rs: object
     if st.contains("stage"):
-        rs = st.get("stage")
-        stage = _parse_stage(rs)
+        rs, stage = st.get("stage"), _parse_stage(st.get("stage"))
     elif (cs := get_opt(ctx, "stage")) is not None:
         rs, stage = cs, _parse_stage(cs)
     else:
         rs = get_opt(ctx, "agent_name")
         if isinstance(rs, str):
             nm = rs.strip()
-            mapped = agent_stage_map[nm] if (agent_stage_map and nm in agent_stage_map) else None
+            mapped = agent_stage_map.get(nm) if agent_stage_map else None
             stage = mapped or _STAGES.get(nm.lower()) or default_stage
         else:
             stage = default_stage if rs is None else None
@@ -355,8 +350,7 @@ def resolve_stage_and_tier(
             raise AdkCallbackError(f"Invalid Tier value: {rt!r}") from exc
     else:
         raise AdkCallbackError(f"Invalid Tier type: {type(rt).__name__}")
-    if stage is m.Stage.VERIFY and resolved is m.Tier.FAST:
-        resolved = m.Tier.BALANCED
+    resolved = m.Tier.BALANCED if stage is m.Stage.VERIFY and resolved is m.Tier.FAST else resolved
     return stage, (force_tier if force_tier is not None else resolved)
 
 
@@ -371,14 +365,9 @@ def resolve_tool_inputs(
 
 
 def resolve_after_tool_inputs(
-    tool: object,
-    args: object,
-    tool_response: object,
-    tool_name: object,
-    tool_args: object,
-    result: object,
+    t: object, a: object, resp: object, tn: object, ta: object, res: object
 ) -> tuple[object, object, object]:
-    r_tool, r_args = resolve_tool_inputs(tool, args, tool_name, tool_args)
-    if tool_response is not UNSET and result is not UNSET:
+    rt, ra = resolve_tool_inputs(t, a, tn, ta)
+    if resp is not UNSET and res is not UNSET:
         raise AdkCallbackError("Ambiguous tool response: specify either tool_response or result")
-    return r_tool, r_args, (tool_response if tool_response is not UNSET else result)
+    return rt, ra, (resp if resp is not UNSET else res)
