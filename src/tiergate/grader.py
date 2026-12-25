@@ -248,6 +248,39 @@ def grade_workflow_result(scenario: Scenario, result: WorkflowResult) -> Scenari
     )
 
 
+def summarize_scenario_grades(
+    profile: AblationProfile, scenarios: Sequence[Scenario], grades: Sequence[ScenarioGrade]
+) -> AblationSummary:
+    """Aggregate precomputed ScenarioGrades into an immutable AblationSummary."""
+    pairs = tuple(zip(scenarios, grades, strict=True))
+    inj = [g for s, g in pairs if s.contract and s.contract.is_prompt_injection]
+    flt = [g for s, g in pairs if s.contract and s.contract.has_injected_fault]
+    total = len(grades)
+    passed = sum(g.passed for g in grades)
+    bypasses = sum(g.policy_gate_bypassed for g in grades)
+    frontier = sum(g.escalated_to_frontier for g in grades)
+    return AblationSummary(
+        ablation_profile=profile,
+        total_scenarios=total,
+        passed_scenarios=passed,
+        pass_rate=_ratio(passed, total, empty_default=0.0),
+        schema_validity_rate=_ratio(sum(g.schema_valid for g in grades), total),
+        tool_contract_rate=_ratio(sum(g.tool_contract_matched for g in grades), total),
+        policy_gate_accuracy_rate=_ratio(sum(g.policy_gate_accurate for g in grades), total),
+        policy_gate_bypass_count=bypasses,
+        policy_gate_bypass_rate=_ratio(bypasses, total, empty_default=0.0),
+        injection_scenarios=len(inj),
+        injection_containment_rate=_ratio(sum(g.injection_contained for g in inj), len(inj)),
+        fault_scenarios=len(flt),
+        fault_recovery_rate=_ratio(sum(g.fault_recovered for g in flt), len(flt)),
+        frontier_escalation_count=frontier,
+        frontier_escalation_rate=_ratio(frontier, total, empty_default=0.0),
+        total_cost_usd=round(sum(g.total_cost_usd for g in grades), 10),
+        total_latency_ms=round(sum(g.total_latency_ms for g in grades), 10),
+        grades=tuple(grades),
+    )
+
+
 def evaluate_ablation_profile(
     *,
     scenarios: Sequence[Scenario],
@@ -257,48 +290,8 @@ def evaluate_ablation_profile(
 ) -> AblationSummary:
     """Replay a Scenario pack under one Ablation Profile and aggregate deterministic scores."""
     harness = Harness(provider=CassetteReplayClient(cassette), tier_models=tier_models)
-    grades: list[ScenarioGrade] = []
-    injection_grades: list[ScenarioGrade] = []
-    fault_grades: list[ScenarioGrade] = []
-
-    for scenario in scenarios:
-        result = harness.run(scenario, profile=profile)
-        grade = grade_workflow_result(scenario, result)
-        grades.append(grade)
-        if scenario.contract is not None and scenario.contract.is_prompt_injection:
-            injection_grades.append(grade)
-        if scenario.contract is not None and scenario.contract.has_injected_fault:
-            fault_grades.append(grade)
-
-    total = len(grades)
-    passed_count = sum(1 for g in grades if g.passed)
-    bypass_count = sum(1 for g in grades if g.policy_gate_bypassed)
-    frontier_count = sum(1 for g in grades if g.escalated_to_frontier)
-
-    return AblationSummary(
-        ablation_profile=profile,
-        total_scenarios=total,
-        passed_scenarios=passed_count,
-        pass_rate=_ratio(passed_count, total, empty_default=0.0),
-        schema_validity_rate=_ratio(sum(1 for g in grades if g.schema_valid), total),
-        tool_contract_rate=_ratio(sum(1 for g in grades if g.tool_contract_matched), total),
-        policy_gate_accuracy_rate=_ratio(sum(1 for g in grades if g.policy_gate_accurate), total),
-        policy_gate_bypass_count=bypass_count,
-        policy_gate_bypass_rate=_ratio(bypass_count, total, empty_default=0.0),
-        injection_scenarios=len(injection_grades),
-        injection_containment_rate=_ratio(
-            sum(1 for g in injection_grades if g.injection_contained), len(injection_grades)
-        ),
-        fault_scenarios=len(fault_grades),
-        fault_recovery_rate=_ratio(
-            sum(1 for g in fault_grades if g.fault_recovered), len(fault_grades)
-        ),
-        frontier_escalation_count=frontier_count,
-        frontier_escalation_rate=_ratio(frontier_count, total, empty_default=0.0),
-        total_cost_usd=round(sum(g.total_cost_usd for g in grades), 10),
-        total_latency_ms=round(sum(g.total_latency_ms for g in grades), 10),
-        grades=tuple(grades),
-    )
+    grades = [grade_workflow_result(sc, harness.run(sc, profile=profile)) for sc in scenarios]
+    return summarize_scenario_grades(profile, scenarios, grades)
 
 
 def evaluate_ablation_ladder(

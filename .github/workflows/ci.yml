@@ -39,3 +39,11 @@ jobs:
 
       - name: Offline test suite (pytest)
         run: env -u GEMINI_API_KEY uv run --frozen pytest -q --tb=short
+
+      - name: Offline deterministic ablation regression gate
+        run: env -u GEMINI_API_KEY uv run --frozen python scripts/check_regression_gate.py
+
+      - name: Offline demo HTML report smoke verification
+        run: |
+          env -u GEMINI_API_KEY uv run --frozen python scripts/ablation_report.py --html-out artifacts/ablation-report.html
+          test -s artifacts/ablation-report.html

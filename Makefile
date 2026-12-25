@@ -1,4 +1,4 @@
-.PHONY: sync fix lint typecheck test e2e check hooks frontier
+.PHONY: sync fix lint typecheck test e2e check demo gate hooks frontier
 
 sync:
 	uv sync --dev
@@ -23,6 +23,12 @@ e2e:
 	env -u GEMINI_API_KEY uv run --frozen pytest -q --tb=short -m e2e
 
 check: lint typecheck test
+
+demo:
+	env -u GEMINI_API_KEY uv run --frozen python scripts/ablation_report.py --scenarios data/scenarios/runbook_triage_v1.json --cassette data/cassettes/runbook_triage_v1.json --html-out artifacts/ablation-report.html
+
+gate:
+	env -u GEMINI_API_KEY uv run --frozen python scripts/check_regression_gate.py --scenarios data/scenarios/runbook_triage_v1.json --cassette data/cassettes/runbook_triage_v1.json
 
 hooks:
 	uv run --frozen pre-commit install --hook-type pre-commit --hook-type pre-push
