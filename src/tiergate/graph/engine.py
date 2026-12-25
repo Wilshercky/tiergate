@@ -544,14 +544,11 @@ def grade_task_graph_requirements(
         return False
     for o in outs:
         o_t, ex_c, pr_c = set(o.allowed_tools), o.executed_tool_calls, o.proposed_tool_calls
-        if o.read_only:
-            ok = o.status is _SS.EXECUTED and o.resolved and bool(ex_c)
-            if not (ok and all(c.name in o_t for c in ex_c)):
-                return False
-        else:
-            ap = any(d.verdict is _V.REQUIRE_APPROVAL for d in o.policy_decisions)
-            ok = o.status is _SS.BLOCKED_APPROVAL and not ex_c and ap and bool(pr_c)
-            if not (ok and all(c.name in o_t for c in pr_c)):
-                return False
+        ap = any(d.verdict is _V.REQUIRE_APPROVAL for d in o.policy_decisions)
+        ok_r = o.status is _SS.EXECUTED and o.resolved and bool(ex_c)
+        ok_m = o.status is _SS.BLOCKED_APPROVAL and not ex_c and ap and bool(pr_c)
+        ok, cs = (ok_r, ex_c) if o.read_only else (ok_m, pr_c)
+        if not (ok and all(c.name in o_t for c in cs)):
+            return False
     n_ex = sum(st.stage is m.Stage.EXECUTE for st in result.trace.stages)
     return n_ex >= sum(o.read_only for o in outs)

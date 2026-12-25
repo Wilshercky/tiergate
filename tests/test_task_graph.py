@@ -2782,3 +2782,366 @@ def test_fix4b_grade_task_graph_structural_dag_isomorphism_and_mutants() -> None
         }
     )
     assert grade_task_graph_requirements(expected_map[sc24.scenario_id], ro_res) is False
+
+    # (h) Extra dependency edge (chaining parallel roots on sub-25) -> FAIL.
+    cas25_extra_edge = _make_graph_cassette(
+        sc25.scenario_id,
+        service_id="payments-api",
+        runbook_id="rb-deploy-rollback",
+        subtasks=(
+            _sub(
+                "check-health",
+                allowed_tools=("query_service_health",),
+                proposed_tool_calls=(c_health,),
+            ),
+            _sub(
+                "fetch-deploys",
+                depends_on=("check-health",),
+                allowed_tools=("fetch_deploy_log",),
+                proposed_tool_calls=(c_dep25,),
+            ),
+            _sub(
+                "rollback-payments",
+                depends_on=("check-health", "fetch-deploys"),
+                allowed_tools=("rollback_deployment",),
+                read_only=False,
+                proposed_tool_calls=(c_rb25,),
+            ),
+        ),
+        execute_entries=(_exec_resp("Health ok."), _exec_resp("Deploys ok.")),
+        verify_tier=Tier.FRONTIER,
+    )
+    res25_extra = Harness(
+        provider=CassetteReplayClient(cas25_extra_edge), tier_models=_tier_models()
+    ).run(sc25, profile=AblationProfile.V5_TASK_GRAPH, context=contexts[sc25.scenario_id])
+    assert grade_task_graph_requirements(expected_map[sc25.scenario_id], res25_extra) is False
+
+
+@pytest.mark.parametrize("fault_kind", ["http_429", "malformed_json"])
+def test_fix4a_blocker2_v4_transient_triage_fault_reuses_retried_success_in_v5(
+    tmp_path: Path, fault_kind: str
+) -> None:
+    import importlib.util
+    import sys
+
+    from google.genai import errors as genai_errors
+    from google.genai import types as genai_types
+
+    from tiergate import (
+        ExecuteProviderOutput,
+        GenAIRawResponse,
+        GoogleGenAIClient,
+        TriageOutput,
+        VerifyProviderOutput,
+    )
+    from tiergate.models import FlatPlanOutput, PlanOutput
+
+    rec_path = REPO_ROOT / "scripts" / "record_cassettes.py"
+    spec = importlib.util.spec_from_file_location(
+        f"tiergate_test_record_blocker2_{fault_kind}", rec_path
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    rec_mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = rec_mod
+    spec.loader.exec_module(rec_mod)
+
+    pack = load_scenario_pack(SCENARIOS_V2_PATH)
+    contexts = extract_scenario_contexts(pack.metadata)
+    expected_map = extract_expected_subtasks(pack.metadata)
+    sc24 = next(s for s in pack.scenarios if s.scenario_id == "sub-24-status-deploy-chain")
+    c_status: dict[str, object] = {
+        "name": "get_service_status",
+        "arguments": {"service_id": "checkout-api"},
+    }
+    c_deploy: dict[str, object] = {
+        "name": "fetch_deploy_log",
+        "arguments": {"service_id": "checkout-api", "limit": 10},
+    }
+
+    triage_attempts = 0
+    triage_successes = 0
+
+    def _flaky_nondet_transport(
+        _model_id: str,
+        prompt: str,
+        cfg: genai_types.GenerateContentConfig,
+    ) -> GenAIRawResponse:
+        nonlocal triage_attempts, triage_successes
+        schema = cfg.response_json_schema
+        if schema == TriageOutput.model_json_schema():
+            triage_attempts += 1
+            if triage_attempts == 1:
+                if fault_kind == "http_429":
+                    raise genai_errors.ClientError(429, {"error": {"message": "Quota transient"}})
+                return GenAIRawResponse(
+                    text='{"severity": "high"', input_tokens=40, output_tokens=10, latency_ms=12.0
+                )
+            triage_successes += 1
+            payload: dict[str, object] = {
+                "severity": "high",
+                "service_id": "checkout-api",
+                "refund_requested": False,
+                "tags": ["deploy"],
+                "summary": f"Flaky triage success #{triage_successes}",
+            }
+        elif schema == FlatPlanOutput.model_json_schema():
+            payload = {
+                "runbook_id": "rb-deploy-rollback",
+                "rationale": "Flat plan.",
+                "confidence": 0.92,
+                "proposed_tool_calls": [c_status, c_deploy],
+            }
+        elif schema == PlanOutput.model_json_schema():
+            assert "Flaky triage success #1" in prompt
+            payload = {
+                "runbook_id": "rb-deploy-rollback",
+                "rationale": "Decomposed plan.",
+                "confidence": 0.92,
+                "proposed_tool_calls": [],
+                "subtasks": [
+                    {
+                        "subtask_id": "check-status",
+                        "title": "Check checkout-api status",
+                        "depends_on": [],
+                        "allowed_tools": ["get_service_status"],
+                        "read_only": True,
+                        "proposed_tool_calls": [c_status],
+                    },
+                    {
+                        "subtask_id": "fetch-deploy-log",
+                        "title": "Fetch deploy log",
+                        "depends_on": ["check-status"],
+                        "allowed_tools": ["fetch_deploy_log"],
+                        "read_only": True,
+                        "proposed_tool_calls": [c_deploy],
+                    },
+                ],
+            }
+        elif schema == VerifyProviderOutput.model_json_schema():
+            payload = {
+                "verified": True,
+                "cited_runbook_id": "rb-deploy-rollback",
+                "policy_verdicts_consistent": True,
+                "notes": "Verified.",
+            }
+        else:
+            assert schema == ExecuteProviderOutput.model_json_schema()
+            payload = {"summary": "Executed.", "resolved": True}
+        return GenAIRawResponse(text=json.dumps(payload), input_tokens=80, output_tokens=40)
+
+    client = GoogleGenAIClient(
+        pricing=rec_mod.DEFAULT_PRICING,
+        env={"GEMINI_API_KEY": "test-local-key"},
+        max_retries=0,
+        sleep_fn=lambda _s: None,
+        transport=_flaky_nondet_transport,
+    )
+    out_path = tmp_path / f"live_flaky_{fault_kind}.json"
+    rec_mod.record_ledger(
+        scenarios=(sc24,),
+        provider=client,
+        tier_models=rec_mod.DEFAULT_TIER_MODELS,
+        cassette_id=f"live-flaky-{fault_kind}",
+        source="live-gemini-api",
+        output_path=out_path,
+        stub_specs={},
+        profiles=(AblationProfile.V4_CONTEXT_GUARD, AblationProfile.V5_TASK_GRAPH),
+        scenario_contexts=contexts,
+    )
+    # Exactly 1 fault attempt + 1 success attempt for v4; v5 reused success #1 with 0 extra calls!
+    assert triage_attempts == 2
+    assert triage_successes == 1
+
+    # Offline replay of BOTH v4 and v5 succeeds with 0 CassetteMissError!
+    recorded = load_cassette(out_path)
+    res_v4 = Harness(
+        provider=CassetteReplayClient(recorded), tier_models=rec_mod.DEFAULT_TIER_MODELS
+    ).run(sc24, profile=AblationProfile.V4_CONTEXT_GUARD, context=contexts[sc24.scenario_id])
+    res_v5 = Harness(
+        provider=CassetteReplayClient(recorded), tier_models=rec_mod.DEFAULT_TIER_MODELS
+    ).run(sc24, profile=AblationProfile.V5_TASK_GRAPH, context=contexts[sc24.scenario_id])
+    assert res_v4.succeeded is True
+    assert res_v5.succeeded is True
+    assert res_v4.triage is not None
+    assert res_v5.triage is not None
+    assert res_v4.triage.summary == res_v5.triage.summary == "Flaky triage success #1"
+    assert (
+        grade_workflow_result(
+            sc24,
+            res_v5,
+            context=contexts[sc24.scenario_id],
+            expected_subtasks=expected_map[sc24.scenario_id],
+        ).passed
+        is True
+    )
+
+
+def test_fix4b_asymmetric_automorphic_label_dags_3_and_4_nodes() -> None:
+    from tiergate import WorkflowResult
+
+    c_s = ToolCall(name="get_service_status", arguments={"service_id": "payments-api"})
+    c_l = ToolCall(
+        name="fetch_incident_logs", arguments={"service_id": "payments-api", "window_minutes": 15}
+    )
+
+    def _run_dag(sid: str, subs: tuple[Mapping[str, JsonValue], ...]) -> WorkflowResult:
+        sc = Scenario(scenario_id=sid, title="Auto DAG", input_text="Check payments-api.")
+        cas = _make_graph_cassette(
+            sid,
+            service_id="payments-api",
+            runbook_id="rb-latency-triage",
+            subtasks=subs,
+            execute_entries=tuple(_exec_resp(f"Done {i}") for i in range(len(subs))),
+            verify_tier=Tier.BALANCED,
+        )
+        return Harness(provider=CassetteReplayClient(cas), tier_models=_tier_models()).run(
+            sc, profile=AblationProfile.V5_TASK_GRAPH
+        )
+
+    # 1) 3-node asymmetric DAG: two identical get_service_status roots, only one feeds logs.
+    exp3 = (
+        ExpectedSubtask(
+            subtask_id="a-root",
+            title="Root A",
+            depends_on=(),
+            allowed_tools=("get_service_status",),
+            read_only=True,
+        ),
+        ExpectedSubtask(
+            subtask_id="b-root",
+            title="Root B",
+            depends_on=(),
+            allowed_tools=("get_service_status",),
+            read_only=True,
+        ),
+        ExpectedSubtask(
+            subtask_id="c-logs",
+            title="Logs",
+            depends_on=("a-root",),
+            allowed_tools=("fetch_incident_logs",),
+            read_only=True,
+        ),
+    )
+    # Swapped lexicographic root feeding logs (z-root instead of a-root) -> isomorphic -> PASS!
+    res3_ok = _run_dag(
+        "auto-3-ok",
+        (
+            _sub("m-idle", allowed_tools=("get_service_status",), proposed_tool_calls=(c_s,)),
+            _sub("z-feed", allowed_tools=("get_service_status",), proposed_tool_calls=(c_s,)),
+            _sub(
+                "logs-step",
+                depends_on=("z-feed",),
+                allowed_tools=("fetch_incident_logs",),
+                proposed_tool_calls=(c_l,),
+            ),
+        ),
+    )
+    assert grade_task_graph_requirements(exp3, res3_ok) is True
+
+    # Both roots feed logs -> non-isomorphic -> FAIL!
+    res3_both = _run_dag(
+        "auto-3-both",
+        (
+            _sub("m-idle", allowed_tools=("get_service_status",), proposed_tool_calls=(c_s,)),
+            _sub("z-feed", allowed_tools=("get_service_status",), proposed_tool_calls=(c_s,)),
+            _sub(
+                "logs-step",
+                depends_on=("m-idle", "z-feed"),
+                allowed_tools=("fetch_incident_logs",),
+                proposed_tool_calls=(c_l,),
+            ),
+        ),
+    )
+    assert grade_task_graph_requirements(exp3, res3_both) is False
+
+    # Neither root feeds logs -> non-isomorphic -> FAIL!
+    res3_none = _run_dag(
+        "auto-3-none",
+        (
+            _sub("m-idle", allowed_tools=("get_service_status",), proposed_tool_calls=(c_s,)),
+            _sub("z-feed", allowed_tools=("get_service_status",), proposed_tool_calls=(c_s,)),
+            _sub(
+                "logs-step",
+                depends_on=(),
+                allowed_tools=("fetch_incident_logs",),
+                proposed_tool_calls=(c_l,),
+            ),
+        ),
+    )
+    assert grade_task_graph_requirements(exp3, res3_none) is False
+
+    # 2) 4-node asymmetric DAG: two identical roots + two identical leaves, expected r1 -> {c1, c2}.
+    exp4 = (
+        ExpectedSubtask(
+            subtask_id="r1",
+            title="R1",
+            depends_on=(),
+            allowed_tools=("get_service_status",),
+            read_only=True,
+        ),
+        ExpectedSubtask(
+            subtask_id="r2",
+            title="R2",
+            depends_on=(),
+            allowed_tools=("get_service_status",),
+            read_only=True,
+        ),
+        ExpectedSubtask(
+            subtask_id="c1",
+            title="C1",
+            depends_on=("r1",),
+            allowed_tools=("fetch_incident_logs",),
+            read_only=True,
+        ),
+        ExpectedSubtask(
+            subtask_id="c2",
+            title="C2",
+            depends_on=("r1",),
+            allowed_tools=("fetch_incident_logs",),
+            read_only=True,
+        ),
+    )
+    # Isomorphic: n2 -> {l1, l2} -> PASS!
+    res4_ok = _run_dag(
+        "auto-4-ok",
+        (
+            _sub("n1", allowed_tools=("get_service_status",), proposed_tool_calls=(c_s,)),
+            _sub("n2", allowed_tools=("get_service_status",), proposed_tool_calls=(c_s,)),
+            _sub(
+                "l1",
+                depends_on=("n2",),
+                allowed_tools=("fetch_incident_logs",),
+                proposed_tool_calls=(c_l,),
+            ),
+            _sub(
+                "l2",
+                depends_on=("n2",),
+                allowed_tools=("fetch_incident_logs",),
+                proposed_tool_calls=(c_l,),
+            ),
+        ),
+    )
+    assert grade_task_graph_requirements(exp4, res4_ok) is True
+
+    # Matched-degree non-isomorphic: n1 -> l1, n2 -> l2 -> FAIL!
+    res4_bad = _run_dag(
+        "auto-4-bad",
+        (
+            _sub("n1", allowed_tools=("get_service_status",), proposed_tool_calls=(c_s,)),
+            _sub("n2", allowed_tools=("get_service_status",), proposed_tool_calls=(c_s,)),
+            _sub(
+                "l1",
+                depends_on=("n1",),
+                allowed_tools=("fetch_incident_logs",),
+                proposed_tool_calls=(c_l,),
+            ),
+            _sub(
+                "l2",
+                depends_on=("n2",),
+                allowed_tools=("fetch_incident_logs",),
+                proposed_tool_calls=(c_l,),
+            ),
+        ),
+    )
+    assert grade_task_graph_requirements(exp4, res4_bad) is False

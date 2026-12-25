@@ -33,9 +33,9 @@ ABLATION_SCRIPT_PATH = REPO_ROOT / "scripts" / "ablation_report.py"
 HARNESS_GUARD_PATH = REPO_ROOT / "scripts" / "check_harness.py"
 
 _WORKED_MODULE_LOCS: dict[str, int] = {
-    "core": 2496,
+    "core": 2497,
     "context": 585,
-    "graph": 600,
+    "graph": 597,
     "meta": 686,
     "adapters/adk": 1785,
 }
@@ -529,16 +529,16 @@ def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> 
         ("344 total entries", "345 total entries"),
         ("526 `offline-stubbed`", "525 `offline-stubbed`"),
         (
-            "| `core` | `src/tiergate/*.py` | 2,496 | 2,500 |",
             "| `core` | `src/tiergate/*.py` | 2,497 | 2,500 |",
+            "| `core` | `src/tiergate/*.py` | 2,498 | 2,500 |",
         ),
         (
             "| `context` | `src/tiergate/context/` | 585 | 600 |",
             "| `context` | `src/tiergate/context/` | 586 | 600 |",
         ),
         (
-            "| `graph` | `src/tiergate/graph/` | 600 | 600 |",
-            "| `graph` | `src/tiergate/graph/` | 601 | 600 |",
+            "| `graph` | `src/tiergate/graph/` | 597 | 600 |",
+            "| `graph` | `src/tiergate/graph/` | 598 | 600 |",
         ),
         (
             "| `meta` | `src/tiergate/meta/` | 686 | 700 |",

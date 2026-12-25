@@ -22,11 +22,13 @@ from tiergate import (
     STAGE_MAX_RETRIES,
     AblationProfile,
     Cassette,
+    CassetteFault,
     CassetteMissError,
     CassetteRecorder,
     CassetteReplayClient,
     CassetteReplayError,
     ExecuteProviderOutput,
+    FaultKind,
     GenAIConfigError,
     GoogleGenAIClient,
     Harness,
@@ -379,6 +381,7 @@ def estimate_dry_run(
 
 
 type _EntryKey = tuple[str, Stage, Tier, str, str, str | None]
+type _EntrySeqItem = ProviderResponse | CassetteFault
 type _RecordedStatus = Literal["missing", "succeeded", "failed"]
 
 _STAGE_OUTPUT_MODELS: Mapping[Stage, type[BaseModel]] = MappingProxyType(
@@ -496,9 +499,9 @@ def record_ledger(
         active_secrets=active_secrets,
         initial_entries=existing.entries if existing is not None else (),
     )
-    reusable: dict[_EntryKey, ProviderResponse] = {}
-    faulted_keys: set[_EntryKey] = set()
+    reusable: dict[_EntryKey, tuple[_EntrySeqItem, ...]] = {}
     if existing is not None:
+        preload: dict[_EntryKey, list[_EntrySeqItem]] = {}
         for e in existing.entries:
             ek: _EntryKey = (
                 e.scenario_id,
@@ -508,16 +511,18 @@ def record_ledger(
                 e.payload_hash or "",
                 e.profile,
             )
-            if e.fault is not None:
-                faulted_keys.add(ek)
-                reusable.pop(ek, None)
-            elif (
-                ek not in faulted_keys
-                and ek not in reusable
-                and e.response is not None
-                and _is_valid_stage_response(e.stage, e.response)
-            ):
-                reusable[ek] = e.response
+            if ek in reusable:
+                continue
+            item: _EntrySeqItem | None = e.response if e.response is not None else e.fault
+            if item is None:
+                continue
+            seq = preload.setdefault(ek, [])
+            seq.append(item)
+            if isinstance(item, ProviderResponse) and _is_valid_stage_response(e.stage, item):
+                reusable[ek] = tuple(seq)
+
+    run_cursors: dict[_EntryKey, int] = {}
+    pending_seqs: dict[_EntryKey, list[_EntrySeqItem]] = {}
 
     class _ReusingRecorder:
         def invoke(self, request: StageRequest) -> ProviderResponse:
@@ -530,19 +535,46 @@ def record_ledger(
                 cassette_entry_profile(request),
             )
             if key in reusable:
-                return reusable[key]
+                seq = reusable[key]
+                idx = run_cursors.get(key, 0)
+                if idx < len(seq):
+                    run_cursors[key] = idx + 1
+                    cached = seq[idx]
+                    if isinstance(cached, CassetteFault):
+                        if cached.kind is FaultKind.HTTP_429:
+                            raise ProviderRateLimitError(
+                                cached.message, latency_ms=cached.latency_ms
+                            )
+                        retry = True if cached.retryable is None else cached.retryable
+                        raise ProviderMalformedJsonError(
+                            cached.message,
+                            raw_text=cached.raw_text,
+                            latency_ms=cached.latency_ms,
+                            retryable=retry,
+                        )
+                    return cached
             try:
                 resp = recorder.invoke(request)
-            except Exception:
-                faulted_keys.add(key)
-                reusable.pop(key, None)
+            except (ProviderRateLimitError, ProviderMalformedJsonError) as exc:
+                is_429 = isinstance(exc, ProviderRateLimitError)
+                kind = FaultKind.HTTP_429 if is_429 else FaultKind.MALFORMED_JSON
+                raw_text = "" if is_429 else exc.raw_text
+                no_retry = (not is_429) and (exc.retryable is False)
+                pending_seqs.setdefault(key, []).append(
+                    CassetteFault(
+                        kind=kind,
+                        message=str(exc) or kind.value,
+                        raw_text=raw_text,
+                        latency_ms=exc.latency_ms,
+                        retryable=False if no_retry else None,
+                    )
+                )
                 raise
-            if (
-                key not in faulted_keys
-                and key not in reusable
-                and _is_valid_stage_response(request.stage, resp)
-            ):
-                reusable[key] = resp
+            seq_live = pending_seqs.setdefault(key, [])
+            seq_live.append(resp)
+            if _is_valid_stage_response(request.stage, resp):
+                reusable[key] = tuple(seq_live)
+                run_cursors[key] = len(seq_live)
             return resp
 
     harness = Harness(provider=_ReusingRecorder(), tier_models=tier_models)
@@ -579,7 +611,8 @@ def record_ledger(
                 )
                 for dk in keys_to_drop:
                     reusable.pop(dk, None)
-                    faulted_keys.discard(dk)
+            run_cursors.clear()
+            pending_seqs.clear()
             harness.run(scenario, profile=profile, context=ctx)
             recorder.write_cassette(output_path)
     cassette = recorder.write_cassette(output_path)

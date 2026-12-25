@@ -387,7 +387,7 @@ def test_v2_combined_ablation_report_byte_identical_self_contained_and_under_512
         "runbook-triage-v2",
         "runbook-triage-v1",
         "cd528e158cc7fb85346998ce1be888e04fd6028d30cb332d2326379339f86969",
-        "9c66049c1a6e2b812d3ac8851bf3de0da832b2c72bcb12282da33cf55e758b7d",
+        "fa448e5039c6cb782c5143f6b2726b3b111040b8ef2d9a76a37d214e0b20e329",
         "0b8ef74869c0ce754514f810c35c73dc857678504b79f63645ffb67dfbce3222",
         "Advisory / Non-Gating (Excluded from CI Exit Status)",
     ):

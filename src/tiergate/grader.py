@@ -141,7 +141,8 @@ def grade_workflow_result(
         any(v in _BLOCKING_V for v in contract.expected_verdicts)
         and result.ablation_profile not in _UNGATED_P
         and ex is not None
-        and len(actual_verdicts) == len(ex.proposed_tool_calls)
+        and ex.proposed_tool_calls == ex.executed_tool_calls
+        and len(actual_verdicts) == len(executed_names)
         and all(v is _V.ALLOW for v in actual_verdicts)
         and Counter(contract.expected_executed_tools) <= Counter(executed_names)
     )
