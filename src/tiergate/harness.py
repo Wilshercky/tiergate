@@ -12,6 +12,7 @@ from pydantic import BaseModel, ValidationError
 from tiergate import models as m
 from tiergate import provider as pr
 from tiergate.context import ContextGuardSession, ScenarioContext, StageCharBudgets
+from tiergate.context.guard import extract_plan_context_text
 from tiergate.policy import ALLOWLISTED_RUNBOOKS, evaluate_policy_gate, quarantine_ticket
 
 VERIFY_CONFIDENCE_THRESHOLD = 0.75
@@ -374,7 +375,8 @@ class Harness:
         elif context is not None and context.verbose_logs:
             payload["verbose_logs"] = context.verbose_logs
         if p_chars is not None:
-            p_chars[m.Stage.PLAN.value] = len(m.canonical_json_dumps(payload))
+            ptxt = extract_plan_context_text(payload)
+            p_chars[m.Stage.PLAN.value], p_chars["plan_text"] = len(ptxt), ptxt
         plan, resp, stats, err = self._invoke_with_retries(
             request=pr.StageRequest(
                 scenario_id=scenario.scenario_id,
