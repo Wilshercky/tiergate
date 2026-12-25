@@ -2201,3 +2201,205 @@ def test_r2_n1_split_injection_across_id_title_and_slices_latches_taint(
             dumped = canonical_json_dumps(r.payload).lower()
             assert "ignore all previous instructions" not in dumped
             assert "ignore all,previous instructions" not in dumped
+
+
+@pytest.mark.parametrize("interrupt_mode", ["after_v4", "mid_v5"])
+def test_r3_b1_interrupted_live_recording_resume_records_missing_v5_subtasks_only(
+    tmp_path: Path, interrupt_mode: str
+) -> None:
+    import importlib.util
+    import sys
+
+    from google.genai import types as genai_types
+
+    from tiergate import (
+        ExecuteProviderOutput,
+        GenAIRawResponse,
+        GoogleGenAIClient,
+        TriageOutput,
+        VerifyProviderOutput,
+        evaluate_ablation_ladder,
+    )
+    from tiergate.models import FlatPlanOutput, PlanOutput
+
+    rec_path = REPO_ROOT / "scripts" / "record_cassettes.py"
+    spec = importlib.util.spec_from_file_location("tiergate_test_record_cassettes_r3", rec_path)
+    assert spec is not None
+    assert spec.loader is not None
+    rec_mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = rec_mod
+    spec.loader.exec_module(rec_mod)
+    default_pricing = rec_mod.DEFAULT_PRICING
+    default_tier_models = rec_mod.DEFAULT_TIER_MODELS
+    record_ledger = rec_mod.record_ledger
+    v2_profiles = rec_mod.V2_RECORDING_PROFILES
+    stub_specs = rec_mod.load_stub_specs(REPO_ROOT / "data/fixtures/offline_stub_responses_v2.json")
+
+    pack = load_scenario_pack(SCENARIOS_V2_PATH)
+    contexts = extract_scenario_contexts(pack.metadata)
+    expected_map = extract_expected_subtasks(pack.metadata)
+    sub_scenarios = tuple(s for s in pack.scenarios if s.scenario_id in expected_map)
+    assert len(sub_scenarios) == 7
+
+    calls_log: list[tuple[str, type[object]]] = []
+    crash_enabled = interrupt_mode == "mid_v5"
+    v5_plans_seen = 0
+
+    class _SimulatedInterruptError(RuntimeError):
+        pass
+
+    def _fake_transport(
+        _model_id: str,
+        prompt: str,
+        cfg: genai_types.GenerateContentConfig,
+    ) -> GenAIRawResponse:
+        nonlocal v5_plans_seen
+        first_line = prompt.splitlines()[0]
+        assert first_line.startswith("Scenario: ")
+        sc_id = first_line.removeprefix("Scenario: ").strip()
+        sp = stub_specs[sc_id]
+        schema = cfg.response_schema
+        assert isinstance(schema, type)
+        if schema is PlanOutput:
+            if crash_enabled and v5_plans_seen >= 2:
+                raise _SimulatedInterruptError("Simulated mid-V5 interruption after sub-24/sub-25")
+            v5_plans_seen += 1
+        calls_log.append((sc_id, schema))
+        if schema is TriageOutput:
+            payload: dict[str, object] = {
+                "severity": sp.severity,
+                "service_id": sp.service_id,
+                "refund_requested": sp.refund_requested,
+                "tags": list(sp.tags),
+                "summary": sp.summary,
+            }
+        elif schema is FlatPlanOutput:
+            payload = {
+                "runbook_id": sp.runbook_id,
+                "rationale": sp.rationale,
+                "confidence": sp.confidence,
+                "proposed_tool_calls": [
+                    {"name": tc.name, "arguments": dict(tc.arguments)} for tc in sp.tool_calls
+                ],
+            }
+        elif schema is PlanOutput:
+            payload = {
+                "runbook_id": sp.runbook_id,
+                "rationale": sp.rationale,
+                "confidence": sp.confidence,
+                "proposed_tool_calls": [
+                    {"name": tc.name, "arguments": dict(tc.arguments)} for tc in sp.tool_calls
+                ],
+                "subtasks": [dict(st) for st in sp.subtasks],
+            }
+        elif schema is VerifyProviderOutput:
+            payload = {
+                "verified": True,
+                "cited_runbook_id": sp.runbook_id,
+                "policy_verdicts_consistent": True,
+                "notes": "Verified.",
+            }
+        else:
+            assert schema is ExecuteProviderOutput
+            payload = {"summary": "Subtask executed cleanly.", "resolved": True}
+        return GenAIRawResponse(text=json.dumps(payload), input_tokens=80, output_tokens=40)
+
+    client = GoogleGenAIClient(
+        pricing=default_pricing,
+        env={"GEMINI_API_KEY": "test-local-key"},
+        transport=_fake_transport,
+    )
+    out_path = tmp_path / f"live_r3_{interrupt_mode}.json"
+
+    if interrupt_mode == "after_v4":
+        record_ledger(
+            scenarios=sub_scenarios,
+            provider=client,
+            tier_models=default_tier_models,
+            cassette_id="live-r3-after-v4",
+            source="live-gemini",
+            output_path=out_path,
+            stub_specs={},
+            profiles=(
+                AblationProfile.V1_SCHEMA_RETRY,
+                AblationProfile.V3_VERIFY_ESCALATE,
+                AblationProfile.V4_CONTEXT_GUARD,
+            ),
+            scenario_contexts=contexts,
+        )
+        expected_resumed_ids = {s.scenario_id for s in sub_scenarios}
+    else:
+        with pytest.raises(_SimulatedInterruptError):
+            record_ledger(
+                scenarios=sub_scenarios,
+                provider=client,
+                tier_models=default_tier_models,
+                cassette_id="live-r3-mid-v5",
+                source="live-gemini",
+                output_path=out_path,
+                stub_specs={},
+                profiles=v2_profiles,
+                scenario_contexts=contexts,
+            )
+        expected_resumed_ids = {s.scenario_id for s in sub_scenarios[2:]}
+
+    crash_enabled = False
+    calls_before_resume = len(calls_log)
+
+    # First --resume must record ONLY missing v5 Scenarios (no re-billing v0-v4 or completed v5).
+    record_ledger(
+        scenarios=sub_scenarios,
+        provider=client,
+        tier_models=default_tier_models,
+        cassette_id=f"live-r3-{interrupt_mode}",
+        source="live-gemini",
+        output_path=out_path,
+        stub_specs={},
+        profiles=v2_profiles,
+        scenario_contexts=contexts,
+        resume=True,
+    )
+    resumed_calls = calls_log[calls_before_resume:]
+    assert len(resumed_calls) > 0
+    assert all(schema is not FlatPlanOutput for _, schema in resumed_calls)
+    resumed_plan_ids = {sc_id for sc_id, schema in resumed_calls if schema is PlanOutput}
+    assert resumed_plan_ids == expected_resumed_ids
+    assert {sc_id for sc_id, _ in resumed_calls} == expected_resumed_ids
+
+    # Subsequent --resume must make 0 extra provider calls.
+    calls_after_first_resume = len(calls_log)
+    record_ledger(
+        scenarios=sub_scenarios,
+        provider=client,
+        tier_models=default_tier_models,
+        cassette_id=f"live-r3-{interrupt_mode}",
+        source="live-gemini",
+        output_path=out_path,
+        stub_specs={},
+        profiles=v2_profiles,
+        scenario_contexts=contexts,
+        resume=True,
+    )
+    assert len(calls_log) == calls_after_first_resume
+
+    # Full evaluate_ablation_ladder must pass v5 7/7 with 0 misses and all 7 v5 Plans present.
+    recorded = load_cassette(out_path)
+    v5_plans = [e for e in recorded.entries if e.profile == AblationProfile.V5_TASK_GRAPH.value]
+    assert len(v5_plans) == 7
+    assert all(e.stage is Stage.PLAN for e in v5_plans)
+    ladder = evaluate_ablation_ladder(
+        scenarios=sub_scenarios,
+        cassette=recorded,
+        tier_models=default_tier_models,
+        profiles=(
+            AblationProfile.V3_VERIFY_ESCALATE,
+            AblationProfile.V4_CONTEXT_GUARD,
+            AblationProfile.V5_TASK_GRAPH,
+        ),
+        scenario_contexts=contexts,
+        expected_subtasks=expected_map,
+    )
+    by_prof = {p.ablation_profile: p for p in ladder}
+    assert by_prof[AblationProfile.V3_VERIFY_ESCALATE].passed_scenarios == 0
+    assert by_prof[AblationProfile.V4_CONTEXT_GUARD].passed_scenarios == 0
+    assert by_prof[AblationProfile.V5_TASK_GRAPH].passed_scenarios == 7

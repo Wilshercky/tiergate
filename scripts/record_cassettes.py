@@ -20,6 +20,7 @@ from tiergate import (
     STAGE_MAX_RETRIES,
     AblationProfile,
     Cassette,
+    CassetteMissError,
     CassetteRecorder,
     CassetteReplayClient,
     CassetteReplayError,
@@ -362,20 +363,36 @@ def _probe_recorded_run(
     if existing is None:
         return "missing", frozenset()
     replay = CassetteReplayClient(existing)
+    profiled_keys: frozenset[_EntryKey] = frozenset(
+        (
+            e.scenario_id,
+            e.stage,
+            e.tier,
+            e.model_id,
+            e.payload_hash or "",
+            e.profile,
+        )
+        for e in existing.entries
+        if e.profile is not None
+    )
     consumed: set[_EntryKey] = set()
 
     class _TrackingReplay:
         def invoke(self, request: StageRequest) -> ProviderResponse:
-            consumed.add(
-                (
-                    request.scenario_id,
-                    request.stage,
-                    request.tier,
-                    request.model_id,
-                    compute_payload_hash(request.payload),
-                    cassette_entry_profile(request),
-                )
+            prof = cassette_entry_profile(request)
+            key: _EntryKey = (
+                request.scenario_id,
+                request.stage,
+                request.tier,
+                request.model_id,
+                compute_payload_hash(request.payload),
+                prof,
             )
+            if prof is not None and key not in profiled_keys:
+                raise CassetteMissError(
+                    f"Resume probe requires exact profiled entry for {request.scenario_id!r}/{prof}"
+                )
+            consumed.add(key)
             return replay.invoke(request)
 
     try:
