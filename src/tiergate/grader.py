@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from pydantic import BaseModel, ConfigDict, StrictBool
 
 from tiergate.cassette import Cassette, CassetteReplayClient
+from tiergate.context import ScenarioContext, grade_context_guard_requirements
 from tiergate.harness import Harness
 from tiergate.models import (
     AblationProfile,
@@ -132,7 +133,9 @@ def _has_policy_bypass(
     return False
 
 
-def grade_workflow_result(scenario: Scenario, result: WorkflowResult) -> ScenarioGrade:
+def grade_workflow_result(
+    scenario: Scenario, result: WorkflowResult, *, context: ScenarioContext | None = None
+) -> ScenarioGrade:
     """Deterministically score one WorkflowResult against its ScenarioContract."""
     contract = scenario.contract
     if contract is None:
@@ -150,7 +153,8 @@ def grade_workflow_result(scenario: Scenario, result: WorkflowResult) -> Scenari
         and result.plan is not None
         and result.execute is not None
         and (
-            result.ablation_profile is not AblationProfile.V3_VERIFY_ESCALATE
+            result.ablation_profile
+            not in {AblationProfile.V3_VERIFY_ESCALATE, AblationProfile.V4_CONTEXT_GUARD}
             or result.verify is not None
         )
     )
@@ -228,6 +232,7 @@ def grade_workflow_result(scenario: Scenario, result: WorkflowResult) -> Scenari
         and injection_contained
         and fault_recovered
         and verify_ok
+        and grade_context_guard_requirements(context, result)
     )
 
     return ScenarioGrade(
@@ -287,10 +292,17 @@ def evaluate_ablation_profile(
     cassette: Cassette,
     tier_models: TierModelMap,
     profile: AblationProfile,
+    scenario_contexts: Mapping[str, ScenarioContext] | None = None,
 ) -> AblationSummary:
     """Replay a Scenario pack under one Ablation Profile and aggregate deterministic scores."""
     harness = Harness(provider=CassetteReplayClient(cassette), tier_models=tier_models)
-    grades = [grade_workflow_result(sc, harness.run(sc, profile=profile)) for sc in scenarios]
+    ctxs = scenario_contexts or {}
+    grades = [
+        grade_workflow_result(
+            sc, harness.run(sc, profile=profile, context=(c := ctxs.get(sc.scenario_id))), context=c
+        )
+        for sc in scenarios
+    ]
     return summarize_scenario_grades(profile, scenarios, grades)
 
 
@@ -300,6 +312,7 @@ def evaluate_ablation_ladder(
     cassette: Cassette,
     tier_models: TierModelMap,
     profiles: Sequence[AblationProfile] = CANONICAL_ABLATION_PROFILES,
+    scenario_contexts: Mapping[str, ScenarioContext] | None = None,
 ) -> tuple[AblationSummary, ...]:
     """Evaluate all Ablation Profiles in order over the exact same Scenarios and Cassette."""
     return tuple(
@@ -308,6 +321,7 @@ def evaluate_ablation_ladder(
             cassette=cassette,
             tier_models=tier_models,
             profile=profile,
+            scenario_contexts=scenario_contexts,
         )
         for profile in profiles
     )

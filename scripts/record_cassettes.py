@@ -42,6 +42,7 @@ from tiergate import (
     load_cassette,
     load_scenario_pack,
 )
+from tiergate.context import ScenarioContext, extract_scenario_contexts
 from tiergate.genai_client import (
     DEFAULT_MAX_OUTPUT_TOKENS,
     estimate_worst_case_cost_usd,
@@ -77,6 +78,11 @@ DEFAULT_PRICING: Mapping[str, ModelPricing] = MappingProxyType(
 RECORDING_PROFILES: tuple[AblationProfile, ...] = (
     AblationProfile.V1_SCHEMA_RETRY,
     AblationProfile.V3_VERIFY_ESCALATE,
+)
+V2_RECORDING_PROFILES: tuple[AblationProfile, ...] = (
+    AblationProfile.V1_SCHEMA_RETRY,
+    AblationProfile.V3_VERIFY_ESCALATE,
+    AblationProfile.V4_CONTEXT_GUARD,
 )
 
 
@@ -281,6 +287,8 @@ def estimate_dry_run(
     pricing: Mapping[str, ModelPricing],
     stub_specs: Mapping[str, StubSpec],
     max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
+    profiles: Sequence[AblationProfile] = RECORDING_PROFILES,
+    scenario_contexts: Mapping[str, ScenarioContext] | None = None,
 ) -> DryRunEstimate:
     """Run the real Harness with a counting provider to compute baseline and max-retry estimates."""
     baseline_calls = 0
@@ -306,9 +314,10 @@ def estimate_dry_run(
         provider=DeterministicFaultInjector(_CountingProvider(), stub_specs),
         tier_models=tier_models,
     )
-    for profile in RECORDING_PROFILES:
+    ctxs = scenario_contexts or {}
+    for profile in profiles:
         for scenario in scenarios:
-            harness.run(scenario, profile=profile)
+            harness.run(scenario, profile=profile, context=ctxs.get(scenario.scenario_id))
 
     return DryRunEstimate(
         scenario_count=len(scenarios),
@@ -328,6 +337,7 @@ def _probe_recorded_run(
     scenario: Scenario,
     profile: AblationProfile,
     tier_models: TierModelMap,
+    context: ScenarioContext | None = None,
 ) -> tuple[_RecordedStatus, frozenset[_EntryKey]]:
     if existing is None:
         return "missing", frozenset()
@@ -349,7 +359,7 @@ def _probe_recorded_run(
 
     try:
         result = Harness(provider=_TrackingReplay(), tier_models=tier_models).run(
-            scenario, profile=profile
+            scenario, profile=profile, context=context
         )
     except CassetteReplayError:
         return "missing", frozenset()
@@ -382,6 +392,7 @@ def record_ledger(
     stub_specs: Mapping[str, StubSpec],
     active_secrets: Sequence[str] = (),
     profiles: Sequence[AblationProfile] = RECORDING_PROFILES,
+    scenario_contexts: Mapping[str, ScenarioContext] | None = None,
     resume: bool = False,
     retry_failed: bool = False,
 ) -> tuple[int, Path]:
@@ -402,10 +413,14 @@ def record_ledger(
         initial_entries=existing.entries if existing is not None else (),
     )
     harness = Harness(provider=recorder, tier_models=tier_models)
+    ctxs = scenario_contexts or {}
     skipped_ok, skipped_failed = 0, 0
     for profile in profiles:
         for scenario in scenarios:
-            status, consumed_keys = _probe_recorded_run(existing, scenario, profile, tier_models)
+            ctx = ctxs.get(scenario.scenario_id)
+            status, consumed_keys = _probe_recorded_run(
+                existing, scenario, profile, tier_models, ctx
+            )
             if status == "succeeded":
                 skipped_ok += 1
                 continue
@@ -425,7 +440,7 @@ def record_ledger(
                         in keys
                     )
                 )
-            harness.run(scenario, profile=profile)
+            harness.run(scenario, profile=profile, context=ctx)
             recorder.write_cassette(output_path)
     cassette = recorder.write_cassette(output_path)
     if skipped_ok or skipped_failed:
@@ -576,6 +591,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         cassette_id=args.cassette_id,
     )
     scenarios = pack.scenarios[: args.limit] if args.limit is not None else pack.scenarios
+    scenario_contexts = extract_scenario_contexts(pack.metadata)
+    profiles = V2_RECORDING_PROFILES if pack.pack_id == "runbook-triage-v2" else RECORDING_PROFILES
     stub_specs = load_stub_specs(fixtures_path)
     tier_models = TierModelMap(
         fast=args.fast_model,
@@ -591,6 +608,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             pricing=pricing,
             stub_specs=stub_specs,
             max_output_tokens=args.max_output_tokens,
+            profiles=profiles,
+            scenario_contexts=scenario_contexts,
         )
         live_output_path = _default_live_output_path(output_path, args.output)
         live_cmd = format_live_record_command(
@@ -633,6 +652,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 source="offline-stubbed",
                 output_path=output_path,
                 stub_specs=stub_specs,
+                profiles=profiles,
+                scenario_contexts=scenario_contexts,
                 resume=args.resume,
                 retry_failed=args.retry_failed,
             )
@@ -660,6 +681,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             output_path=output_path,
             stub_specs=stub_specs,
             active_secrets=(api_key,),
+            profiles=profiles,
+            scenario_contexts=scenario_contexts,
             resume=args.resume,
             retry_failed=args.retry_failed,
         )
