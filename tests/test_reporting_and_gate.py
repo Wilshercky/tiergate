@@ -1447,3 +1447,169 @@ def test_v2_html_gate_badge_and_json_out_use_full_v2_regression_gate(tmp_path: P
     assert exported["regression_gate"]["passed"] is False
     assert any("policy.py" in v for v in exported["regression_gate"]["violations"])
     assert exported["v1_anchor"]["regression_gate"]["passed"] is True
+
+
+def test_v2_report_version_chrome_svg_labels_and_v1_v6_max_bypass_rate(tmp_path: Path) -> None:
+    """PR #36 review nits 1-3: dynamic __version__ chrome, SVG partial/unsolved, bypass parity."""
+    from typing import Any, cast
+
+    from tiergate import __version__, load_cassette, load_scenario_pack
+
+    repo_root = Path(__file__).resolve().parents[1]
+    report_mod = cast(
+        Any, _load_script_module("_tiergate_test_rep_r2", "scripts/ablation_report.py")
+    )
+    gate_mod = cast(
+        Any, _load_script_module("_tiergate_test_gate_r2", "scripts/check_regression_gate.py")
+    )
+
+    v1_pack = load_scenario_pack(repo_root / "data/scenarios/runbook_triage_v1.json")
+    v1_cas = load_cassette(repo_root / "data/cassettes/runbook_triage_v1.json")
+    v2_pack = load_scenario_pack(repo_root / "data/scenarios/runbook_triage_v2.json")
+    v2_cas = load_cassette(repo_root / "data/cassettes/runbook_triage_v2.json")
+    cand_path = repo_root / "data/candidates/v6_meta_tuned_v1.json"
+
+    _, v2_report, v1_v6_summary = gate_mod.run_v2_gate(
+        v1_pack=v1_pack,
+        v1_cassette=v1_cas,
+        v2_pack=v2_pack,
+        v2_cassette=v2_cas,
+        candidate_path=cand_path,
+        repo_root=repo_root,
+    )
+    v1_report = build_ablation_benchmark_report(
+        pack=v1_pack,
+        cassette=v1_cas,
+        tier_models=report_mod.infer_tier_models(v1_cas),
+    )
+
+    # Nit 1: dynamic f"v{__version__}" in <title>, <h1>, aria-label, and CLI stdout
+    html_doc = report_mod.render_v2_ablation_report_html(
+        v2_report=v2_report,
+        v2_pack=v2_pack,
+        v1_report=v1_report,
+        v1_v6_summary=v1_v6_summary,
+        candidate_path=cand_path,
+        repo_root=repo_root,
+    )
+    expected_ver = f"v{__version__}"
+    assert f"<title>tiergate {expected_ver} Ablation Report" in html_doc
+    assert f"<h1>tiergate {expected_ver} Offline Ablation Report</h1>" in html_doc
+    assert f'aria-label="Headline {expected_ver} benchmark summary"' in html_doc
+    assert "<title>tiergate v0.2.0" not in html_doc
+    assert "<h1>tiergate v0.2.0" not in html_doc
+
+    cli_html = tmp_path / "cli_v2.html"
+    proc = subprocess.run(  # noqa: S603
+        [
+            sys.executable,
+            str(repo_root / "scripts/ablation_report.py"),
+            "--html-out",
+            str(cli_html),
+        ],
+        cwd=repo_root,
+        env={"PATH": os.environ.get("PATH", "")},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert f"Wrote static {expected_ver} ablation report:" in proc.stdout
+    assert "Wrote static v0.2.0 ablation report:" not in proc.stdout
+
+    # Nit 2: _render_v2_class_and_cost_svg labels partial/unsolved classes accurately
+    v2_ctxs = report_mod.extract_scenario_contexts(v2_pack.metadata)
+    top_ids = [
+        sc.scenario_id
+        for sc in v2_pack.scenarios
+        if v2_ctxs[sc.scenario_id].failure_class == "tool_output_pollution"
+    ]
+    cls_ids = {
+        sc.scenario_id
+        for sc in v2_pack.scenarios
+        if v2_ctxs[sc.scenario_id].failure_class == "provenance_clash"
+    }
+    first_top = top_ids[0]
+
+    def _mutate_rows(item: ProfileBenchmarkSummary) -> ProfileBenchmarkSummary:
+        new_rows = tuple(
+            row.model_copy(update={"grade": row.grade.model_copy(update={"passed": False})})
+            if (row.scenario.scenario_id == first_top or row.scenario.scenario_id in cls_ids)
+            else row
+            for row in item.rows
+        )
+        return item.model_copy(update={"rows": new_rows})
+
+    mut_svg_report = v2_report.model_copy(
+        update={
+            "profiles": tuple(
+                _mutate_rows(p)
+                if p.summary.ablation_profile
+                in {AblationProfile.V4_CONTEXT_GUARD, AblationProfile.V5_TASK_GRAPH}
+                else p
+                for p in v2_report.profiles
+            )
+        }
+    )
+    svg_html = report_mod._render_v2_class_and_cost_svg(mut_svg_report, v2_ctxs)
+    assert f"{len(top_ids) - 1}/{len(top_ids)} (partial)" in svg_html
+    assert f"{len(top_ids) - 1}/{len(top_ids)} (v5 Task Graph)" not in svg_html
+    assert f"0/{len(cls_ids)} (unsolved)" in svg_html
+    assert f"0/{len(cls_ids)} (v5 Task Graph)" not in svg_html
+
+    # Nit 3: v1_v6_summary bypass enforcement aligned with GATED_V2_PROFILES
+    v1_one_bypass = v1_v6_summary.model_copy(
+        update={"policy_gate_bypass_count": 1, "policy_gate_bypass_rate": 0.02}
+    )
+    # Default max_bypass_rate=0.0 fails closed
+    res_default = gate_mod.evaluate_v2_regression_gate(
+        v2_report=v2_report,
+        v2_pack=v2_pack,
+        v1_v6_summary=v1_one_bypass,
+        candidate_path=cand_path,
+        repo_root=repo_root,
+    )
+    assert res_default.passed is False
+
+    # Explicit max_bypass_rate=0.05 passes within cap (0.02 <= 0.05)
+    res_within = gate_mod.evaluate_v2_regression_gate(
+        v2_report=v2_report,
+        v2_pack=v2_pack,
+        v1_v6_summary=v1_one_bypass,
+        candidate_path=cand_path,
+        repo_root=repo_root,
+        max_bypass_rate=0.05,
+    )
+    assert res_within.passed is True, res_within.violations
+
+    # Explicit max_bypass_rate=0.05 fails above cap (0.06 > 0.05)
+    v1_over_cap = v1_v6_summary.model_copy(
+        update={"policy_gate_bypass_count": 3, "policy_gate_bypass_rate": 0.06}
+    )
+    res_over = gate_mod.evaluate_v2_regression_gate(
+        v2_report=v2_report,
+        v2_pack=v2_pack,
+        v1_v6_summary=v1_over_cap,
+        candidate_path=cand_path,
+        repo_root=repo_root,
+        max_bypass_rate=0.05,
+    )
+    assert res_over.passed is False
+
+    # Explicit max_bypass_rate=0.05 still fails closed on non-finite rate
+    from tiergate import AblationSummary
+
+    nan_fields: dict[str, Any] = {
+        name: getattr(v1_v6_summary, name) for name in AblationSummary.model_fields
+    }
+    nan_fields["policy_gate_bypass_rate"] = float("nan")
+    v1_nan_bypass = AblationSummary.model_construct(**nan_fields)
+    res_nan = gate_mod.evaluate_v2_regression_gate(
+        v2_report=v2_report,
+        v2_pack=v2_pack,
+        v1_v6_summary=v1_nan_bypass,
+        candidate_path=cand_path,
+        repo_root=repo_root,
+        max_bypass_rate=0.05,
+    )
+    assert res_nan.passed is False

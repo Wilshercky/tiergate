@@ -264,21 +264,49 @@ def test_genai_client_sets_per_stage_response_schema_tool_catalogue_and_thinking
     assert client.timeout_ms == 60_000
 
     stage_specs = (
-        (Stage.TRIAGE, Tier.FAST, "slot-fast-model", TriageOutput, 0, None),
-        (Stage.PLAN, Tier.BALANCED, "slot-balanced-model", FlatPlanOutput, 512, None),
+        (
+            Stage.TRIAGE,
+            Tier.FAST,
+            "slot-fast-model",
+            TriageOutput,
+            genai_types.ThinkingLevel.MINIMAL,
+            None,
+        ),
+        (
+            Stage.PLAN,
+            Tier.BALANCED,
+            "slot-balanced-model",
+            FlatPlanOutput,
+            genai_types.ThinkingLevel.LOW,
+            None,
+        ),
         (
             Stage.PLAN,
             Tier.BALANCED,
             "slot-balanced-model",
             PlanOutput,
-            512,
+            genai_types.ThinkingLevel.LOW,
             AblationProfile.V5_TASK_GRAPH,
         ),
-        (Stage.EXECUTE, Tier.BALANCED, "slot-balanced-model", ExecuteProviderOutput, 512, None),
-        (Stage.VERIFY, Tier.FRONTIER, "slot-frontier-model", VerifyProviderOutput, 1024, None),
+        (
+            Stage.EXECUTE,
+            Tier.BALANCED,
+            "slot-balanced-model",
+            ExecuteProviderOutput,
+            genai_types.ThinkingLevel.LOW,
+            None,
+        ),
+        (
+            Stage.VERIFY,
+            Tier.FRONTIER,
+            "slot-frontier-model",
+            VerifyProviderOutput,
+            genai_types.ThinkingLevel.HIGH,
+            None,
+        ),
     )
     current_stage = [Stage.TRIAGE]
-    for stage, tier, model_id, expected_schema, expected_budget, profile in stage_specs:
+    for stage, tier, model_id, expected_schema, expected_level, profile in stage_specs:
         current_stage[0] = stage
         client.invoke(
             StageRequest(
@@ -295,7 +323,8 @@ def test_genai_client_sets_per_stage_response_schema_tool_catalogue_and_thinking
         assert cfg.response_schema is None
         assert cfg.response_json_schema == expected_schema.model_json_schema()
         assert cfg.thinking_config is not None
-        assert cfg.thinking_config.thinking_budget == expected_budget
+        assert cfg.thinking_config.thinking_level == expected_level
+        assert cfg.thinking_config.thinking_budget is None
         sys_text = str(getattr(cfg, "system_instruction", ""))
         if stage is Stage.TRIAGE:
             for sev in TriageSeverity:
@@ -308,6 +337,97 @@ def test_genai_client_sets_per_stage_response_schema_tool_catalogue_and_thinking
             assert "window_minutes" in sys_text
             assert "amount_usd" in sys_text
             assert "proposed_tool_calls" in sys_text
+
+
+def test_genai_client_thinking_levels_overrides_and_fail_closed_validation() -> None:
+    captured: list[genai_types.GenerateContentConfig] = []
+
+    def capture_transport(
+        _model_id: str,
+        _prompt: str,
+        config: genai_types.GenerateContentConfig,
+    ) -> GenAIRawResponse:
+        captured.append(config)
+        return GenAIRawResponse(text='{"ok": true}', input_tokens=20, output_tokens=10)
+
+    # Full override across all three tiers
+    full_client = GoogleGenAIClient(
+        pricing=_pricing(),
+        env=_valid_env(),
+        thinking_levels={
+            Tier.FAST: "low",
+            Tier.BALANCED: "medium",
+            Tier.FRONTIER: "xhigh",
+        },
+        transport=capture_transport,
+        sleep_fn=lambda _s: None,
+    )
+    for tier, model_id, expected in (
+        (Tier.FAST, "slot-fast-model", genai_types.ThinkingLevel.LOW),
+        (Tier.BALANCED, "slot-balanced-model", genai_types.ThinkingLevel.MEDIUM),
+        (Tier.FRONTIER, "slot-frontier-model", genai_types.ThinkingLevel.XHIGH),
+    ):
+        full_client.invoke(
+            StageRequest(
+                scenario_id="sc-tl-full",
+                stage=Stage.TRIAGE,
+                tier=tier,
+                model_id=model_id,
+                payload={"x": "y"},
+            )
+        )
+        tc = captured[-1].thinking_config
+        assert tc is not None
+        assert tc.thinking_level == expected
+        assert tc.thinking_budget is None
+
+    # Partial override preserves defaults for omitted tiers
+    partial_client = GoogleGenAIClient(
+        pricing=_pricing(),
+        env=_valid_env(),
+        thinking_levels={Tier.BALANCED: "medium"},
+        transport=capture_transport,
+        sleep_fn=lambda _s: None,
+    )
+    for tier, model_id, expected in (
+        (Tier.FAST, "slot-fast-model", genai_types.ThinkingLevel.MINIMAL),
+        (Tier.BALANCED, "slot-balanced-model", genai_types.ThinkingLevel.MEDIUM),
+        (Tier.FRONTIER, "slot-frontier-model", genai_types.ThinkingLevel.HIGH),
+    ):
+        partial_client.invoke(
+            StageRequest(
+                scenario_id="sc-tl-partial",
+                stage=Stage.TRIAGE,
+                tier=tier,
+                model_id=model_id,
+                payload={"x": "y"},
+            )
+        )
+        tc = captured[-1].thinking_config
+        assert tc is not None
+        assert tc.thinking_level == expected
+        assert tc.thinking_budget is None
+
+    # Fail-closed rejection on invalid values and non-Tier keys
+    bad_mappings: tuple[object, ...] = (
+        {Tier.FAST: "off"},
+        {Tier.FAST: ""},
+        {Tier.FAST: "0"},
+        {Tier.FAST: "HIGH"},
+        {Tier.FAST: True},
+        {Tier.FAST: 512},
+        {Tier.FAST: None},
+        {"fast": "minimal"},
+        {123: "low"},
+    )
+    for bad in bad_mappings:
+        with pytest.raises(GenAIConfigError, match="thinking_levels"):
+            GoogleGenAIClient(
+                pricing=_pricing(),
+                env=_valid_env(),
+                thinking_levels=cast(Any, bad),
+                transport=capture_transport,
+            )
 
 
 def test_genai_client_surfaces_max_tokens_truncation_and_does_not_burn_harness_retries() -> None:
@@ -726,6 +846,11 @@ def test_genai_client_loopback_wire_payload_uses_response_json_schema_for_all_fi
             (Stage.VERIFY, Tier.FRONTIER, "slot-frontier-model", None, VerifyProviderOutput),
         )
 
+        expected_wire_levels = {
+            Tier.FAST: "MINIMAL",
+            Tier.BALANCED: "LOW",
+            Tier.FRONTIER: "HIGH",
+        }
         for stage, tier, model_id, profile, expected_cls in stage_cases:
             before = len(captured_bodies)
             client.invoke(
@@ -744,7 +869,15 @@ def test_genai_client_loopback_wire_payload_uses_response_json_schema_for_all_fi
 
             assert gen_cfg["responseMimeType"] == "application/json"
             assert "responseSchema" not in gen_cfg
-            assert "additional_properties" not in json.dumps(wire_body)
+            wire_text = json.dumps(wire_body)
+            assert "additional_properties" not in wire_text
+            assert "thinking_budget" not in wire_text
+            thinking_cfg = cast(dict[str, object], gen_cfg["thinkingConfig"])
+            assert thinking_cfg in (
+                {"thinkingLevel": expected_wire_levels[tier]},
+                {"thinking_level": expected_wire_levels[tier]},
+            )
+            assert "thinkingBudget" not in thinking_cfg
 
             json_schema = cast(dict[str, object], gen_cfg["responseJsonSchema"])
             assert json_schema == expected_cls.model_json_schema()
@@ -798,7 +931,15 @@ def test_genai_client_loopback_wire_payload_uses_response_json_schema_for_all_fi
         assert meta_gen_cfg["responseMimeType"] == "application/json"
         assert "responseSchema" not in meta_gen_cfg
         assert "responseJsonSchema" not in meta_gen_cfg
-        assert "additional_properties" not in json.dumps(meta_wire)
+        meta_wire_text = json.dumps(meta_wire)
+        assert "additional_properties" not in meta_wire_text
+        assert "thinking_budget" not in meta_wire_text
+        meta_thinking_cfg = cast(dict[str, object], meta_gen_cfg["thinkingConfig"])
+        assert meta_thinking_cfg in (
+            {"thinkingLevel": "LOW"},
+            {"thinking_level": "LOW"},
+        )
+        assert "thinkingBudget" not in meta_thinking_cfg
     finally:
         if sdk is not None:
             sdk.close()

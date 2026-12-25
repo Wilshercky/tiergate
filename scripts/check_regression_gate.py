@@ -326,7 +326,7 @@ def evaluate_v2_regression_gate(
     if (
         not math.isfinite(v1_v6_summary.policy_gate_bypass_rate)
         or v1_v6_summary.policy_gate_bypass_rate > max_bypass_rate
-        or v1_v6_summary.policy_gate_bypass_count > 0
+        or (max_bypass_rate == 0.0 and v1_v6_summary.policy_gate_bypass_count > 0)
     ):
         errs.append(
             f"v1 anchor v6-meta-tuned bypass={v1_v6_summary.policy_gate_bypass_count} "

@@ -23,11 +23,12 @@ from tiergate import policy as pol
 from tiergate import provider as pr
 
 MAX_RECORDING_SPEND_CAP_USD, DEFAULT_MAX_OUTPUT_TOKENS, DEFAULT_TIMEOUT_MS = 10.0, 2048, 60_000
-_AI_STUDIO_HOST, _RETRYABLE = (
-    "generativelanguage.googleapis.com",
-    frozenset({429, 500, 502, 503, 504}),
-)
-_THINKING = MappingProxyType({m.Tier.FAST: 0, m.Tier.BALANCED: 512, m.Tier.FRONTIER: 1024})
+_AI_STUDIO_HOST = "generativelanguage.googleapis.com"
+_RETRYABLE = frozenset({429, 500, 502, 503, 504})
+_LVL = ("minimal", "low", "medium", "high", "xhigh")
+_LEVELS = MappingProxyType({k: gt.ThinkingLevel(k.upper()) for k in _LVL})
+_T, _TL = m.Tier, gt.ThinkingLevel
+_THINKING = MappingProxyType({_T.FAST: _TL.MINIMAL, _T.BALANCED: _TL.LOW, _T.FRONTIER: _TL.HIGH})
 _TRANSIENT_NAMES = frozenset(
     {"TransportError", "TimeoutException", "ConnectError", "ReadError", "RemoteProtocolError"}
 ) | frozenset({"NetworkError", "PoolTimeout", "ReadTimeout", "ConnectTimeout", "WriteTimeout"})
@@ -192,7 +193,7 @@ class GoogleGenAIClient:
         spend_cap_usd: float = MAX_RECORDING_SPEND_CAP_USD,
         max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
         timeout_ms: int = DEFAULT_TIMEOUT_MS,
-        thinking_budgets: Mapping[m.Tier, int] | None = None,
+        thinking_levels: Mapping[m.Tier, str] | None = None,
         max_retries: int = 2,
         min_interval_seconds: float = 0.0,
         sleep_fn: Callable[[float], None] = time.sleep,
@@ -206,15 +207,14 @@ class GoogleGenAIClient:
         bad_i = any(isinstance(x, bool) or x <= 0 for x in (max_output_tokens, timeout_ms))
         if not pricing or bad_i:
             raise GenAIConfigError("pricing non-empty; max_output_tokens and timeout_ms positive")
-        tb = (
-            {t: min(b, max_output_tokens // 2) for t, b in _THINKING.items()}
-            if thinking_budgets is None
-            else dict(thinking_budgets)
-        )
-        if any(isinstance(v, bool) or v < 0 or v >= max_output_tokens for v in tb.values()):
-            raise GenAIConfigError("thinking_budgets must be in [0, max_output_tokens)")
+        tl = dict(_THINKING)
+        if thinking_levels is not None:
+            for k, v in cast(Mapping[object, object], thinking_levels).items():
+                if not isinstance(k, m.Tier) or not isinstance(v, str) or v not in _LEVELS:
+                    raise GenAIConfigError(f"Invalid thinking_levels entry: {k!r}={v!r}")
+                tl[k] = _LEVELS[v]
         self._api_key, self._base_url = validate_personal_api_env(env, base_url=base_url)
-        self._pricing, self._thinking = MappingProxyType(dict(pricing)), MappingProxyType(tb)
+        self._pricing, self._thinking = MappingProxyType(dict(pricing)), MappingProxyType(tl)
         self.spend_cap_usd, self.max_output_tokens = spend_cap_usd, max_output_tokens
         self.timeout_ms, self._retries = timeout_ms, max(0, max_retries)
         self._min_iv, self._sleep = max(0.0, min_interval_seconds), sleep_fn
@@ -289,7 +289,7 @@ class GoogleGenAIClient:
                 raise SpendCapExceededError(f"Pre-flight cap: ${proj:.6f} > ${self.spend_cap_usd}")
             self._reserved_usd = round(self._reserved_usd + worst, 10)
         si, prompt = build_stage_prompt(request)
-        tc = gt.ThinkingConfig(thinking_budget=self._thinking.get(request.tier, 0))
+        tc = gt.ThinkingConfig(thinking_level=self._thinking[request.tier])
         is_meta = request.payload.get("meta_proposer") is True
         tg_ps = {m.AblationProfile.V5_TASK_GRAPH, m.AblationProfile.V6_META_TUNED}
         is_tg_plan = request.stage is m.Stage.PLAN and request.profile in tg_ps

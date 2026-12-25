@@ -21,6 +21,7 @@ from tiergate import (
     ScenarioPack,
     Tier,
     TierModelMap,
+    __version__,
     build_ablation_benchmark_report,
     compute_p95_latency_ms,
     evaluate_regression_gate,
@@ -1734,8 +1735,18 @@ def _render_v2_class_and_cost_svg(
             if v2_contexts[r.scenario.scenario_id].failure_class == fc_key
         )
         tot = sum(1 for r in v5_rows if v2_contexts[r.scenario.scenario_id].failure_class == fc_key)
-        solved_by = "v4 Context Guard" if v4_p == tot else "v5 Task Graph"
-        bar_cls = "svg-bar-primary" if v4_p == tot else "svg-bar-alt"
+        if tot > 0 and v4_p == tot:
+            solved_by = "v4 Context Guard"
+            bar_cls = "svg-bar-primary"
+        elif tot > 0 and v5_p == tot:
+            solved_by = "v5 Task Graph"
+            bar_cls = "svg-bar-alt"
+        elif v5_p == 0:
+            solved_by = "unsolved"
+            bar_cls = "svg-bar-alt"
+        else:
+            solved_by = "partial"
+            bar_cls = "svg-bar-alt"
         rows_spec.append(
             (
                 _FAILURE_CLASS_LABELS[fc_key],
@@ -1972,7 +1983,7 @@ def render_v2_ablation_report_html(
     advisory: AdvisoryJudgeReport | None = None,
     v2_gate: V2GateResult | None = None,
 ) -> str:
-    """Render the self-contained v0.2.0 static HTML report (v2 v0-v6 + frozen v1 anchor)."""
+    """Render the self-contained static HTML ablation report (v2 v0-v6 + frozen v1 anchor)."""
     v1_gate = evaluate_regression_gate(v1_report)
     resolved_v2_gate = (
         v2_gate
@@ -2119,6 +2130,8 @@ def render_v2_ablation_report_html(
 
     payload_json = _safe_inline_json(_compact_v2_inline_payload(v2_report, v2_contexts))
 
+    ver = _esc(f"v{__version__}")
+
     return (
         "<!DOCTYPE html>\n"
         '<html lang="en">\n'
@@ -2126,7 +2139,7 @@ def render_v2_ablation_report_html(
         '<meta charset="utf-8">\n'
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
         '<meta name="color-scheme" content="light dark">\n'
-        f"<title>tiergate v0.2.0 Ablation Report ({_esc(v2_report.pack_id)} + "
+        f"<title>tiergate {ver} Ablation Report ({_esc(v2_report.pack_id)} + "
         f"{_esc(v1_report.pack_id)})</title>\n"
         f"<style>\n{_CSS}</style>\n"
         "</head>\n"
@@ -2134,7 +2147,7 @@ def render_v2_ablation_report_html(
         '<main class="page">\n'
         '<header class="masthead">\n'
         "<div>\n"
-        "<h1>tiergate v0.2.0 Offline Ablation Report</h1>\n"
+        f"<h1>tiergate {ver} Offline Ablation Report</h1>\n"
         '<p class="masthead-sub">'
         f"Packs: <code>{_esc(v2_report.pack_id)}</code> "
         f"({v2_total} Scenarios: {v2_train_count} train / {v2_val_count} val) + "
@@ -2146,7 +2159,7 @@ def render_v2_ablation_report_html(
         "</div>\n"
         f"<div>{gate_mark}</div>\n"
         "</header>\n"
-        '<div class="summary-strip" aria-label="Headline v0.2.0 benchmark summary">\n'
+        f'<div class="summary-strip" aria-label="Headline {ver} benchmark summary">\n'
         '<div class="kpi-cell">'
         '<p class="kpi-label">v6-meta-tuned (v2 Pass Rate)</p>'
         f'<p class="kpi-value">{_pct(v6.summary.pass_rate)}</p>'
@@ -2744,7 +2757,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         repo_root=args.repo_root,
         advisory_path=args.advisory_rubric,
     )
-    print(f"Wrote static v0.2.0 ablation report: {args.html_out}")
+    print(f"Wrote static v{__version__} ablation report: {args.html_out}")
     print(f"  v2 pack ({v2_report.pack_id}):")
     for item in v2_report.profiles:
         s = item.summary
