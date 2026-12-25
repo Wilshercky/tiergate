@@ -60,7 +60,7 @@ Core design and governance documents:
 - [ADR-0001](docs/adr/0001-standalone-core-gemini-adk.md): Standalone core, narrow `ProviderClient` protocol, and optional `[adk]` adapter isolation.
 - [ADR-0002](docs/adr/0002-deterministic-eval-cassette-replay.md): Deterministic-first CI grading, offline `Cassette` `Replay`, and personal-key recording cap.
 - [ADR-0003](docs/adr/0003-modular-loc-adk-split-optimizer-boundary.md): Modular per-package LOC ceilings, `[adk]` subpackage split, and SHA-256 immutable optimizer boundary.
-- [ADR-0004 (`docs/adr/`)](docs/adr/): Deterministic sequential `Task Graph` execution and bounded offline `Meta-Harness` artifact promotion.
+- [ADR-0004](docs/adr/0004-deterministic-task-graph-bounded-meta-harness.md): Deterministic sequential `Task Graph` execution and bounded offline `Meta-Harness` artifact promotion.
 - [CODING_STANDARDS.md](CODING_STANDARDS.md): Review rules, fail-closed defaults, and lean-core budget.
 - [v0.2.0 Clean-Room Audit](docs/audit-v0.2.0.md): Automated and manual IP, secret, git history, `uv.lock` purity, SHA-256 lock, and LOC audit.
 - [v0.2.0 Engineering Retro](docs/retro-v0.2.0.md): M6–M10b delivery summary, adversarial review catches, and next-version boundaries.

@@ -21,6 +21,7 @@ from tiergate import (
     ScenarioPack,
     Tier,
     TierModelMap,
+    __version__,
     build_ablation_benchmark_report,
     compute_p95_latency_ms,
     evaluate_regression_gate,
@@ -34,6 +35,7 @@ from tiergate.graph import extract_expected_subtasks
 from tiergate.meta import (
     DEFAULT_AUDIT_ARTIFACT_PATH,
     DEFAULT_CANDIDATE_ARTIFACT_PATH,
+    HarnessCandidate,
     MetaHarnessAuditReport,
     load_candidate_artifact,
 )
@@ -42,6 +44,22 @@ from tiergate.reporting import (
     RegressionGateResult,
     ScenarioBenchmarkRow,
 )
+
+try:
+    from scripts.check_regression_gate import (
+        REPO_ROOT,
+        V2GateResult,
+        evaluate_v2_regression_gate,
+    )
+except ModuleNotFoundError:
+    _repo_root_str = str(Path(__file__).resolve().parents[1])
+    if _repo_root_str not in sys.path:
+        sys.path.insert(0, _repo_root_str)
+    from scripts.check_regression_gate import (
+        REPO_ROOT,
+        V2GateResult,
+        evaluate_v2_regression_gate,
+    )
 
 DEFAULT_SCENARIOS_PATH = Path("data/scenarios/runbook_triage_v1.json")
 DEFAULT_CASSETTE_PATH = Path("data/cassettes/runbook_triage_v1.json")
@@ -154,7 +172,7 @@ def _scenario_class(scenario_id: str) -> str:
 
 def _report_json_payload(
     report: AblationBenchmarkReport,
-    gate: RegressionGateResult,
+    gate: RegressionGateResult | V2GateResult,
     advisory: AdvisoryJudgeReport | None,
 ) -> dict[str, object]:
     profiles_data: list[dict[str, object]] = []
@@ -265,6 +283,14 @@ def _report_json_payload(
                 "rows": rows_data,
             }
         )
+    gate_payload: dict[str, object] = (
+        gate.model_dump(mode="json")
+        if isinstance(gate, RegressionGateResult)
+        else {
+            "passed": gate.passed,
+            "violations": list(gate.violations),
+        }
+    )
     return {
         "pack_id": report.pack_id,
         "cassette_id": report.cassette_id,
@@ -274,7 +300,7 @@ def _report_json_payload(
             {"label": label, "count": count} for label, count in report.cassette_provenance_counts
         ],
         "tier_models": report.tier_models.model_dump(mode="json"),
-        "regression_gate": gate.model_dump(mode="json"),
+        "regression_gate": gate_payload,
         "profiles": profiles_data,
         "advisory": advisory.model_dump(mode="json") if advisory is not None else None,
     }
@@ -517,7 +543,7 @@ html, body {
 }
 
 .page {
-  max-width: 1180px;
+  max-width: 1240px;
   margin-inline: auto;
   padding: 28px 20px 56px;
 }
@@ -740,7 +766,7 @@ h2 {
 table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 14px;
+  font-size: 13.5px;
 }
 
 caption {
@@ -753,18 +779,20 @@ caption {
 }
 
 th, td {
-  padding: 10px 12px;
+  padding: 9px 10px;
   text-align: left;
   border-bottom: 1px solid var(--fb-border);
   vertical-align: top;
 }
 
 thead th {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
+  line-height: 1.25;
   color: var(--fb-muted);
   background: var(--fb-muted-surface);
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: normal;
 }
 
 tbody tr:last-child th,
@@ -780,11 +808,24 @@ tbody tr:last-child td {
 .mono {
   font-family: var(--fb-font-mono);
   font-size: 13px;
+  overflow-wrap: break-word;
+}
+
+.mono-token {
+  font-family: var(--fb-font-mono);
+  font-size: 12.5px;
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
+.mono-wrap {
+  font-family: var(--fb-font-mono);
+  font-size: 12.5px;
   overflow-wrap: anywhere;
 }
 
 .bar-cell {
-  min-width: 140px;
+  min-width: 124px;
 }
 
 .bar-text {
@@ -869,6 +910,11 @@ tbody tr:last-child td {
   .bar-cell::before {
     max-width: none;
     margin-bottom: 4px;
+  }
+
+  .mono-token, .num {
+    white-space: normal;
+    overflow-wrap: break-word;
   }
 }
 
@@ -1060,25 +1106,32 @@ select:focus-visible,
 
 .grade-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(min(275px, 100%), 1fr));
+  gap: 10px;
   margin-top: 10px;
-}
-
-@media (max-width: 720px) {
-  .grade-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }
 
 .grade-item {
   border: 1px solid var(--fb-border);
-  padding: 8px 10px;
+  padding: 8px 12px;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   font-size: 13px;
+  min-width: 0;
+}
+
+.grade-item .mono {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
+@media (max-width: 360px) {
+  .grade-item .mono {
+    white-space: normal;
+    overflow-wrap: break-word;
+  }
 }
 
 .advisory-box {
@@ -1397,7 +1450,7 @@ _JS = """\
     for (var sIdx = 0; sIdx < stages.length; sIdx++) {
       var st = stages[sIdx];
       var tr = el("tr");
-      var th = el("th", "", st.stage);
+      var th = el("th", "mono-token", st.stage);
       th.setAttribute("scope", "row");
       tr.appendChild(th);
 
@@ -1407,17 +1460,17 @@ _JS = """\
             return tc.name + "(" + JSON.stringify(tc.arguments) + ")";
           });
       var cells = [
-        ["Tier", st.tier, "mono"],
-        ["Model", st.model_id, "mono"],
+        ["Tier", st.tier, "mono-token"],
+        ["Model", st.model_id, "mono-token"],
         ["Retries", String(st.retries), "num"],
         ["Latency", st.latency_ms.toFixed(1) + " ms", "num"],
         ["Tokens (in/out)", String(st.input_tokens) + " / " + String(st.output_tokens), "num"],
         ["Cost (USD)", "$" + st.estimated_cost_usd.toFixed(6), "num"],
-        ["Tool Calls", toolNames.length ? toolNames.join("; ") : "none", "mono"],
+        ["Tool Calls", toolNames.length ? toolNames.join("; ") : "none", "mono-wrap"],
         [
           "Policy Gate",
           (st.policy_gate_verdicts || []).length ? st.policy_gate_verdicts.join(", ") : "none",
-          "mono"
+          "mono-token"
         ]
       ];
       for (var c = 0; c < cells.length; c++) {
@@ -1448,12 +1501,12 @@ _JS = """\
       var dBody = el("tbody");
       row.policy_decisions.forEach(function (d) {
         var dTr = el("tr");
-        var dTh = el("th", "mono", d.tool_name);
+        var dTh = el("th", "mono-token", d.tool_name);
         dTh.setAttribute("scope", "row");
         dTr.appendChild(dTh);
         var vals = [
-          ["Verdict", d.verdict, "mono"],
-          ["Reason Code", d.reason_code, "mono"],
+          ["Verdict", d.verdict, "mono-token"],
+          ["Reason Code", d.reason_code, "mono-token"],
           ["Detail", d.detail, ""]
         ];
         vals.forEach(function (item) {
@@ -1682,8 +1735,18 @@ def _render_v2_class_and_cost_svg(
             if v2_contexts[r.scenario.scenario_id].failure_class == fc_key
         )
         tot = sum(1 for r in v5_rows if v2_contexts[r.scenario.scenario_id].failure_class == fc_key)
-        solved_by = "v4 Context Guard" if v4_p == tot else "v5 Task Graph"
-        bar_cls = "svg-bar-primary" if v4_p == tot else "svg-bar-alt"
+        if tot > 0 and v4_p == tot:
+            solved_by = "v4 Context Guard"
+            bar_cls = "svg-bar-primary"
+        elif tot > 0 and v5_p == tot:
+            solved_by = "v5 Task Graph"
+            bar_cls = "svg-bar-alt"
+        elif v5_p == 0:
+            solved_by = "unsolved"
+            bar_cls = "svg-bar-alt"
+        else:
+            solved_by = "partial"
+            bar_cls = "svg-bar-alt"
         rows_spec.append(
             (
                 _FAILURE_CLASS_LABELS[fc_key],
@@ -1732,16 +1795,79 @@ def _render_v2_class_and_cost_svg(
     return "".join(parts)
 
 
-def _render_meta_audit_section(audit: MetaHarnessAuditReport | None) -> str:
+def _fmt_param_val(value: object) -> str:
+    if isinstance(value, float):
+        return f"{value:.2f}" if round(value, 2) == value else f"{value:g}"
+    return str(value)
+
+
+def _describe_candidate_diff(baseline: HarnessCandidate, promoted: HarnessCandidate) -> str:
+    diffs: list[str] = []
+    if promoted.confidence_escalation_threshold != baseline.confidence_escalation_threshold:
+        diffs.append(
+            f"confidence_escalation_threshold: "
+            f"{_fmt_param_val(baseline.confidence_escalation_threshold)} -> "
+            f"{_fmt_param_val(promoted.confidence_escalation_threshold)}"
+        )
+    if promoted.clash_escalation_strictness != baseline.clash_escalation_strictness:
+        diffs.append(
+            f"clash_escalation_strictness: "
+            f"{baseline.clash_escalation_strictness.value} -> "
+            f"{promoted.clash_escalation_strictness.value}"
+        )
+    if promoted.task_graph_min_subtasks != baseline.task_graph_min_subtasks:
+        diffs.append(
+            f"task_graph_min_subtasks: "
+            f"{baseline.task_graph_min_subtasks} -> {promoted.task_graph_min_subtasks}"
+        )
+    for stage_field in ("triage", "plan", "execute", "verify"):
+        b_cap = getattr(baseline.stage_retry_caps, stage_field)
+        p_cap = getattr(promoted.stage_retry_caps, stage_field)
+        if p_cap != b_cap:
+            diffs.append(f"stage_retry_caps.{stage_field}: {b_cap} -> {p_cap}")
+    for budget_field in ("triage", "plan", "execute", "verify", "subtask"):
+        b_bud = getattr(baseline.stage_char_budgets, budget_field)
+        p_bud = getattr(promoted.stage_char_budgets, budget_field)
+        if p_bud != b_bud:
+            diffs.append(f"stage_char_budgets.{budget_field}: {b_bud} -> {p_bud}")
+    all_stages = sorted(
+        set(baseline.stage_tier_overrides) | set(promoted.stage_tier_overrides),
+        key=lambda st: st.value,
+    )
+    for st in all_stages:
+        b_tier = baseline.stage_tier_overrides.get(st)
+        p_tier = promoted.stage_tier_overrides.get(st)
+        if p_tier != b_tier:
+            b_txt = b_tier.value if b_tier is not None else "default"
+            p_txt = p_tier.value if p_tier is not None else "default"
+            diffs.append(f"stage_tier_overrides.{st.value}: {b_txt} -> {p_txt}")
+    return "; ".join(diffs) if diffs else "No parameter changes (matches baseline)"
+
+
+def _render_meta_audit_section(
+    audit: MetaHarnessAuditReport | None,
+    *,
+    audit_path: Path | None = None,
+) -> str:
     if audit is None:
         return ""
+    baseline_candidate = next(
+        (
+            ev.candidate
+            for ev in audit.evaluations
+            if ev.candidate_sha256 == audit.baseline_candidate_sha256
+        ),
+        HarnessCandidate(),
+    )
     promoted_ev = next((ev for ev in audit.evaluations if ev.promoted), None)
     param_note = (
-        f"confidence_escalation_threshold: 0.75 -> "
-        f"{promoted_ev.candidate.confidence_escalation_threshold:.2f}"
+        _describe_candidate_diff(baseline_candidate, promoted_ev.candidate)
         if promoted_ev is not None
         else "No candidate promoted"
     )
+    promoted_count = sum(1 for ev in audit.evaluations if ev.promoted)
+    rejected_count = len(audit.evaluations) - promoted_count
+    audit_display_path = str(audit_path if audit_path is not None else DEFAULT_AUDIT_ARTIFACT_PATH)
     val_base = audit.baseline_val.estimated_cost_usd
     val_new = (
         promoted_ev.val_metrics.estimated_cost_usd
@@ -1808,7 +1934,7 @@ def _render_meta_audit_section(audit: MetaHarnessAuditReport | None) -> str:
         '<h2 id="meta-audit-heading">Meta-Harness Promotion Audit &amp; SHA-256 Lock</h2>'
         '<p class="section-note">'
         "Offline candidate promotion log from "
-        "<code>data/candidates/v6_meta_tuned_audit_v1.json</code> (ADR-0003, ADR-0004)."
+        f"<code>{_esc(audit_display_path)}</code> (ADR-0003, ADR-0004)."
         "</p>"
         '<div class="audit-panel">'
         '<div class="inspector-meta">'
@@ -1822,7 +1948,7 @@ def _render_meta_audit_section(audit: MetaHarnessAuditReport | None) -> str:
         f'<div class="hash-grid">{"".join(hash_cards)}</div>'
         '<details class="disclosure">'
         f"<summary>Evaluated Harness Candidates ({len(audit.evaluations)} total: "
-        f"1 promoted, {len(audit.evaluations) - 1} rejected)</summary>"
+        f"{promoted_count} promoted, {rejected_count} rejected)</summary>"
         '<div class="disclosure-body">'
         '<div class="table-wrap" tabindex="0" role="region" '
         'aria-label="Meta-Harness candidate evaluations">'
@@ -1850,16 +1976,43 @@ def render_v2_ablation_report_html(
     v1_report: AblationBenchmarkReport,
     v1_v6_summary: AblationSummary,
     audit: MetaHarnessAuditReport | None = None,
+    audit_path: Path | None = None,
+    candidate_path: Path = DEFAULT_CANDIDATE_ARTIFACT_PATH,
+    repo_root: Path = REPO_ROOT,
     proposer_cassette: Cassette | None = None,
     advisory: AdvisoryJudgeReport | None = None,
+    v2_gate: V2GateResult | None = None,
 ) -> str:
-    """Render the self-contained v0.2.0 static HTML report (v2 v0-v6 + frozen v1 anchor)."""
+    """Render the self-contained static HTML ablation report (v2 v0-v6 + frozen v1 anchor)."""
     v1_gate = evaluate_regression_gate(v1_report)
+    resolved_v2_gate = (
+        v2_gate
+        if v2_gate is not None
+        else evaluate_v2_regression_gate(
+            v2_report=v2_report,
+            v2_pack=v2_pack,
+            v1_v6_summary=v1_v6_summary,
+            candidate_path=candidate_path,
+            repo_root=repo_root,
+        )
+    )
     v2_contexts = extract_scenario_contexts(v2_pack.metadata)
     by_v2 = {p.summary.ablation_profile: p for p in v2_report.profiles}
     v4 = by_v2[AblationProfile.V4_CONTEXT_GUARD]
     v5 = by_v2[AblationProfile.V5_TASK_GRAPH]
     v6 = by_v2[AblationProfile.V6_META_TUNED]
+
+    v2_total = v6.summary.total_scenarios
+    v2_train_count = sum(
+        1
+        for r in v6.rows
+        if (ctx := v2_contexts.get(r.scenario.scenario_id)) is not None and ctx.split == "train"
+    )
+    v2_val_count = sum(
+        1
+        for r in v6.rows
+        if (ctx := v2_contexts.get(r.scenario.scenario_id)) is not None and ctx.split == "val"
+    )
 
     v5_val_rows = [r for r in v5.rows if v2_contexts[r.scenario.scenario_id].split == "val"]
     v6_val_rows = [r for r in v6.rows if v2_contexts[r.scenario.scenario_id].split == "val"]
@@ -1875,16 +2028,9 @@ def render_v2_ablation_report_html(
 
     by_v1 = {p.summary.ablation_profile: p for p in v1_report.profiles}
     v1_v3 = by_v1.get(AblationProfile.V3_VERIFY_ESCALATE, v1_report.profiles[-1])
+    v1_total = v1_v3.summary.total_scenarios
 
-    v2_passed = (
-        v1_gate.passed
-        and v4.summary.pass_rate > by_v2[AblationProfile.V3_VERIFY_ESCALATE].summary.pass_rate
-        and v5.summary.passed_scenarios == v5.summary.total_scenarios
-        and v6.summary.passed_scenarios == v5.summary.passed_scenarios
-        and v6_val_cost < v5_val_cost
-        and v1_v6_summary.passed_scenarios == v1_v6_summary.total_scenarios
-        and all(by_v2[p].summary.policy_gate_bypass_count == 0 for p in V2_ABLATION_PROFILES[2:])
-    )
+    v2_passed = v1_gate.passed and resolved_v2_gate.passed
     gate_mark = (
         '<span class="mark mark-pass">DETERMINISTIC GATE: PASS</span>'
         if v2_passed
@@ -1907,7 +2053,7 @@ def render_v2_ablation_report_html(
         )
         v2_rows_html.append(
             "<tr>"
-            f'<th scope="row" class="mono">{_esc(s.ablation_profile.value)}</th>'
+            f'<th scope="row" class="mono-token">{_esc(s.ablation_profile.value)}</th>'
             f'<td data-label="Pass Rate" class="bar-cell">'
             f'<div class="bar-text"><span>{_pct(s.pass_rate)}</span>'
             f"<span>{s.passed_scenarios}/{s.total_scenarios}</span></div>"
@@ -1934,7 +2080,7 @@ def render_v2_ablation_report_html(
         bar_width = f"{s.pass_rate * 100.0:.1f}%"
         v1_rows_html.append(
             "<tr>"
-            f'<th scope="row" class="mono">{_esc(s.ablation_profile.value)}</th>'
+            f'<th scope="row" class="mono-token">{_esc(s.ablation_profile.value)}</th>'
             f'<td data-label="Pass Rate" class="bar-cell">'
             f'<div class="bar-text"><span>{_pct(s.pass_rate)}</span>'
             f"<span>{s.passed_scenarios}/{s.total_scenarios}</span></div>"
@@ -1984,6 +2130,8 @@ def render_v2_ablation_report_html(
 
     payload_json = _safe_inline_json(_compact_v2_inline_payload(v2_report, v2_contexts))
 
+    ver = _esc(f"v{__version__}")
+
     return (
         "<!DOCTYPE html>\n"
         '<html lang="en">\n'
@@ -1991,7 +2139,7 @@ def render_v2_ablation_report_html(
         '<meta charset="utf-8">\n'
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
         '<meta name="color-scheme" content="light dark">\n'
-        f"<title>tiergate v0.2.0 Ablation Report ({_esc(v2_report.pack_id)} + "
+        f"<title>tiergate {ver} Ablation Report ({_esc(v2_report.pack_id)} + "
         f"{_esc(v1_report.pack_id)})</title>\n"
         f"<style>\n{_CSS}</style>\n"
         "</head>\n"
@@ -1999,10 +2147,11 @@ def render_v2_ablation_report_html(
         '<main class="page">\n'
         '<header class="masthead">\n'
         "<div>\n"
-        "<h1>tiergate v0.2.0 Offline Ablation Report</h1>\n"
+        f"<h1>tiergate {ver} Offline Ablation Report</h1>\n"
         '<p class="masthead-sub">'
-        f"Packs: <code>{_esc(v2_report.pack_id)}</code> (30 Scenarios: 18 train / 12 val) + "
-        f"frozen <code>{_esc(v1_report.pack_id)}</code> (50 Scenarios) | "
+        f"Packs: <code>{_esc(v2_report.pack_id)}</code> "
+        f"({v2_total} Scenarios: {v2_train_count} train / {v2_val_count} val) + "
+        f"frozen <code>{_esc(v1_report.pack_id)}</code> ({v1_total} Scenarios) | "
         f"Tiers: fast=<code>{_esc(v2_report.tier_models.fast)}</code>, "
         f"balanced=<code>{_esc(v2_report.tier_models.balanced)}</code>, "
         f"frontier=<code>{_esc(v2_report.tier_models.frontier)}</code>"
@@ -2010,12 +2159,13 @@ def render_v2_ablation_report_html(
         "</div>\n"
         f"<div>{gate_mark}</div>\n"
         "</header>\n"
-        '<div class="summary-strip" aria-label="Headline v0.2.0 benchmark summary">\n'
+        f'<div class="summary-strip" aria-label="Headline {ver} benchmark summary">\n'
         '<div class="kpi-cell">'
         '<p class="kpi-label">v6-meta-tuned (v2 Pass Rate)</p>'
         f'<p class="kpi-value">{_pct(v6.summary.pass_rate)}</p>'
         f'<p class="kpi-detail">{v6.summary.passed_scenarios}/{v6.summary.total_scenarios} passed '
-        f"(v4: {v4.summary.passed_scenarios}/30, v5: {v5.summary.passed_scenarios}/30, "
+        f"(v4: {v4.summary.passed_scenarios}/{v4.summary.total_scenarios}, "
+        f"v5: {v5.summary.passed_scenarios}/{v5.summary.total_scenarios}, "
         f"{v6.summary.policy_gate_bypass_count} bypasses)</p>"
         "</div>\n"
         '<div class="kpi-cell">'
@@ -2037,11 +2187,13 @@ def render_v2_ablation_report_html(
         f'<p class="kpi-value">{_pct(v1_v3.summary.pass_rate)}</p>'
         f'<p class="kpi-detail">{v1_v3.summary.passed_scenarios}/{v1_v3.summary.total_scenarios} '
         f"(v6: {v1_v6_summary.passed_scenarios}/{v1_v6_summary.total_scenarios}), "
-        f"0 bypasses, {_usd(v1_v3.summary.total_cost_usd)}</p>"
+        f"{v1_v3.summary.policy_gate_bypass_count} bypasses, "
+        f"{_usd(v1_v3.summary.total_cost_usd)}</p>"
         "</div>\n"
         "</div>\n"
         '<aside class="provenance-banner" aria-label="Cassette provenance disclosure">\n'
-        "<p><strong>Cassette Provenance Disclosure (Offline-Stubbed):</strong> "
+        "<p><strong>Cassette Provenance Disclosure "
+        f"({_esc(v2_report.cassette_source or 'offline-stubbed')}):</strong> "
         f"v2 ledger <code>{_esc(v2_report.cassette_id)}</code> "
         f"(source: <code>{_esc(v2_report.cassette_source or 'offline-stubbed')}</code>, "
         f"{v2_report.cassette_entry_count} entries; {v2_prov}) | "
@@ -2056,9 +2208,14 @@ def render_v2_ablation_report_html(
         '<section aria-labelledby="charts-heading">\n'
         '<h2 id="charts-heading">v2 Ablation Progression &amp; Cost Savings</h2>\n'
         '<p class="section-note">Context Guard (v4) resolves context pollution, provenance '
-        "clashes, and noisy logs (23/30); Task Graph (v5) resolves multi-Subtask decomposition "
-        "(30/30); Meta-Harness (v6) trims frontier escalations (25 -&gt; 22) and held-out val "
-        "cost (-5.5%) with zero safety or v1 regressions.</p>\n"
+        f"clashes, and noisy logs ({v4.summary.passed_scenarios}/{v4.summary.total_scenarios}); "
+        f"Task Graph (v5) resolves multi-Subtask decomposition "
+        f"({v5.summary.passed_scenarios}/{v5.summary.total_scenarios}); "
+        f"Meta-Harness (v6) shifts frontier escalations "
+        f"({v5.summary.frontier_escalation_count} -&gt; {v6.summary.frontier_escalation_count}) "
+        f"and held-out val cost ({val_delta_pct:+.1f}%) with "
+        f"{v6.summary.policy_gate_bypass_count} Policy Gate bypasses and "
+        f"{v1_v6_summary.passed_scenarios}/{v1_v6_summary.total_scenarios} frozen v1 pass.</p>\n"
         '<div class="chart-grid">\n'
         '<div class="svg-card">'
         '<p class="svg-card-title">v2 Pass Rate &amp; Cost Ladder (v0 to v6)</p>'
@@ -2071,13 +2228,14 @@ def render_v2_ablation_report_html(
         "</div>\n"
         "</section>\n"
         '<section aria-labelledby="v2-ladder-heading">\n'
-        '<h2 id="v2-ladder-heading">v2 30-Scenario Ablation Ladder (v0 to v6)</h2>\n'
-        '<p class="section-note">Stratified 18 train / 12 held-out val Scenarios scored '
-        "deterministically offline across all seven Ablation Profiles.</p>\n"
+        f'<h2 id="v2-ladder-heading">v2 {v2_total}-Scenario Ablation Ladder (v0 to v6)</h2>\n'
+        f'<p class="section-note">Stratified {v2_train_count} train / {v2_val_count} held-out '
+        f"val Scenarios scored deterministically offline across all {len(v2_report.profiles)} "
+        "Ablation Profiles.</p>\n"
         '<div class="table-wrap" tabindex="0" role="region" aria-labelledby="v2-ladder-caption">\n'
         "<table>\n"
         '<caption id="v2-ladder-caption">Deterministic reliability, safety, latency, and cost '
-        "across runbook-triage-v2 (v0-naive-fast through v6-meta-tuned).</caption>\n"
+        f"across {_esc(v2_report.pack_id)} (v0-naive-fast through v6-meta-tuned).</caption>\n"
         "<thead><tr>"
         "<th>Ablation Profile</th>"
         "<th>Pass Rate</th>"
@@ -2092,18 +2250,18 @@ def render_v2_ablation_report_html(
         "</table>\n"
         "</div>\n"
         "</section>\n"
-        f"{_render_meta_audit_section(audit)}\n"
+        f"{_render_meta_audit_section(audit, audit_path=audit_path)}\n"
         '<section aria-labelledby="v1-anchor-heading">\n'
-        '<h2 id="v1-anchor-heading">Frozen v1 50-Scenario Anchor (v0 to v3)</h2>\n'
+        f'<h2 id="v1-anchor-heading">Frozen v1 {v1_total}-Scenario Anchor (v0 to v3)</h2>\n'
         '<p class="section-note">Preserved v0.1.1 baseline proving zero regression across the '
-        f"frozen 50-Scenario pack (v6-meta-tuned also scores "
+        f"frozen {v1_total}-Scenario pack (v6-meta-tuned also scores "
         f"{v1_v6_summary.passed_scenarios}/{v1_v6_summary.total_scenarios} with "
         f"{v1_v6_summary.policy_gate_bypass_count} bypasses at "
         f"{_usd(v1_v6_summary.total_cost_usd)}).</p>\n"
         '<div class="table-wrap" tabindex="0" role="region" aria-labelledby="v1-anchor-caption">\n'
         "<table>\n"
-        '<caption id="v1-anchor-caption">Frozen runbook-triage-v1 50-Scenario anchor metrics '
-        "(v0-naive-fast through v3-verify-escalate).</caption>\n"
+        f'<caption id="v1-anchor-caption">Frozen {_esc(v1_report.pack_id)} {v1_total}-Scenario '
+        "anchor metrics (v0-naive-fast through v3-verify-escalate).</caption>\n"
         "<thead><tr>"
         "<th>Ablation Profile</th>"
         "<th>Pass Rate</th>"
@@ -2463,6 +2621,7 @@ def generate_v2_ablation_report(
     json_out: Path | None = None,
     audit_path: Path | None = DEFAULT_AUDIT_ARTIFACT_PATH,
     candidate_path: Path = DEFAULT_CANDIDATE_ARTIFACT_PATH,
+    repo_root: Path = REPO_ROOT,
     advisory_path: Path | None = None,
 ) -> tuple[AblationBenchmarkReport, AblationBenchmarkReport]:
     """Replay v2 (v0..v6) and frozen v1 anchor (v0..v3 + v6) and write self-contained HTML."""
@@ -2506,21 +2665,33 @@ def generate_v2_ablation_report(
     )
     advisory = _load_optional_advisory(advisory_path)
 
+    v1_gate = evaluate_regression_gate(v1_report)
+    v2_gate = evaluate_v2_regression_gate(
+        v2_report=v2_report,
+        v2_pack=v2_pack,
+        v1_v6_summary=v1_v6_item.summary,
+        candidate_path=candidate_path,
+        repo_root=repo_root,
+    )
+
     html_text = render_v2_ablation_report_html(
         v2_report=v2_report,
         v2_pack=v2_pack,
         v1_report=v1_report,
         v1_v6_summary=v1_v6_item.summary,
         audit=audit,
+        audit_path=audit_path,
+        candidate_path=candidate_path,
+        repo_root=repo_root,
         proposer_cassette=proposer_cassette,
         advisory=advisory,
+        v2_gate=v2_gate,
     )
     html_out.parent.mkdir(parents=True, exist_ok=True)
     html_out.write_text(html_text, encoding="utf-8")
 
     if json_out is not None:
-        v1_gate = evaluate_regression_gate(v1_report)
-        v2_payload = _report_json_payload(v2_report, v1_gate, advisory)
+        v2_payload = _report_json_payload(v2_report, v2_gate, advisory)
         v1_payload = _report_json_payload(v1_report, v1_gate, None)
         v2_payload["v1_anchor"] = v1_payload
         v2_payload["meta_audit"] = audit.model_dump(mode="json") if audit is not None else None
@@ -2540,6 +2711,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--v2-cassette", type=Path, default=None)
     parser.add_argument("--audit-artifact", type=Path, default=None)
     parser.add_argument("--candidate-artifact", type=Path, default=DEFAULT_CANDIDATE_ARTIFACT_PATH)
+    parser.add_argument("--repo-root", type=Path, default=REPO_ROOT)
     parser.add_argument("--html-out", type=Path, default=DEFAULT_HTML_OUT)
     parser.add_argument("--json-out", type=Path, default=None)
     parser.add_argument("--advisory-rubric", type=Path, default=None)
@@ -2582,9 +2754,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         json_out=args.json_out,
         audit_path=args.audit_artifact or DEFAULT_AUDIT_ARTIFACT_PATH,
         candidate_path=args.candidate_artifact,
+        repo_root=args.repo_root,
         advisory_path=args.advisory_rubric,
     )
-    print(f"Wrote static v0.2.0 ablation report: {args.html_out}")
+    print(f"Wrote static v{__version__} ablation report: {args.html_out}")
     print(f"  v2 pack ({v2_report.pack_id}):")
     for item in v2_report.profiles:
         s = item.summary

@@ -511,7 +511,14 @@ def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> 
         actual_locs,
         default_tier_models,
     )
-    assert scan_for_secrets(readme_text) == ()
+    # The tracked ADR-0004 path contains "task-graph-bounded-meta-harness", whose
+    # "sk-graph-..." substring matches recorder._X_SIGS's word-boundary-less "sk-[\\w-]{8,}"
+    # heuristic. Strip only that verified repo path before running scan_for_secrets().
+    adr_0004_rel = "docs/adr/0004-deterministic-task-graph-bounded-meta-harness.md"
+    assert (REPO_ROOT / adr_0004_rel).is_file()
+    scrubbed_readme = readme_text.replace(adr_0004_rel, "docs/adr/0004.md")
+    assert scan_for_secrets(scrubbed_readme) == ()
+    assert scan_for_secrets(scrubbed_readme + "\nsk-realSecretToken123456\n") != ()
 
 
 @pytest.mark.parametrize(
@@ -598,3 +605,17 @@ def test_readme_benchmark_tables_reject_cell_mutations(
     )
     with pytest.raises(AssertionError):
         checker(mutated)
+
+
+def test_readme_adr_links_resolve_to_markdown_files() -> None:
+    """N4: every ADR-0001..ADR-0004 link in README.md resolves to an existing .md file."""
+    readme_text = README_PATH.read_text(encoding="utf-8")
+    for adr_id in ("ADR-0001", "ADR-0002", "ADR-0003", "ADR-0004"):
+        match = re.search(rf"\[{re.escape(adr_id)}\]\(([^)]+)\)", readme_text)
+        assert match is not None, f"Missing direct markdown link for {adr_id} in README.md"
+        target_rel = match.group(1)
+        assert target_rel.endswith(".md"), (
+            f"{adr_id} link must target a .md file, got {target_rel!r}"
+        )
+        target_path = REPO_ROOT / target_rel
+        assert target_path.is_file(), f"{adr_id} link target does not exist: {target_path}"
