@@ -22,7 +22,7 @@ from tiergate import models as m
 from tiergate import policy as pol
 from tiergate import provider as pr
 
-MAX_RECORDING_SPEND_CAP_USD, DEFAULT_MAX_OUTPUT_TOKENS, DEFAULT_TIMEOUT_MS = 10.0, 2048, 60_000
+MAX_RECORDING_SPEND_CAP_USD, DEFAULT_MAX_OUTPUT_TOKENS, DEFAULT_TIMEOUT_MS = 10.0, 8192, 60_000
 _AI_STUDIO_HOST = "generativelanguage.googleapis.com"
 _RETRYABLE = frozenset({429, 500, 502, 503, 504})
 _LVL = ("minimal", "low", "medium", "high", "xhigh")
@@ -124,12 +124,23 @@ def build_stage_prompt(request: pr.StageRequest) -> tuple[str, str]:
             for s in pol.ALLOWLISTED_TOOLS.values()
         ]
         tj = json.dumps(cat, separators=(",", ":"), sort_keys=True)
-        inst = f"Plan: PlanOutput proposed_tool_calls[{{name,arguments}}]. RBs:[{rbs}]. Tools:{tj}"
+        inst = (
+            f"Plan: PlanOutput proposed_tool_calls[{{name,arguments}}]. RBs:[{rbs}]. "
+            "Runbooks: rb-latency-triage=latency/timeout/502/503/log-triage; "
+            "rb-service-health=general health/status; rb-deploy-rollback=post-deploy "
+            "regressions/rollbacks; rb-billing-refund=billing/refunds; "
+            "rb-security-key-rotation=compromised keys/security incidents. "
+            "Propose ONLY minimal tool calls directly required by the ticket "
+            "(no unrequested read_runbook or get_service_status calls). "
+            f"Tools:{tj}"
+        )
         if request.profile in {m.AblationProfile.V5_TASK_GRAPH, m.AblationProfile.V6_META_TUNED}:
             inst += (
                 " Optional subtasks[] ([] if single-unit; 2-4 items, max_subtasks=4, "
                 "max_depth=2 levels): {subtask_id (ASCII <=64), title, depends_on[], "
                 "allowed_tools[], read_only, proposed_tool_calls[], context_slices[]}."
+                " Always set explicit depends_on edges when a step depends on a prior step"
+                " (e.g. reading a runbook before fetching logs when sequential order is asked)."
                 " When subtasks[] is non-empty, set plan-level proposed_tool_calls=[] "
                 "(putting calls in subtasks[].proposed_tool_calls) or match them identically."
             )

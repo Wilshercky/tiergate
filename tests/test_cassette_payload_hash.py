@@ -239,3 +239,87 @@ def test_scenario_pack_loader_validates_frozen_models_and_rejects_duplicates(
     loaded_cas = load_cassette(cassette_path)
     assert loaded_cas.cassette_id == "loaded-cas"
     assert loaded_cas.source == "offline-stubbed"
+
+
+def test_cassette_replay_fails_closed_on_profiled_hash_mismatch_without_none_fallback() -> None:
+    from tiergate import AblationProfile, StageRequest
+
+    hash_v4 = compute_payload_hash({"plan_input": "v4-triage"})
+    hash_v5 = compute_payload_hash({"plan_input": "v5-triage"})
+    v4_plan = ProviderResponse(
+        output={"runbook_id": "rb-service-health", "rationale": "flat v4 plan"},
+        input_tokens=40,
+        output_tokens=20,
+        latency_ms=30.0,
+        estimated_cost_usd=0.0001,
+    )
+    v5_plan = ProviderResponse(
+        output={"runbook_id": "rb-service-health", "rationale": "decomposed v5 plan"},
+        input_tokens=40,
+        output_tokens=20,
+        latency_ms=30.0,
+        estimated_cost_usd=0.0001,
+    )
+    cas = Cassette(
+        cassette_id="profile-fail-closed",
+        entries=(
+            CassetteEntry(
+                scenario_id="sc-prof",
+                stage=Stage.PLAN,
+                tier=Tier.BALANCED,
+                model_id="balanced-slot",
+                payload_hash=hash_v4,
+                profile=None,
+                response=v4_plan,
+            ),
+            CassetteEntry(
+                scenario_id="sc-prof",
+                stage=Stage.PLAN,
+                tier=Tier.BALANCED,
+                model_id="balanced-slot",
+                payload_hash=hash_v5,
+                profile=AblationProfile.V5_TASK_GRAPH.value,
+                response=v5_plan,
+            ),
+        ),
+    )
+    # v5 request with v5 hash succeeds.
+    ok_v5 = CassetteReplayClient(cas).invoke(
+        StageRequest(
+            scenario_id="sc-prof",
+            stage=Stage.PLAN,
+            tier=Tier.BALANCED,
+            model_id="balanced-slot",
+            payload={"plan_input": "v5-triage"},
+            profile=AblationProfile.V5_TASK_GRAPH,
+        )
+    )
+    assert ok_v5.output["rationale"] == "decomposed v5 plan"
+
+    # v5 request whose hash only exists under profile=None MUST fail closed (CassetteMissError),
+    # NEVER silently falling back to v4's flat Plan!
+    with pytest.raises(CassetteMissError, match="payload_hash"):
+        CassetteReplayClient(cas).invoke(
+            StageRequest(
+                scenario_id="sc-prof",
+                stage=Stage.PLAN,
+                tier=Tier.BALANCED,
+                model_id="balanced-slot",
+                payload={"plan_input": "v4-triage"},
+                profile=AblationProfile.V5_TASK_GRAPH,
+            )
+        )
+
+    # Legacy/v1 cassette with NO profiled entry for (base, "v5-task-graph") keeps fallback intact.
+    v1_like_cas = Cassette(cassette_id="v1-like", entries=(cas.entries[0],))
+    fallback_v5 = CassetteReplayClient(v1_like_cas).invoke(
+        StageRequest(
+            scenario_id="sc-prof",
+            stage=Stage.PLAN,
+            tier=Tier.BALANCED,
+            model_id="balanced-slot",
+            payload={"plan_input": "v4-triage"},
+            profile=AblationProfile.V5_TASK_GRAPH,
+        )
+    )
+    assert fallback_v5.output["rationale"] == "flat v4 plan"
