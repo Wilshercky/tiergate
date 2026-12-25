@@ -15,13 +15,21 @@ Use the canonical domain terms in code, types, tests, and docs. Replace avoided 
 | `Run Trace` | log, transcript |
 | `Cassette` | mock, snapshot |
 | `Ablation Profile` | variant, experiment, config (only as an `Ablation Profile` synonym; declarative `Tier` model-mapping configuration is allowed) |
+| `Context Source` | origin, provider, metadata |
+| `Context Projection` | prompt builder, trimmer, window |
+| `Subtask` | child job, worker step, node |
+| `Task Graph` | workflow tree, pipeline, plan DAG |
+| `Meta-Harness` | self-improving agent, auto-prompter, prompt optimizer |
+| `Harness Candidate` | hyperparameters, config, preset |
 
-## Architecture Invariants (`ADR-0001`, `ADR-0002`)
+## Architecture Invariants (`ADR-0001`, `ADR-0002`, `ADR-0003`, `ADR-0004`)
 
-- **Standalone core**: Keep routing, `Policy Gate`, and evaluation logic in core `src/tiergate/` (outside `adapters/`) behind the narrow `ProviderClient` protocol. ADK callbacks and plugins stay thin wrappers under `src/tiergate/adapters/`.
+- **Standalone core**: Keep routing, `Policy Gate`, and evaluation logic in core `src/tiergate/` (outside `adapters/`) behind the narrow `ProviderClient` protocol. ADK callbacks and plugins stay thin wrappers under `src/tiergate/adapters/adk/`.
 - **Config-driven `Tier` slots**: Resolve concrete model IDs from `Tier` slot configuration (`fast`, `balanced`, `frontier`). Keep concrete model names out of `Stage` and routing logic.
 - **Deterministic-first CI gating**: Drive headline pass rates and regression gates solely from deterministic assertions over offline `Cassette` `Replay`. Keep any optional LLM-judge rubric strictly non-gating and reported separately.
 - **Personal-key recording boundary**: Restrict live provider calls to explicit opt-in recording using a local `GEMINI_API_KEY` within the `<= $10` spend cap, sanitized before writing `Cassette` files.
+- **Immutable optimizer boundary (`ADR-0003`, `ADR-0004`)**: Restrict `Meta-Harness` strictly to declarative `Harness Candidate` parameters promoted solely to versioned JSON artifacts; verify SHA-256 digests of `policy.py` and `grader.py` before and after every optimization run and fail closed on any drift.
+- **Deterministic sequential `Task Graph` (`ADR-0004`)**: Execute multi-`Subtask` graphs sequentially in Kahn topological order (`max_depth = 2`, `max_subtasks = 4`, cycle rejection), preserving the flat `Plan -> Execute` fast path for single-unit work, halting on `Policy Gate` `deny`, and skipping downstream dependents on `require_approval` or fault.
 
 ## Boundaries & Fail-Closed Defaults
 
@@ -37,5 +45,5 @@ Use the canonical domain terms in code, types, tests, and docs. Replace avoided 
 
 ## Lean Core (`ponytail` Discipline)
 
-- **Smallest complete change**: Solve the target issue cleanly within the ~2k LOC core budget. Delete speculative abstractions, unused hooks, pass-through wrappers, and unrequested configuration flags.
+- **Smallest complete change**: Solve the target issue cleanly within the `ADR-0003` per-module code-LOC ceilings (`core <= 2,500`, `context/ <= 600`, `graph/ <= 600`, `meta/ <= 700`, `adapters/adk/ <= 1,800`). Delete speculative abstractions, unused hooks, pass-through wrappers, and unrequested configuration flags.
 - **One reason to change**: Keep modules shallow, cohesive, and inspectable in ten minutes; reject premature plugin registries or framework indirection.

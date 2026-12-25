@@ -18,7 +18,9 @@ Single-context repo:
 ├── GLOSSARY.md
 ├── docs/adr/
 │   ├── 0001-standalone-core-gemini-adk.md
-│   └── 0002-deterministic-eval-cassette-replay.md
+│   ├── 0002-deterministic-eval-cassette-replay.md
+│   ├── 0003-modular-loc-adk-split-optimizer-boundary.md
+│   └── 0004-deterministic-task-graph-bounded-meta-harness.md
 └── src/
 ```
 

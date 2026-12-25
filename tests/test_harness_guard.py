@@ -1,3 +1,4 @@
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -59,10 +60,17 @@ def test_rejects_adk_import_in_core(tmp_path: Path, import_stmt: str) -> None:
     assert "src/tiergate/router.py:1:" in result.stderr
 
 
-def test_allows_adk_import_inside_adapters(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "adapter_path",
+    [
+        "src/tiergate/adapters/adk.py",
+        "src/tiergate/adapters/adk/plugin.py",
+    ],
+)
+def test_allows_adk_import_inside_adapters(tmp_path: Path, adapter_path: str) -> None:
     _write(
         tmp_path,
-        "src/tiergate/adapters/adk_plugin.py",
+        adapter_path,
         "import adk\nfrom google.adk.agents import LlmAgent\n\ndef wrap() -> int:\n    return 1\n",
     )
 
@@ -70,6 +78,28 @@ def test_allows_adk_import_inside_adapters(tmp_path: Path) -> None:
 
     assert result.returncode == 0
     assert result.stderr == ""
+
+
+@pytest.mark.parametrize(
+    "forbidden_path",
+    [
+        "src/tiergate/context/guard.py",
+        "src/tiergate/graph/runner.py",
+        "src/tiergate/meta/optimizer.py",
+        "src/tiergate/adapters/__init__.py",
+    ],
+)
+def test_rejects_adk_import_in_subpackages_and_adapters_init(
+    tmp_path: Path,
+    forbidden_path: str,
+) -> None:
+    _write(tmp_path, forbidden_path, "from google.adk.agents import LlmAgent\n")
+
+    result = _run_guard(tmp_path)
+
+    assert result.returncode != 0
+    assert f"{forbidden_path}:1:" in result.stderr
+    assert "[adk-isolation]" in result.stderr
 
 
 def test_core_loc_excludes_comments_blanks_and_adapters(tmp_path: Path) -> None:
@@ -368,3 +398,301 @@ def test_allows_frozen_basemodel_and_local_frozen_subclasses(tmp_path: Path) -> 
     single_result = _run_guard(tmp_path, "src/tiergate/child.py")
     assert single_result.returncode == 0
     assert single_result.stderr == ""
+
+
+@pytest.mark.parametrize(
+    ("rel_path", "module_name", "limit"),
+    [
+        ("src/tiergate/context/projection.py", "context", 600),
+        ("src/tiergate/graph/executor.py", "graph", 600),
+        ("src/tiergate/meta/optimizer.py", "meta", 700),
+        ("src/tiergate/adapters/adk/plugin.py", "adapters/adk", 1800),
+        ("src/tiergate/adapters/adk.py", "adapters/adk", 1800),
+    ],
+)
+def test_per_module_loc_ceilings_pass_at_limit_and_fail_above(
+    tmp_path: Path,
+    rel_path: str,
+    module_name: str,
+    limit: int,
+) -> None:
+    at_limit = "\n".join(f"V{i} = {i}" for i in range(limit)) + "\n"
+    _write(tmp_path, rel_path, at_limit)
+
+    ok_result = _run_guard(tmp_path)
+    assert ok_result.returncode == 0, ok_result.stderr
+    assert ok_result.stderr == ""
+
+    over_limit = "\n".join(f"V{i} = {i}" for i in range(limit + 1)) + "\n"
+    _write(tmp_path, rel_path, over_limit)
+
+    fail_result = _run_guard(tmp_path)
+    assert fail_result.returncode != 0
+    assert "[module-loc]" in fail_result.stderr
+    assert module_name in fail_result.stderr
+    assert str(limit + 1) in fail_result.stderr
+
+
+def test_adk_ceiling_combines_monolithic_and_subpackage_files(tmp_path: Path) -> None:
+    _write(tmp_path, "src/tiergate/adapters/adk.py", "\n".join(f"A{i} = {i}" for i in range(900)))
+    _write(
+        tmp_path,
+        "src/tiergate/adapters/adk/plugin.py",
+        "\n".join(f"B{i} = {i}" for i in range(901)),
+    )
+
+    result = _run_guard(tmp_path)
+    assert result.returncode != 0
+    assert "[module-loc]" in result.stderr
+    assert "adapters/adk" in result.stderr
+    assert "1801" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "unbucketed_path",
+    [
+        "src/tiergate/rogue/hidden.py",
+        "src/tiergate/adapters/other.py",
+        "src/tiergate/adapters/extra/plugin.py",
+    ],
+)
+def test_rejects_unbucketed_subpackage_under_src_tiergate(
+    tmp_path: Path,
+    unbucketed_path: str,
+) -> None:
+    _write(tmp_path, unbucketed_path, "VALUE = 1\n")
+
+    result = _run_guard(tmp_path)
+    assert result.returncode != 0
+    assert "[unbucketed-module]" in result.stderr
+    assert unbucketed_path in result.stderr
+
+
+def test_anti_stub_and_frozen_model_apply_across_all_subpackages(tmp_path: Path) -> None:
+    _write(tmp_path, "src/tiergate/context/a.py", "def todo() -> None:\n    pass\n")
+    _write(
+        tmp_path,
+        "src/tiergate/graph/b.py",
+        "from pydantic import BaseModel\n\nclass MutableSubtask(BaseModel):\n    name: str\n",
+    )
+    _write(
+        tmp_path,
+        "src/tiergate/meta/c.py",
+        "from pydantic import BaseModel\n\nclass MutableCandidate(BaseModel):\n    name: str\n",
+    )
+    _write(
+        tmp_path,
+        "src/tiergate/adapters/adk/d.py",
+        "def unfinished() -> int:\n    raise NotImplementedError\n",
+    )
+
+    result = _run_guard(tmp_path)
+    assert result.returncode != 0
+    assert "src/tiergate/context/a.py:1: [anti-stub]" in result.stderr
+    assert "src/tiergate/graph/b.py:3: [frozen-model]" in result.stderr
+    assert "src/tiergate/meta/c.py:3: [frozen-model]" in result.stderr
+    assert "src/tiergate/adapters/adk/d.py:2: [anti-stub]" in result.stderr
+
+
+def test_print_and_verify_immutable_hashes_and_detect_drift(tmp_path: Path) -> None:
+    expected_policy_sha = "1186b31d027307fc845992cc9d2521e1d6b23d44c7d6bbe7eed68714d9d26e14"
+    expected_grader_sha = "c71b3e46e3e0175719ccd70feb7c052d233e45413271054f7a22b192e85b6117"
+    policy_path = _write(tmp_path, "src/tiergate/policy.py", "POLICY = 1\n")
+    grader_path = _write(tmp_path, "src/tiergate/grader.py", "GRADER = 1\n")
+
+    printed = _run_guard(tmp_path, "--print-hashes")
+    assert printed.returncode == 0, printed.stderr
+    assert printed.stderr == ""
+    parsed = json.loads(printed.stdout)
+    assert parsed == {
+        "src/tiergate/grader.py": expected_grader_sha,
+        "src/tiergate/policy.py": expected_policy_sha,
+    }
+
+    manifest = tmp_path / "immutable_hashes.json"
+    manifest.write_text(printed.stdout, encoding="utf-8")
+
+    ok = _run_guard(tmp_path, "--verify-hashes", str(manifest))
+    assert ok.returncode == 0, ok.stderr
+    assert ok.stderr == ""
+
+    # Mutating policy.py fails closed with [hash-drift].
+    policy_path.write_text("POLICY = 2\n", encoding="utf-8")
+    policy_drift = _run_guard(tmp_path, "--verify-hashes", str(manifest))
+    assert policy_drift.returncode != 0
+    assert "[hash-drift]" in policy_drift.stderr
+    assert "src/tiergate/policy.py" in policy_drift.stderr
+
+    # Restoring policy.py and mutating grader.py fails closed with [hash-drift].
+    policy_path.write_text("POLICY = 1\n", encoding="utf-8")
+    grader_path.write_text("GRADER = 2\n", encoding="utf-8")
+    grader_drift = _run_guard(tmp_path, "--verify-hashes", str(manifest))
+    assert grader_drift.returncode != 0
+    assert "[hash-drift]" in grader_drift.stderr
+    assert "src/tiergate/grader.py" in grader_drift.stderr
+
+    # Missing required target in manifest fails closed.
+    incomplete = tmp_path / "incomplete.json"
+    incomplete.write_text(json.dumps({"src/tiergate/policy.py": expected_policy_sha}), "utf-8")
+    missing_key = _run_guard(tmp_path, "--verify-hashes", str(incomplete))
+    assert missing_key.returncode != 0
+    assert "[hash-drift]" in missing_key.stderr
+    assert "src/tiergate/grader.py" in missing_key.stderr
+
+    # Path traversal target pointing to a REAL outside file with matching SHA-256 fails closed.
+    repo_root = tmp_path / "repo"
+    _write(repo_root, "src/tiergate/policy.py", "POLICY = 1\n")
+    _write(repo_root, "src/tiergate/grader.py", "GRADER = 1\n")
+    outside_file = tmp_path / "outside.py"
+    outside_file.write_text("POLICY = 1\n", encoding="utf-8")
+
+    traversal = tmp_path / "traversal.json"
+    traversal.write_text(
+        json.dumps(
+            {
+                "src/tiergate/policy.py": expected_policy_sha,
+                "src/tiergate/grader.py": expected_grader_sha,
+                "../outside.py": expected_policy_sha,
+            }
+        ),
+        "utf-8",
+    )
+    escaped = _run_guard(repo_root, "--verify-hashes", str(traversal))
+    assert escaped.returncode != 0
+    assert "[hash-drift]" in escaped.stderr
+    assert "../outside.py" in escaped.stderr
+    assert "escapes repository root" in escaped.stderr
+
+    # Outside symlink inside repo pointing to an outside file with identical bytes fails closed.
+    symlink_target = repo_root / "src" / "tiergate" / "escaped_link.py"
+    symlink_target.symlink_to(outside_file)
+    symlink_manifest = tmp_path / "symlink.json"
+    symlink_manifest.write_text(
+        json.dumps(
+            {
+                "src/tiergate/policy.py": expected_policy_sha,
+                "src/tiergate/grader.py": expected_grader_sha,
+                "src/tiergate/escaped_link.py": expected_policy_sha,
+            }
+        ),
+        "utf-8",
+    )
+    escaped_link = _run_guard(repo_root, "--verify-hashes", str(symlink_manifest))
+    assert escaped_link.returncode != 0
+    assert "[hash-drift]" in escaped_link.stderr
+    assert "src/tiergate/escaped_link.py" in escaped_link.stderr
+    assert "escapes repository root" in escaped_link.stderr
+
+    # Deleting an immutable target fails closed on both --print-hashes and --verify-hashes.
+    grader_path.unlink()
+    missing_print = _run_guard(tmp_path, "--print-hashes")
+    assert missing_print.returncode != 0
+    assert "src/tiergate/grader.py" in missing_print.stderr
+    missing_verify = _run_guard(tmp_path, "--verify-hashes", str(manifest))
+    assert missing_verify.returncode != 0
+    assert "[hash-drift]" in missing_verify.stderr
+    assert "src/tiergate/grader.py" in missing_verify.stderr
+
+
+@pytest.mark.parametrize(
+    "bad_digest",
+    [
+        "not-a-sha256",
+        "A" * 64,
+        "g" * 64,
+        12345,
+        "",
+    ],
+)
+def test_verify_hashes_rejects_invalid_digest_format(
+    tmp_path: Path,
+    bad_digest: object,
+) -> None:
+    expected_grader_sha = "c71b3e46e3e0175719ccd70feb7c052d233e45413271054f7a22b192e85b6117"
+    _write(tmp_path, "src/tiergate/policy.py", "POLICY = 1\n")
+    _write(tmp_path, "src/tiergate/grader.py", "GRADER = 1\n")
+    manifest = tmp_path / "bad_digest.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "src/tiergate/policy.py": bad_digest,
+                "src/tiergate/grader.py": expected_grader_sha,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = _run_guard(tmp_path, "--verify-hashes", str(manifest))
+    assert result.returncode == 1
+    assert "[hash-drift]" in result.stderr
+    assert "invalid SHA-256 digest" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_verify_hashes_handles_malformed_and_unreadable_manifests_without_traceback(
+    tmp_path: Path,
+) -> None:
+    expected_policy_sha = "1186b31d027307fc845992cc9d2521e1d6b23d44c7d6bbe7eed68714d9d26e14"
+    expected_grader_sha = "c71b3e46e3e0175719ccd70feb7c052d233e45413271054f7a22b192e85b6117"
+    _write(tmp_path, "src/tiergate/policy.py", "POLICY = 1\n")
+    _write(tmp_path, "src/tiergate/grader.py", "GRADER = 1\n")
+
+    # 1) Missing manifest path (OSError).
+    missing = _run_guard(tmp_path, "--verify-hashes", str(tmp_path / "missing.json"))
+    assert missing.returncode == 1
+    assert "[hash-drift]" in missing.stderr
+    assert "failed to load hash manifest" in missing.stderr
+    assert "Traceback" not in missing.stderr
+
+    # 2) Directory manifest path (IsADirectoryError / OSError).
+    dir_manifest = tmp_path / "manifest_dir"
+    dir_manifest.mkdir()
+    dir_res = _run_guard(tmp_path, "--verify-hashes", str(dir_manifest))
+    assert dir_res.returncode == 1
+    assert "[hash-drift]" in dir_res.stderr
+    assert "failed to load hash manifest" in dir_res.stderr
+    assert "Traceback" not in dir_res.stderr
+
+    # 3) Malformed JSON (JSONDecodeError).
+    malformed = tmp_path / "malformed.json"
+    malformed.write_text("{not valid json", encoding="utf-8")
+    malformed_res = _run_guard(tmp_path, "--verify-hashes", str(malformed))
+    assert malformed_res.returncode == 1
+    assert "[hash-drift]" in malformed_res.stderr
+    assert "failed to load hash manifest" in malformed_res.stderr
+    assert "Traceback" not in malformed_res.stderr
+
+    # 4) Non-UTF-8 binary manifest (UnicodeDecodeError).
+    non_utf8 = tmp_path / "non_utf8.json"
+    non_utf8.write_bytes(b"\xff\xfe\x80\x81")
+    non_utf8_res = _run_guard(tmp_path, "--verify-hashes", str(non_utf8))
+    assert non_utf8_res.returncode == 1
+    assert "[hash-drift]" in non_utf8_res.stderr
+    assert "failed to load hash manifest" in non_utf8_res.stderr
+    assert "Traceback" not in non_utf8_res.stderr
+
+    # 5) Deeply nested JSON (RecursionError).
+    deep_json = tmp_path / "deep.json"
+    deep_json.write_text("[" * 200000 + "]" * 200000, encoding="utf-8")
+    deep_res = _run_guard(tmp_path, "--verify-hashes", str(deep_json))
+    assert deep_res.returncode == 1
+    assert "[hash-drift]" in deep_res.stderr
+    assert "failed to load hash manifest" in deep_res.stderr
+    assert "Traceback" not in deep_res.stderr
+
+    # 6) NUL-byte key in manifest (ValueError in Path.resolve).
+    nul_manifest = tmp_path / "nul_key.json"
+    nul_manifest.write_text(
+        json.dumps(
+            {
+                "src/tiergate/policy.py": expected_policy_sha,
+                "src/tiergate/grader.py": expected_grader_sha,
+                "src/tiergate/bad\x00key.py": expected_policy_sha,
+            }
+        ),
+        encoding="utf-8",
+    )
+    nul_res = _run_guard(tmp_path, "--verify-hashes", str(nul_manifest))
+    assert nul_res.returncode == 1
+    assert "[hash-drift]" in nul_res.stderr
+    assert "Traceback" not in nul_res.stderr

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Record or dry-run sanitized Cassette ledgers for the 50-Scenario Runbook Triage pack."""
+"""Record or dry-run sanitized Cassette ledgers for Runbook Triage Scenario packs (v1 and v2)."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import argparse
 import json
 import math
 import os
+import shlex
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -52,6 +53,8 @@ DEFAULT_SCENARIOS_PATH = Path("data/scenarios/runbook_triage_v1.json")
 DEFAULT_CASSETTE_PATH = Path("data/cassettes/runbook_triage_v1.json")
 DEFAULT_STUB_FIXTURES_PATH = Path("data/fixtures/offline_stub_responses.json")
 DEFAULT_CASSETTE_ID = "runbook-triage-v1"
+V2_CASSETTE_PATH = Path("data/cassettes/runbook_triage_v2.json")
+V2_STUB_FIXTURES_PATH = Path("data/fixtures/offline_stub_responses_v2.json")
 
 DEFAULT_TIER_MODELS = TierModelMap(
     fast="gemini-3.5-flash-lite",
@@ -452,9 +455,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Record live Gemini API responses using local GEMINI_API_KEY (<= $10 cap).",
     )
     parser.add_argument("--scenarios", type=Path, default=DEFAULT_SCENARIOS_PATH)
-    parser.add_argument("--fixtures", type=Path, default=DEFAULT_STUB_FIXTURES_PATH)
-    parser.add_argument("--output", type=Path, default=DEFAULT_CASSETTE_PATH)
-    parser.add_argument("--cassette-id", default=DEFAULT_CASSETTE_ID)
+    parser.add_argument("--fixtures", type=Path, default=None)
+    parser.add_argument("--output", type=Path, default=None)
+    parser.add_argument("--cassette-id", default=None)
     parser.add_argument("--fast-model", default=DEFAULT_TIER_MODELS.fast)
     parser.add_argument("--balanced-model", default=DEFAULT_TIER_MODELS.balanced)
     parser.add_argument("--frontier-model", default=DEFAULT_TIER_MODELS.frontier)
@@ -481,6 +484,70 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _resolve_pack_defaults(
+    *,
+    pack_id: str,
+    fixtures: Path | None,
+    output: Path | None,
+    cassette_id: str | None,
+) -> tuple[Path, Path, str]:
+    is_v2 = pack_id == "runbook-triage-v2"
+    resolved_fixtures = (
+        fixtures
+        if fixtures is not None
+        else (V2_STUB_FIXTURES_PATH if is_v2 else DEFAULT_STUB_FIXTURES_PATH)
+    )
+    resolved_output = (
+        output if output is not None else (V2_CASSETTE_PATH if is_v2 else DEFAULT_CASSETTE_PATH)
+    )
+    resolved_cassette_id = cassette_id if cassette_id is not None else pack_id
+    return resolved_fixtures, resolved_output, resolved_cassette_id
+
+
+def _default_live_output_path(output_path: Path, explicit_output: Path | None) -> Path:
+    if explicit_output is not None:
+        return explicit_output
+    return output_path.with_name(f"{output_path.stem}_live{output_path.suffix}")
+
+
+def format_live_record_command(
+    *,
+    scenarios_path: Path,
+    output_path: Path,
+    cassette_id: str,
+    spend_cap: float,
+    tier_models: TierModelMap,
+    pricing_file: Path | None = None,
+    max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
+    min_interval: float = 0.0,
+    limit: int | None = None,
+) -> str:
+    """Build the copy-pasteable local personal-key --live recording command under <= $10."""
+    parts = [
+        'GEMINI_API_KEY="<your-personal-key>" uv run --frozen python scripts/record_cassettes.py',
+        "--live",
+        f"--scenarios {shlex.quote(scenarios_path.as_posix())}",
+        f"--output {shlex.quote(output_path.as_posix())}",
+        f"--cassette-id {shlex.quote(cassette_id)}",
+        f"--spend-cap {spend_cap:.2f}",
+    ]
+    if tier_models.fast != DEFAULT_TIER_MODELS.fast:
+        parts.append(f"--fast-model {shlex.quote(tier_models.fast)}")
+    if tier_models.balanced != DEFAULT_TIER_MODELS.balanced:
+        parts.append(f"--balanced-model {shlex.quote(tier_models.balanced)}")
+    if tier_models.frontier != DEFAULT_TIER_MODELS.frontier:
+        parts.append(f"--frontier-model {shlex.quote(tier_models.frontier)}")
+    if pricing_file is not None:
+        parts.append(f"--pricing-file {shlex.quote(pricing_file.as_posix())}")
+    if max_output_tokens != DEFAULT_MAX_OUTPUT_TOKENS:
+        parts.append(f"--max-output-tokens {max_output_tokens}")
+    if min_interval > 0.0:
+        parts.append(f"--min-interval {min_interval:g}")
+    if limit is not None:
+        parts.append(f"--limit {limit}")
+    return " ".join(parts)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if (
@@ -502,8 +569,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     pack = load_scenario_pack(args.scenarios)
+    fixtures_path, output_path, cassette_id = _resolve_pack_defaults(
+        pack_id=pack.pack_id,
+        fixtures=args.fixtures,
+        output=args.output,
+        cassette_id=args.cassette_id,
+    )
     scenarios = pack.scenarios[: args.limit] if args.limit is not None else pack.scenarios
-    stub_specs = load_stub_specs(args.fixtures)
+    stub_specs = load_stub_specs(fixtures_path)
     tier_models = TierModelMap(
         fast=args.fast_model,
         balanced=args.balanced_model,
@@ -519,6 +592,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             stub_specs=stub_specs,
             max_output_tokens=args.max_output_tokens,
         )
+        live_output_path = _default_live_output_path(output_path, args.output)
+        live_cmd = format_live_record_command(
+            scenarios_path=args.scenarios,
+            output_path=live_output_path,
+            cassette_id=cassette_id,
+            spend_cap=args.spend_cap,
+            tier_models=tier_models,
+            pricing_file=args.pricing_file,
+            max_output_tokens=args.max_output_tokens,
+            min_interval=args.min_interval,
+            limit=args.limit,
+        )
         print(f"Scenario pack:        {pack.pack_id} ({est.scenario_count} Scenarios)")
         print(
             f"Baseline (0 retries): {est.baseline_calls} Stage calls, ${est.baseline_usd:.4f} USD"
@@ -531,7 +616,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"Tier models:          fast={tier_models.fast}, "
             f"balanced={tier_models.balanced}, frontier={tier_models.frontier}"
         )
-        print(f"Target ledger:        {args.output}")
+        print(f"Target ledger:        {output_path}")
+        print(f"Live record command:  {live_cmd}")
         if est.max_retry_usd > args.spend_cap:
             print("Error: max-retry worst-case spend exceeds --spend-cap.", file=sys.stderr)
             return 1
@@ -543,9 +629,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 scenarios=scenarios,
                 provider=OfflineStubProvider(pricing, stub_specs),
                 tier_models=tier_models,
-                cassette_id=args.cassette_id,
+                cassette_id=cassette_id,
                 source="offline-stubbed",
-                output_path=args.output,
+                output_path=output_path,
                 stub_specs=stub_specs,
                 resume=args.resume,
                 retry_failed=args.retry_failed,
@@ -569,9 +655,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             scenarios=scenarios,
             provider=client,
             tier_models=tier_models,
-            cassette_id=args.cassette_id,
+            cassette_id=cassette_id,
             source="live-gemini-api",
-            output_path=args.output,
+            output_path=output_path,
             stub_specs=stub_specs,
             active_secrets=(api_key,),
             resume=args.resume,
