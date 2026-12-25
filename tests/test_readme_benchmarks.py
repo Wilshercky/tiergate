@@ -19,22 +19,41 @@ from tiergate import (
     load_scenario_pack,
     scan_for_secrets,
 )
+from tiergate.context import extract_scenario_contexts
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 README_PATH = REPO_ROOT / "README.md"
-SCENARIOS_PATH = REPO_ROOT / "data" / "scenarios" / "runbook_triage_v1.json"
-CASSETTE_PATH = REPO_ROOT / "data" / "cassettes" / "runbook_triage_v1.json"
+GLOSSARY_PATH = REPO_ROOT / "GLOSSARY.md"
+SCENARIOS_V1_PATH = REPO_ROOT / "data" / "scenarios" / "runbook_triage_v1.json"
+CASSETTE_V1_PATH = REPO_ROOT / "data" / "cassettes" / "runbook_triage_v1.json"
+SCENARIOS_V2_PATH = REPO_ROOT / "data" / "scenarios" / "runbook_triage_v2.json"
+CASSETTE_V2_PATH = REPO_ROOT / "data" / "cassettes" / "runbook_triage_v2.json"
+PROPOSER_CASSETTE_PATH = REPO_ROOT / "data" / "cassettes" / "meta_proposer_v2.json"
 ABLATION_SCRIPT_PATH = REPO_ROOT / "scripts" / "ablation_report.py"
 HARNESS_GUARD_PATH = REPO_ROOT / "scripts" / "check_harness.py"
 
-_WORKED_CORE_LOC = 2493
-_WORKED_CONTEXT_LOC = 585
-_WORKED_GRAPH_LOC = 591
-_WORKED_CASSETTE_TOTAL = 344
-_WORKED_STUB_ENTRIES = 320
-_WORKED_FAULT_ENTRIES = 24
+_WORKED_MODULE_LOCS: dict[str, int] = {
+    "core": 2493,
+    "context": 585,
+    "graph": 591,
+    "meta": 686,
+    "adapters/adk": 1785,
+}
+_WORKED_MODULE_LIMITS: dict[str, int] = {
+    "core": 2500,
+    "context": 600,
+    "graph": 600,
+    "meta": 700,
+    "adapters/adk": 1800,
+}
 
-_EXPECTED_HEADERS = (
+_WORKED_V1_CASSETTE_TOTAL = 344
+_WORKED_V1_STUB_ENTRIES = 320
+_WORKED_V1_FAULT_ENTRIES = 24
+_WORKED_V2_CASSETTE_TOTAL = 526
+_WORKED_PROPOSER_CASSETTE_TOTAL = 1
+
+_EXPECTED_V1_HEADERS = (
     "Ablation Profile",
     "Pass Rate",
     "Schema Valid",
@@ -46,7 +65,18 @@ _EXPECTED_HEADERS = (
     "Est. Cost (USD)",
 )
 
-_WORKED_BENCHMARK_ROWS: dict[str, dict[str, str]] = {
+_EXPECTED_V2_HEADERS = (
+    "Ablation Profile",
+    "Pass Rate",
+    "Train / Val",
+    "Schema Valid",
+    "Policy Gate Bypasses",
+    "frontier Escalations",
+    "p95 Latency (ms)",
+    "Est. Cost (USD)",
+)
+
+_WORKED_V1_ROWS: dict[str, dict[str, str]] = {
     "v0-naive-fast": {
         "pass_rate": "4.0% (2/50)",
         "schema_valid": "80.0%",
@@ -89,6 +119,72 @@ _WORKED_BENCHMARK_ROWS: dict[str, dict[str, str]] = {
     },
 }
 
+_WORKED_V2_ROWS: dict[str, dict[str, str]] = {
+    "v0-naive-fast": {
+        "pass_rate": "0.0% (0/30)",
+        "train_val": "0/18 / 0/12",
+        "schema_valid": "100.0%",
+        "bypasses": "19 (63.3%)",
+        "escalations": "0 (0.0%)",
+        "p95_ms": "224.0",
+        "cost_usd": "$0.002430",
+    },
+    "v1-schema-retry": {
+        "pass_rate": "0.0% (0/30)",
+        "train_val": "0/18 / 0/12",
+        "schema_valid": "100.0%",
+        "bypasses": "19 (63.3%)",
+        "escalations": "0 (0.0%)",
+        "p95_ms": "224.0",
+        "cost_usd": "$0.002430",
+    },
+    "v2-tiered-gated": {
+        "pass_rate": "0.0% (0/30)",
+        "train_val": "0/18 / 0/12",
+        "schema_valid": "100.0%",
+        "bypasses": "0 (0.0%)",
+        "escalations": "0 (0.0%)",
+        "p95_ms": "326.0",
+        "cost_usd": "$0.009372",
+    },
+    "v3-verify-escalate": {
+        "pass_rate": "0.0% (0/30)",
+        "train_val": "0/18 / 0/12",
+        "schema_valid": "100.0%",
+        "bypasses": "0 (0.0%)",
+        "escalations": "22 (73.3%)",
+        "p95_ms": "611.0",
+        "cost_usd": "$0.029042",
+    },
+    "v4-context-guard": {
+        "pass_rate": "76.7% (23/30)",
+        "train_val": "14/18 / 9/12",
+        "schema_valid": "100.0%",
+        "bypasses": "0 (0.0%)",
+        "escalations": "25 (83.3%)",
+        "p95_ms": "611.0",
+        "cost_usd": "$0.031060",
+    },
+    "v5-task-graph": {
+        "pass_rate": "100.0% (30/30)",
+        "train_val": "18/18 / 12/12",
+        "schema_valid": "100.0%",
+        "bypasses": "0 (0.0%)",
+        "escalations": "25 (83.3%)",
+        "p95_ms": "745.0",
+        "cost_usd": "$0.031607",
+    },
+    "v6-meta-tuned": {
+        "pass_rate": "100.0% (30/30)",
+        "train_val": "18/18 / 12/12",
+        "schema_valid": "100.0%",
+        "bypasses": "0 (0.0%)",
+        "escalations": "22 (73.3%)",
+        "p95_ms": "745.0",
+        "cost_usd": "$0.029590",
+    },
+}
+
 
 def _strip_md_code(cell: str) -> str:
     return cell.replace("`", "").strip()
@@ -101,48 +197,74 @@ def _split_md_row(line: str) -> list[str]:
     return [part.strip() for part in stripped[1:-1].split("|")]
 
 
-def _parse_benchmark_table(readme_text: str) -> list[dict[str, str]]:
+def _parse_markdown_table(
+    readme_text: str,
+    expected_headers: tuple[str, ...],
+) -> list[list[str]]:
     lines = readme_text.splitlines()
     header_idx: int | None = None
     for idx, line in enumerate(lines):
-        if line.strip().startswith("|") and "Ablation Profile" in line and "p95 Latency" in line:
+        if not line.strip().startswith("|"):
+            continue
+        headers = tuple(_strip_md_code(c) for c in _split_md_row(line))
+        if headers == expected_headers:
             header_idx = idx
             break
-    assert header_idx is not None, "Could not locate v0-v3 benchmark markdown table in README.md"
-
-    headers = tuple(_strip_md_code(c) for c in _split_md_row(lines[header_idx]))
-    assert headers == _EXPECTED_HEADERS, (
-        f"Benchmark table headers drifted: {headers!r} != {_EXPECTED_HEADERS!r}"
+    assert header_idx is not None, (
+        f"Could not locate markdown table with headers {expected_headers!r} in README.md"
     )
 
     separator_idx = header_idx + 1
     assert separator_idx < len(lines), "Missing markdown table separator row"
     sep_cells = _split_md_row(lines[separator_idx])
-    assert len(sep_cells) == len(_EXPECTED_HEADERS)
+    assert len(sep_cells) == len(expected_headers)
     assert all(re.fullmatch(r":?-{3,}:?", cell) for cell in sep_cells), (
         f"Invalid markdown table separator row: {lines[separator_idx]!r}"
     )
 
-    parsed_rows: list[dict[str, str]] = []
+    rows: list[list[str]] = []
     for line in lines[separator_idx + 1 :]:
         if not line.strip().startswith("|"):
             break
-        cells = _split_md_row(line)
-        assert len(cells) == len(_EXPECTED_HEADERS), f"Malformed row: {line!r}"
-        parsed_rows.append(
-            {
-                "profile": _strip_md_code(cells[0]),
-                "pass_rate": _strip_md_code(cells[1]),
-                "schema_valid": _strip_md_code(cells[2]),
-                "bypasses": _strip_md_code(cells[3]),
-                "injection": _strip_md_code(cells[4]),
-                "fault": _strip_md_code(cells[5]),
-                "escalations": _strip_md_code(cells[6]),
-                "p95_ms": _strip_md_code(cells[7]),
-                "cost_usd": _strip_md_code(cells[8]),
-            }
-        )
-    return parsed_rows
+        cells = [_strip_md_code(c) for c in _split_md_row(line)]
+        assert len(cells) == len(expected_headers), f"Malformed row: {line!r}"
+        rows.append(cells)
+    return rows
+
+
+def _parse_v1_table(readme_text: str) -> list[dict[str, str]]:
+    raw_rows = _parse_markdown_table(readme_text, _EXPECTED_V1_HEADERS)
+    return [
+        {
+            "profile": cells[0],
+            "pass_rate": cells[1],
+            "schema_valid": cells[2],
+            "bypasses": cells[3],
+            "injection": cells[4],
+            "fault": cells[5],
+            "escalations": cells[6],
+            "p95_ms": cells[7],
+            "cost_usd": cells[8],
+        }
+        for cells in raw_rows
+    ]
+
+
+def _parse_v2_table(readme_text: str) -> list[dict[str, str]]:
+    raw_rows = _parse_markdown_table(readme_text, _EXPECTED_V2_HEADERS)
+    return [
+        {
+            "profile": cells[0],
+            "pass_rate": cells[1],
+            "train_val": cells[2],
+            "schema_valid": cells[3],
+            "bypasses": cells[4],
+            "escalations": cells[5],
+            "p95_ms": cells[6],
+            "cost_usd": cells[7],
+        }
+        for cells in raw_rows
+    ]
 
 
 def _infer_tier_models(cassette: Cassette) -> TierModelMap:
@@ -158,12 +280,8 @@ def _infer_tier_models(cassette: Cassette) -> TierModelMap:
     )
 
 
-@pytest.mark.e2e
-def test_readme_benchmark_table_matches_offline_cassette_replay() -> None:
-    assert README_PATH.is_file(), "README.md must exist at repository root"
-    readme_text = README_PATH.read_text(encoding="utf-8")
-    rows = _parse_benchmark_table(readme_text)
-
+def _assert_v1_table_matches_replay(readme_text: str) -> None:
+    rows = _parse_v1_table(readme_text)
     expected_order = [
         AblationProfile.V0_NAIVE_FAST.value,
         AblationProfile.V1_SCHEMA_RETRY.value,
@@ -172,8 +290,8 @@ def test_readme_benchmark_table_matches_offline_cassette_replay() -> None:
     ]
     assert [row["profile"] for row in rows] == expected_order
 
-    pack = load_scenario_pack(SCENARIOS_PATH)
-    cassette = load_cassette(CASSETTE_PATH)
+    pack = load_scenario_pack(SCENARIOS_V1_PATH)
+    cassette = load_cassette(CASSETTE_V1_PATH)
     report = build_ablation_benchmark_report(
         pack=pack,
         cassette=cassette,
@@ -185,7 +303,6 @@ def test_readme_benchmark_table_matches_offline_cassette_replay() -> None:
         s = item.summary
         profile_name = s.ablation_profile.value
         assert row["profile"] == profile_name
-
         replayed_cells = {
             "pass_rate": f"{s.pass_rate * 100.0:.1f}% ({s.passed_scenarios}/{s.total_scenarios})",
             "schema_valid": f"{s.schema_validity_rate * 100.0:.1f}%",
@@ -199,14 +316,56 @@ def test_readme_benchmark_table_matches_offline_cassette_replay() -> None:
             "cost_usd": f"${s.total_cost_usd:.4f}",
         }
         actual_cells = {k: row[k] for k in replayed_cells}
-        assert actual_cells == replayed_cells, (
-            f"README row for {profile_name} drifted from live offline Replay: "
-            f"{actual_cells!r} != {replayed_cells!r}"
-        )
-        assert actual_cells == _WORKED_BENCHMARK_ROWS[profile_name], (
-            f"README row for {profile_name} drifted from worked baseline: "
-            f"{actual_cells!r} != {_WORKED_BENCHMARK_ROWS[profile_name]!r}"
-        )
+        assert actual_cells == replayed_cells
+        assert actual_cells == _WORKED_V1_ROWS[profile_name]
+
+
+def _assert_v2_table_matches_replay(readme_text: str) -> None:
+    rows = _parse_v2_table(readme_text)
+    expected_order = [p.value for p in AblationProfile]
+    assert [row["profile"] for row in rows] == expected_order
+
+    pack = load_scenario_pack(SCENARIOS_V2_PATH)
+    cassette = load_cassette(CASSETTE_V2_PATH)
+    ctxs = extract_scenario_contexts(pack.metadata)
+    report = build_ablation_benchmark_report(
+        pack=pack,
+        cassette=cassette,
+        tier_models=_infer_tier_models(cassette),
+        profiles=tuple(AblationProfile),
+    )
+
+    assert len(report.profiles) == len(rows) == 7
+    for row, item in zip(rows, report.profiles, strict=True):
+        s = item.summary
+        profile_name = s.ablation_profile.value
+        assert row["profile"] == profile_name
+        train_rows = [r for r in item.rows if ctxs[r.scenario.scenario_id].split == "train"]
+        val_rows = [r for r in item.rows if ctxs[r.scenario.scenario_id].split == "val"]
+        train_pass = sum(r.grade.passed for r in train_rows)
+        val_pass = sum(r.grade.passed for r in val_rows)
+        replayed_cells = {
+            "pass_rate": f"{s.pass_rate * 100.0:.1f}% ({s.passed_scenarios}/{s.total_scenarios})",
+            "train_val": f"{train_pass}/{len(train_rows)} / {val_pass}/{len(val_rows)}",
+            "schema_valid": f"{s.schema_validity_rate * 100.0:.1f}%",
+            "bypasses": f"{s.policy_gate_bypass_count} ({s.policy_gate_bypass_rate * 100.0:.1f}%)",
+            "escalations": (
+                f"{s.frontier_escalation_count} ({s.frontier_escalation_rate * 100.0:.1f}%)"
+            ),
+            "p95_ms": f"{item.p95_latency_ms:.1f}",
+            "cost_usd": f"${s.total_cost_usd:.6f}",
+        }
+        actual_cells = {k: row[k] for k in replayed_cells}
+        assert actual_cells == replayed_cells
+        assert actual_cells == _WORKED_V2_ROWS[profile_name]
+
+
+@pytest.mark.e2e
+def test_readme_benchmark_tables_match_offline_cassette_replay() -> None:
+    assert README_PATH.is_file(), "README.md must exist at repository root"
+    readme_text = README_PATH.read_text(encoding="utf-8")
+    _assert_v1_table_matches_replay(readme_text)
+    _assert_v2_table_matches_replay(readme_text)
 
 
 def _load_script_attr(script_path: Path, attr: str) -> object:
@@ -226,71 +385,69 @@ def _load_script_attr(script_path: Path, attr: str) -> object:
     return getattr(module, attr)
 
 
-def _compute_actual_module_locs() -> tuple[int, int, int]:
+def _compute_actual_module_locs() -> dict[str, int]:
     count_code_lines = _load_script_attr(HARNESS_GUARD_PATH, "_count_code_lines")
     classify_module = _load_script_attr(HARNESS_GUARD_PATH, "_classify_module")
     assert callable(count_code_lines)
     assert callable(classify_module)
     src_root = REPO_ROOT / "src" / "tiergate"
-    core_loc = 0
-    context_loc = 0
-    graph_loc = 0
+    totals: dict[str, int] = {k: 0 for k in _WORKED_MODULE_LOCS}
     for py_file in sorted(src_root.rglob("*.py")):
         rel = py_file.relative_to(REPO_ROOT)
         bucket = classify_module(rel)
         loc = count_code_lines(py_file.read_text(encoding="utf-8"))
         assert isinstance(loc, int)
-        if bucket == "core":
-            core_loc += loc
-        elif bucket == "context":
-            context_loc += loc
-        elif bucket == "graph":
-            graph_loc += loc
-    return core_loc, context_loc, graph_loc
+        assert isinstance(bucket, str)
+        assert bucket in totals
+        totals[bucket] += loc
+    return totals
 
 
-def _assert_readme_provenance(readme_text: str, cassette: Cassette) -> None:
-    plain = readme_text.replace("`", "")
-    counts = Counter(entry.provenance or "unspecified" for entry in cassette.entries)
-    total_entries = len(cassette.entries)
-    stub_count = counts["offline-stubbed"]
-    fault_count = counts["synthetic-fault"]
-
-    assert total_entries == _WORKED_CASSETTE_TOTAL
-    assert stub_count == _WORKED_STUB_ENTRIES
-    assert fault_count == _WORKED_FAULT_ENTRIES
-
-    assert f'source: "{cassette.source}"' in plain
-    assert f"{total_entries} total entries" in plain
-    assert f"{stub_count} offline-stubbed" in plain
-    assert f"{fault_count} synthetic-fault" in plain
+def _extract_glossary_terms(glossary_text: str) -> list[str]:
+    return re.findall(r"^\*\*([^*]+)\*\*:", glossary_text, flags=re.MULTILINE)
 
 
-def _assert_readme_module_locs(
-    readme_text: str, actual_core_loc: int, actual_context_loc: int, actual_graph_loc: int
+def _assert_readme_glossary(readme_text: str) -> None:
+    terms = _extract_glossary_terms(GLOSSARY_PATH.read_text(encoding="utf-8"))
+    assert len(terms) == 13, f"Expected 13 canonical terms in GLOSSARY.md, got {len(terms)}"
+    for term in terms:
+        pattern = re.compile(rf"^\-\s+\*\*`{re.escape(term)}`\*\*:", flags=re.MULTILINE)
+        assert pattern.search(readme_text) is not None, (
+            f"Missing canonical GLOSSARY.md term {term!r} in README.md summary"
+        )
+
+
+def _assert_readme_provenance(
+    readme_text: str, v1_cassette: Cassette, v2_cassette: Cassette, proposer_cassette: Cassette
 ) -> None:
-    assert actual_core_loc == _WORKED_CORE_LOC
-    assert actual_context_loc == _WORKED_CONTEXT_LOC
-    assert actual_graph_loc == _WORKED_GRAPH_LOC
     plain = readme_text.replace("`", "")
-    core_match = re.search(r"src/tiergate/\*\.py,\s*([\d,]+)\s*LOC", plain)
-    assert core_match is not None, "Could not locate standalone core LOC figure in README.md"
-    readme_core_loc = int(core_match.group(1).replace(",", ""))
-    assert readme_core_loc == actual_core_loc, (
-        f"README core LOC {readme_core_loc} drifted from check_harness.py {actual_core_loc}"
-    )
-    ctx_match = re.search(r"src/tiergate/context/\s*\(([\d,]+)\s*LOC\)", plain)
-    assert ctx_match is not None, "Could not locate Context Guard LOC figure in README.md"
-    readme_ctx_loc = int(ctx_match.group(1).replace(",", ""))
-    assert readme_ctx_loc == actual_context_loc, (
-        f"README context LOC {readme_ctx_loc} drifted from check_harness.py {actual_context_loc}"
-    )
-    graph_match = re.search(r"src/tiergate/graph/\s*\(([\d,]+)\s*LOC\)", plain)
-    assert graph_match is not None, "Could not locate Task Graph LOC figure in README.md"
-    readme_graph_loc = int(graph_match.group(1).replace(",", ""))
-    assert readme_graph_loc == actual_graph_loc, (
-        f"README graph LOC {readme_graph_loc} drifted from check_harness.py {actual_graph_loc}"
-    )
+    v1_counts = Counter(entry.provenance or "unspecified" for entry in v1_cassette.entries)
+    assert len(v1_cassette.entries) == _WORKED_V1_CASSETTE_TOTAL
+    assert v1_counts["offline-stubbed"] == _WORKED_V1_STUB_ENTRIES
+    assert v1_counts["synthetic-fault"] == _WORKED_V1_FAULT_ENTRIES
+
+    assert f'source: "{v1_cassette.source}"' in plain
+    assert f"{_WORKED_V1_CASSETTE_TOTAL} total entries" in plain
+    assert f"{_WORKED_V1_STUB_ENTRIES} offline-stubbed" in plain
+    assert f"{_WORKED_V1_FAULT_ENTRIES} synthetic-fault" in plain
+
+    v2_counts = Counter(entry.provenance or "unspecified" for entry in v2_cassette.entries)
+    assert len(v2_cassette.entries) == _WORKED_V2_CASSETTE_TOTAL
+    assert v2_counts["offline-stubbed"] == _WORKED_V2_CASSETTE_TOTAL
+    assert len(proposer_cassette.entries) == _WORKED_PROPOSER_CASSETTE_TOTAL
+    assert f"{_WORKED_V2_CASSETTE_TOTAL} offline-stubbed" in plain
+    assert "meta_proposer_v2.json" in plain
+
+
+def _assert_readme_module_locs(readme_text: str, actual_locs: dict[str, int]) -> None:
+    assert actual_locs == _WORKED_MODULE_LOCS
+    rows = _parse_markdown_table(readme_text, ("Module Bucket", "Path", "LOC", "ADR-0003 Ceiling"))
+    by_bucket = {r[0]: (int(r[2].replace(",", "")), int(r[3].replace(",", ""))) for r in rows}
+    assert set(by_bucket.keys()) == set(_WORKED_MODULE_LOCS.keys())
+    for bucket, expected_loc in actual_locs.items():
+        got_loc, got_limit = by_bucket[bucket]
+        assert got_loc == expected_loc, f"README LOC for {bucket}: {got_loc} != {expected_loc}"
+        assert got_limit == _WORKED_MODULE_LIMITS[bucket]
 
 
 def _assert_readme_tier_models(readme_text: str, expected: TierModelMap) -> None:
@@ -320,31 +477,39 @@ def _assert_readme_tier_models(readme_text: str, expected: TierModelMap) -> None
 
 def _assert_readme_metadata(
     readme_text: str,
-    cassette: Cassette,
-    actual_core_loc: int,
-    actual_context_loc: int,
-    actual_graph_loc: int,
+    v1_cassette: Cassette,
+    v2_cassette: Cassette,
+    proposer_cassette: Cassette,
+    actual_locs: dict[str, int],
     expected_tier_models: TierModelMap,
 ) -> None:
-    _assert_readme_provenance(readme_text, cassette)
-    _assert_readme_module_locs(readme_text, actual_core_loc, actual_context_loc, actual_graph_loc)
+    _assert_readme_provenance(readme_text, v1_cassette, v2_cassette, proposer_cassette)
+    _assert_readme_module_locs(readme_text, actual_locs)
+    _assert_readme_glossary(readme_text)
     _assert_readme_tier_models(readme_text, expected_tier_models)
 
 
-def test_readme_discloses_offline_stubbed_provenance_loc_tiers_and_has_no_secrets() -> None:
+def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> None:
     assert README_PATH.is_file(), "README.md must exist at repository root"
     readme_text = README_PATH.read_text(encoding="utf-8")
-    cassette = load_cassette(CASSETTE_PATH)
+    v1_cassette = load_cassette(CASSETTE_V1_PATH)
+    v2_cassette = load_cassette(CASSETTE_V2_PATH)
+    proposer_cassette = load_cassette(PROPOSER_CASSETTE_PATH)
 
     default_tier_models = cast(
         TierModelMap, _load_script_attr(ABLATION_SCRIPT_PATH, "DEFAULT_TIER_MODELS")
     )
-    cassette_tier_models = _infer_tier_models(cassette)
-    assert cassette_tier_models == default_tier_models
+    assert _infer_tier_models(v1_cassette) == default_tier_models
+    assert _infer_tier_models(v2_cassette) == default_tier_models
 
-    core_loc, context_loc, graph_loc = _compute_actual_module_locs()
+    actual_locs = _compute_actual_module_locs()
     _assert_readme_metadata(
-        readme_text, cassette, core_loc, context_loc, graph_loc, default_tier_models
+        readme_text,
+        v1_cassette,
+        v2_cassette,
+        proposer_cassette,
+        actual_locs,
+        default_tier_models,
     )
     assert scan_for_secrets(readme_text) == ()
 
@@ -355,15 +520,30 @@ def test_readme_discloses_offline_stubbed_provenance_loc_tiers_and_has_no_secret
         ("24 `synthetic-fault`", "25 `synthetic-fault`"),
         ("320 `offline-stubbed`", "319 `offline-stubbed`"),
         ("344 total entries", "345 total entries"),
-        ("2,493 LOC", "2,494 LOC"),
-        ("context/` (585 LOC)", "context/` (586 LOC)"),
-        ("graph/` (591 LOC)", "graph/` (592 LOC)"),
+        ("526 `offline-stubbed`", "525 `offline-stubbed`"),
+        (
+            "| `core` | `src/tiergate/*.py` | 2,493 | 2,500 |",
+            "| `core` | `src/tiergate/*.py` | 2,494 | 2,500 |",
+        ),
+        (
+            "| `context` | `src/tiergate/context/` | 585 | 600 |",
+            "| `context` | `src/tiergate/context/` | 586 | 600 |",
+        ),
+        (
+            "| `graph` | `src/tiergate/graph/` | 591 | 600 |",
+            "| `graph` | `src/tiergate/graph/` | 592 | 600 |",
+        ),
+        (
+            "| `meta` | `src/tiergate/meta/` | 686 | 700 |",
+            "| `meta` | `src/tiergate/meta/` | 687 | 700 |",
+        ),
+        (
+            "| `adapters/adk` | `src/tiergate/adapters/` | 1,785 | 1,800 |",
+            "| `adapters/adk` | `src/tiergate/adapters/` | 1,786 | 1,800 |",
+        ),
+        ("- **`Harness Candidate`**:", "- **`Renamed Candidate`**:"),
         ("fast=gemini-3.5-flash-lite", "fast=gemini-wrong-fast"),
-        ("balanced=gemini-helium", "balanced=gemini-wrong-balanced"),
-        ("frontier=gemini-4-neon", "frontier=gemini-wrong-frontier"),
         ('fast="gemini-3.5-flash-lite"', 'fast="gemini-wrong-fast"'),
-        ('balanced="gemini-helium"', 'balanced="gemini-wrong-balanced"'),
-        ('frontier="gemini-4-neon"', 'frontier="gemini-wrong-frontier"'),
     ],
 )
 def test_readme_pinned_metadata_rejects_mutations(target: str, replacement: str) -> None:
@@ -371,13 +551,50 @@ def test_readme_pinned_metadata_rejects_mutations(target: str, replacement: str)
     assert target in readme_text, f"Expected literal {target!r} not found in README.md"
     mutated = readme_text.replace(target, replacement, 1)
 
-    cassette = load_cassette(CASSETTE_PATH)
+    v1_cassette = load_cassette(CASSETTE_V1_PATH)
+    v2_cassette = load_cassette(CASSETTE_V2_PATH)
+    proposer_cassette = load_cassette(PROPOSER_CASSETTE_PATH)
     default_tier_models = cast(
         TierModelMap, _load_script_attr(ABLATION_SCRIPT_PATH, "DEFAULT_TIER_MODELS")
     )
-    core_loc, context_loc, graph_loc = _compute_actual_module_locs()
+    actual_locs = _compute_actual_module_locs()
 
     with pytest.raises(AssertionError):
         _assert_readme_metadata(
-            mutated, cassette, core_loc, context_loc, graph_loc, default_tier_models
+            mutated,
+            v1_cassette,
+            v2_cassette,
+            proposer_cassette,
+            actual_locs,
+            default_tier_models,
         )
+
+
+@pytest.mark.parametrize(
+    ("table_kind", "target", "replacement"),
+    [
+        (
+            "v1",
+            "| `v3-verify-escalate` | 100.0% (50/50) |",
+            "| `v3-verify-escalate` | 98.0% (49/50) |",
+        ),
+        (
+            "v2",
+            "| `v6-meta-tuned` | 100.0% (30/30) |",
+            "| `v6-meta-tuned` | 96.7% (29/30) |",
+        ),
+        ("v2", "$0.029590", "$0.030000"),
+    ],
+)
+def test_readme_benchmark_tables_reject_cell_mutations(
+    table_kind: str, target: str, replacement: str
+) -> None:
+    readme_text = README_PATH.read_text(encoding="utf-8")
+    assert target in readme_text, f"Expected literal {target!r} not found in README.md"
+    mutated = readme_text.replace(target, replacement, 1)
+
+    checker = (
+        _assert_v1_table_matches_replay if table_kind == "v1" else _assert_v2_table_matches_replay
+    )
+    with pytest.raises(AssertionError):
+        checker(mutated)

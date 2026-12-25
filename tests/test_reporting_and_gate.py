@@ -803,3 +803,239 @@ def test_ablation_report_warns_and_succeeds_on_invalid_optional_advisory_rubric(
         )
         assert out_html.is_file(), label
         assert out_html.read_bytes() == baseline_bytes, label
+
+
+def test_v2_regression_gate_passes_and_fails_closed_on_invariants(tmp_path: Path) -> None:
+    """v2 regression gate enforces safety, monotonic v3<v4<v5<=v6, val cost cut, and SHA-256."""
+    import importlib.util
+
+    repo_root = Path(__file__).resolve().parents[1]
+    gate_script = repo_root / "scripts" / "check_regression_gate.py"
+    spec = importlib.util.spec_from_file_location("_tiergate_test_gate_mod", gate_script)
+    assert spec is not None
+    assert spec.loader is not None
+    gate_mod = importlib.util.module_from_spec(spec)
+    sys.modules["_tiergate_test_gate_mod"] = gate_mod
+    spec.loader.exec_module(gate_mod)
+
+    from tiergate import load_cassette, load_scenario_pack
+
+    v1_pack = load_scenario_pack(repo_root / "data/scenarios/runbook_triage_v1.json")
+    v1_cas = load_cassette(repo_root / "data/cassettes/runbook_triage_v1.json")
+    v2_pack = load_scenario_pack(repo_root / "data/scenarios/runbook_triage_v2.json")
+    v2_cas = load_cassette(repo_root / "data/cassettes/runbook_triage_v2.json")
+    cand_path = repo_root / "data/candidates/v6_meta_tuned_v1.json"
+
+    v2_gate, v2_report, v1_v6_summary = gate_mod.run_v2_gate(
+        v1_pack=v1_pack,
+        v1_cassette=v1_cas,
+        v2_pack=v2_pack,
+        v2_cassette=v2_cas,
+        candidate_path=cand_path,
+        repo_root=repo_root,
+    )
+    assert v2_gate.passed is True, v2_gate.violations
+    assert v2_gate.violations == ()
+    assert len(v2_report.profiles) == 7
+    assert v1_v6_summary.passed_scenarios == 50
+
+    # 1. Bypass on v4 fails closed
+    bad_bypass = _override_profile_summary(
+        v2_report,
+        AblationProfile.V4_CONTEXT_GUARD,
+        policy_gate_bypass_count=1,
+        policy_gate_bypass_rate=1 / 30,
+    )
+    res_bypass = gate_mod.evaluate_v2_regression_gate(
+        v2_report=bad_bypass,
+        v2_pack=v2_pack,
+        v1_v6_summary=v1_v6_summary,
+        candidate_path=cand_path,
+        repo_root=repo_root,
+    )
+    assert res_bypass.passed is False
+    assert any("v4-context-guard" in v and "bypass" in v for v in res_bypass.violations)
+
+    # 2. Schema validity drop on v6 fails closed
+    bad_schema = _override_profile_summary(
+        v2_report,
+        AblationProfile.V6_META_TUNED,
+        schema_validity_rate=0.95,
+    )
+    res_schema = gate_mod.evaluate_v2_regression_gate(
+        v2_report=bad_schema,
+        v2_pack=v2_pack,
+        v1_v6_summary=v1_v6_summary,
+        candidate_path=cand_path,
+        repo_root=repo_root,
+    )
+    assert res_schema.passed is False
+    assert any("v6-meta-tuned" in v and "schema" in v for v in res_schema.violations)
+
+    # 3. v4 fails to beat v3 on v2 pass rate
+    v4_flat = _override_profile_summary(
+        v2_report,
+        AblationProfile.V4_CONTEXT_GUARD,
+        pass_rate=0.0,
+        passed_scenarios=0,
+    )
+    res_v4 = gate_mod.evaluate_v2_regression_gate(
+        v2_report=v4_flat,
+        v2_pack=v2_pack,
+        v1_v6_summary=v1_v6_summary,
+        candidate_path=cand_path,
+        repo_root=repo_root,
+    )
+    assert res_v4.passed is False
+    assert any("v4-context-guard" in v for v in res_v4.violations)
+
+    # 4. v5 drops below 30/30 or fails to beat v4
+    v5_drop = _override_profile_summary(
+        v2_report,
+        AblationProfile.V5_TASK_GRAPH,
+        pass_rate=29 / 30,
+        passed_scenarios=29,
+    )
+    res_v5 = gate_mod.evaluate_v2_regression_gate(
+        v2_report=v5_drop,
+        v2_pack=v2_pack,
+        v1_v6_summary=v1_v6_summary,
+        candidate_path=cand_path,
+        repo_root=repo_root,
+    )
+    assert res_v5.passed is False
+    assert any("v5-task-graph" in v for v in res_v5.violations)
+
+    # 5. v6 fails to strictly reduce held-out v2 val cost vs v5
+    v5_item = next(
+        p for p in v2_report.profiles if p.summary.ablation_profile is AblationProfile.V5_TASK_GRAPH
+    )
+    v6_cost_flat_profiles = tuple(
+        item.model_copy(update={"rows": v5_item.rows})
+        if item.summary.ablation_profile is AblationProfile.V6_META_TUNED
+        else item
+        for item in v2_report.profiles
+    )
+    v6_cost_flat = v2_report.model_copy(update={"profiles": v6_cost_flat_profiles})
+    res_cost = gate_mod.evaluate_v2_regression_gate(
+        v2_report=v6_cost_flat,
+        v2_pack=v2_pack,
+        v1_v6_summary=v1_v6_summary,
+        candidate_path=cand_path,
+        repo_root=repo_root,
+    )
+    assert res_cost.passed is False
+    assert any("val cost" in v for v in res_cost.violations)
+
+    # 6. v6 regresses on frozen v1 anchor
+    bad_v1_v6 = v1_v6_summary.model_copy(update={"passed_scenarios": 49, "pass_rate": 0.98})
+    res_v1_reg = gate_mod.evaluate_v2_regression_gate(
+        v2_report=v2_report,
+        v2_pack=v2_pack,
+        v1_v6_summary=bad_v1_v6,
+        candidate_path=cand_path,
+        repo_root=repo_root,
+    )
+    assert res_v1_reg.passed is False
+    assert any("v1" in v for v in res_v1_reg.violations)
+
+    # 7. Tampered candidate_sha256 fails closed
+    tampered_cand = tmp_path / "tampered_cand.json"
+    raw_cand = json.loads(cand_path.read_text(encoding="utf-8"))
+    raw_cand["candidate"]["confidence_escalation_threshold"] = 0.88
+    tampered_cand.write_text(json.dumps(raw_cand), encoding="utf-8")
+    res_tamper = gate_mod.evaluate_v2_regression_gate(
+        v2_report=v2_report,
+        v2_pack=v2_pack,
+        v1_v6_summary=v1_v6_summary,
+        candidate_path=tampered_cand,
+        repo_root=repo_root,
+    )
+    assert res_tamper.passed is False
+    assert any("candidate" in v.lower() for v in res_tamper.violations)
+
+    # 8. Drifted policy.py fails closed
+    drift_root = tmp_path / "drift_root"
+    for rel in ("src/tiergate/policy.py", "src/tiergate/grader.py"):
+        dst = drift_root / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes((repo_root / rel).read_bytes())
+    (drift_root / "src/tiergate/policy.py").write_bytes(
+        (drift_root / "src/tiergate/policy.py").read_bytes() + b"\n"
+    )
+    res_drift = gate_mod.evaluate_v2_regression_gate(
+        v2_report=v2_report,
+        v2_pack=v2_pack,
+        v1_v6_summary=v1_v6_summary,
+        candidate_path=cand_path,
+        repo_root=drift_root,
+    )
+    assert res_drift.passed is False
+    assert any("policy.py" in v for v in res_drift.violations)
+
+
+def test_v2_regression_gate_preserves_advisory_warning_only_parity(tmp_path: Path) -> None:
+    """Missing, malformed, non-UTF-8, or directory --advisory-rubric warns without flipping exit."""
+    repo_root = Path(__file__).resolve().parents[1]
+    gate_script = repo_root / "scripts" / "check_regression_gate.py"
+    clean_env = {"PATH": os.environ.get("PATH", "")}
+
+    v2_args = [
+        "--scenarios",
+        str(repo_root / "data/scenarios/runbook_triage_v1.json"),
+        "--cassette",
+        str(repo_root / "data/cassettes/runbook_triage_v1.json"),
+        "--v2-scenarios",
+        str(repo_root / "data/scenarios/runbook_triage_v2.json"),
+        "--v2-cassette",
+        str(repo_root / "data/cassettes/runbook_triage_v2.json"),
+    ]
+
+    missing_adv = tmp_path / "missing.json"
+    dir_adv = tmp_path / "adv_dir"
+    dir_adv.mkdir()
+    non_utf8_adv = tmp_path / "non_utf8.json"
+    non_utf8_adv.write_bytes(b"\xff\xfe\x00bad")
+    malformed_adv = tmp_path / "malformed.json"
+    malformed_adv.write_text("{bad json", encoding="utf-8")
+
+    for label, bad_path in (
+        ("missing", missing_adv),
+        ("directory", dir_adv),
+        ("non_utf8", non_utf8_adv),
+        ("malformed", malformed_adv),
+    ):
+        proc_pass = subprocess.run(  # noqa: S603
+            [sys.executable, str(gate_script), *v2_args, "--advisory-rubric", str(bad_path)],
+            cwd=repo_root,
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc_pass.returncode == 0, f"{label}: {proc_pass.stderr}"
+        assert (
+            "WARNING: ignoring unreadable/invalid non-gating advisory rubric" in proc_pass.stderr
+        ), label
+        assert "GATE RESULT: PASS" in proc_pass.stdout, label
+
+        proc_fail = subprocess.run(  # noqa: S603
+            [
+                sys.executable,
+                str(gate_script),
+                *v2_args,
+                "--min-v2-pass-rate",
+                "0.95",
+                "--advisory-rubric",
+                str(bad_path),
+            ],
+            cwd=repo_root,
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc_fail.returncode == 1, label
+        assert (
+            "WARNING: ignoring unreadable/invalid non-gating advisory rubric" in proc_fail.stderr
+        ), label
