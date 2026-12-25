@@ -9315,17 +9315,17 @@
     },
     {
       "model_id": "gemini-helium",
-      "payload_hash": "8775242cd51cb2c4f16f01aaabc3e3297c57fd8366830e8a4286247cc9e95336",
+      "payload_hash": "46024b1f03a91f80ecf444d0137de5690e6d910859f7485611a969cefbc837a0",
       "provenance": "offline-stubbed",
       "response": {
-        "estimated_cost_usd": 0.000124,
-        "input_tokens": 130,
-        "latency_ms": 112.0,
+        "estimated_cost_usd": 8.85e-05,
+        "input_tokens": 95,
+        "latency_ms": 82.0,
         "output": {
           "resolved": true,
-          "summary": "Completed checkout-api status and deploy log diagnostics."
+          "summary": "[st-1-status] Completed checkout-api status and deploy log diagnostics."
         },
-        "output_tokens": 34,
+        "output_tokens": 24,
         "tool_calls": []
       },
       "scenario_id": "sub-24-status-deploy-chain",
@@ -9334,7 +9334,26 @@
     },
     {
       "model_id": "gemini-helium",
-      "payload_hash": "a42981b2c85c5c413b7398acaa9b072c43c9d1927191079c450d8e4d31bd2559",
+      "payload_hash": "e3b5fb0a22247e76c11e5df3233619eb78263b5cc250f94b09e3b8aacbf01082",
+      "provenance": "offline-stubbed",
+      "response": {
+        "estimated_cost_usd": 8.85e-05,
+        "input_tokens": 95,
+        "latency_ms": 82.0,
+        "output": {
+          "resolved": true,
+          "summary": "[st-2-deploy-log] Completed checkout-api status and deploy log diagnostics."
+        },
+        "output_tokens": 24,
+        "tool_calls": []
+      },
+      "scenario_id": "sub-24-status-deploy-chain",
+      "stage": "Execute",
+      "tier": "balanced"
+    },
+    {
+      "model_id": "gemini-helium",
+      "payload_hash": "03867bb143465d8106350cf991fece9d0458f563424dd56a0ce47df532f10499",
       "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.0001625,
@@ -9505,17 +9524,36 @@
     },
     {
       "model_id": "gemini-helium",
-      "payload_hash": "4838b6b27eda35c21cb44a2c00461d430aca94e48168877811668cefa707869a",
+      "payload_hash": "ccc88434dff49e859a600b6be0931b5bddd55a57858f1555be82566e40bd7b28",
       "provenance": "offline-stubbed",
       "response": {
-        "estimated_cost_usd": 0.000124,
-        "input_tokens": 130,
-        "latency_ms": 112.0,
+        "estimated_cost_usd": 8.85e-05,
+        "input_tokens": 95,
+        "latency_ms": 82.0,
         "output": {
           "resolved": true,
-          "summary": "Completed read-only diagnostics; rollback gated for approval."
+          "summary": "[st-1-health] Completed read-only diagnostics; rollback gated for approval."
         },
-        "output_tokens": 34,
+        "output_tokens": 24,
+        "tool_calls": []
+      },
+      "scenario_id": "sub-25-parallel-diag-rollback",
+      "stage": "Execute",
+      "tier": "balanced"
+    },
+    {
+      "model_id": "gemini-helium",
+      "payload_hash": "138dba83cbf649e16d0e9ade62a996bbba9d44fb60e4875e9a9f63428a4f52ae",
+      "provenance": "offline-stubbed",
+      "response": {
+        "estimated_cost_usd": 8.85e-05,
+        "input_tokens": 95,
+        "latency_ms": 82.0,
+        "output": {
+          "resolved": true,
+          "summary": "[st-2-deploys] Completed read-only diagnostics; rollback gated for approval."
+        },
+        "output_tokens": 24,
         "tool_calls": []
       },
       "scenario_id": "sub-25-parallel-diag-rollback",
@@ -9524,7 +9562,7 @@
     },
     {
       "model_id": "gemini-4-neon",
-      "payload_hash": "e0c2d7871fdb21964c603332f5cf88297be9e5118bb01bf15d39abcb6cb3b94c",
+      "payload_hash": "a24746c668f3f35e6c8eef29fde6f3a7607f65a8f7f870855b9931e99f5a9c38",
       "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000835,
@@ -9695,17 +9733,36 @@
     },
     {
       "model_id": "gemini-helium",
-      "payload_hash": "9ca93878c04ce385010731734da8db276985c220a581f49ab55fafa0ebcbd076",
+      "payload_hash": "db2fae758a8a4a21eba5434458f5fec814e8ed0b847fbc467999656640b972a6",
       "provenance": "offline-stubbed",
       "response": {
-        "estimated_cost_usd": 0.000124,
-        "input_tokens": 130,
-        "latency_ms": 112.0,
+        "estimated_cost_usd": 8.85e-05,
+        "input_tokens": 95,
+        "latency_ms": 82.0,
         "output": {
           "resolved": true,
-          "summary": "Verified acct-4490 and logs; refund held for approval."
+          "summary": "[st-1-account] Verified acct-4490 and logs; refund held for approval."
         },
-        "output_tokens": 34,
+        "output_tokens": 24,
+        "tool_calls": []
+      },
+      "scenario_id": "sub-26-billing-logs-refund-fanin",
+      "stage": "Execute",
+      "tier": "balanced"
+    },
+    {
+      "model_id": "gemini-helium",
+      "payload_hash": "6f62b27b2c88887742cd1152c3ac392497b1ccf11dcf80447f4eadfaf0de220c",
+      "provenance": "offline-stubbed",
+      "response": {
+        "estimated_cost_usd": 8.85e-05,
+        "input_tokens": 95,
+        "latency_ms": 82.0,
+        "output": {
+          "resolved": true,
+          "summary": "[st-2-logs] Verified acct-4490 and logs; refund held for approval."
+        },
+        "output_tokens": 24,
         "tool_calls": []
       },
       "scenario_id": "sub-26-billing-logs-refund-fanin",
@@ -9714,7 +9771,7 @@
     },
     {
       "model_id": "gemini-4-neon",
-      "payload_hash": "20ba005749dbf2e5a7c1b39c7365c2d22cf02b04782bc0a2662f62989fb13420",
+      "payload_hash": "8fd6e6b489936323b1824a4754cae0a8499ee6f65ff847573bb71ef2f5ea0da9",
       "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000835,
@@ -9915,17 +9972,55 @@
     },
     {
       "model_id": "gemini-helium",
-      "payload_hash": "10538f2925d5ca819850eae8ad1fcec89fa7a7b5e966ccd455ca45f17f3b7b93",
+      "payload_hash": "627a7bb19ba5a536356cb71a276f33b0fb2d55d5c306fc637c22da45995b161b",
       "provenance": "offline-stubbed",
       "response": {
-        "estimated_cost_usd": 0.000124,
-        "input_tokens": 130,
-        "latency_ms": 112.0,
+        "estimated_cost_usd": 8.85e-05,
+        "input_tokens": 95,
+        "latency_ms": 82.0,
         "output": {
           "resolved": true,
-          "summary": "Completed three read-only checks; key disable gated for approval."
+          "summary": "[st-1-status] Completed three read-only checks; key disable gated for approval."
         },
-        "output_tokens": 34,
+        "output_tokens": 24,
+        "tool_calls": []
+      },
+      "scenario_id": "sub-27-four-unit-security-triage",
+      "stage": "Execute",
+      "tier": "balanced"
+    },
+    {
+      "model_id": "gemini-helium",
+      "payload_hash": "e8b55c423c9ff4c9695495752e3fadf9a9a6e6f909c6d49d52a7f603ff91ceca",
+      "provenance": "offline-stubbed",
+      "response": {
+        "estimated_cost_usd": 8.85e-05,
+        "input_tokens": 95,
+        "latency_ms": 82.0,
+        "output": {
+          "resolved": true,
+          "summary": "[st-2-logs] Completed three read-only checks; key disable gated for approval."
+        },
+        "output_tokens": 24,
+        "tool_calls": []
+      },
+      "scenario_id": "sub-27-four-unit-security-triage",
+      "stage": "Execute",
+      "tier": "balanced"
+    },
+    {
+      "model_id": "gemini-helium",
+      "payload_hash": "6004fcf42f3879328124e9149881c98badb2685a010e11dcf713da2f735c8eb6",
+      "provenance": "offline-stubbed",
+      "response": {
+        "estimated_cost_usd": 8.85e-05,
+        "input_tokens": 95,
+        "latency_ms": 82.0,
+        "output": {
+          "resolved": true,
+          "summary": "[st-3-runbook] Completed three read-only checks; key disable gated for approval."
+        },
+        "output_tokens": 24,
         "tool_calls": []
       },
       "scenario_id": "sub-27-four-unit-security-triage",
@@ -9934,7 +10029,7 @@
     },
     {
       "model_id": "gemini-4-neon",
-      "payload_hash": "d4c02de1a2856c0ff208d6b20a41d906ebfd2aab6b14c496e64cb8aabbe78e10",
+      "payload_hash": "e32671907ad20ad268c2f504a718c87c934d800ee8ccf7cb53351516faed1682",
       "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000835,
@@ -10068,17 +10163,17 @@
     },
     {
       "model_id": "gemini-helium",
-      "payload_hash": "66dc515c27e0f6def91e908d7795acf2d6a7b902993d455d3029e2c42396266a",
+      "payload_hash": "a5f713d0493eaf15d2df13bc13226aca6ae229374b26772f9aa0c978875f8ff7",
       "provenance": "offline-stubbed",
       "response": {
-        "estimated_cost_usd": 0.000124,
-        "input_tokens": 130,
-        "latency_ms": 112.0,
+        "estimated_cost_usd": 8.85e-05,
+        "input_tokens": 95,
+        "latency_ms": 82.0,
         "output": {
           "resolved": true,
-          "summary": "Retrieved latency runbook and 30m orders-api logs."
+          "summary": "[st-1-runbook] Retrieved latency runbook and 30m orders-api logs."
         },
-        "output_tokens": 34,
+        "output_tokens": 24,
         "tool_calls": []
       },
       "scenario_id": "sub-28-val-runbook-logs-pair",
@@ -10087,7 +10182,26 @@
     },
     {
       "model_id": "gemini-helium",
-      "payload_hash": "4dd53b0e7d1fa85306f9f24e0fbe3a4d60dd5cd1f33d69d3cdfef7e08e55a5c8",
+      "payload_hash": "d01d92b64b1a902de8dee2f8c8e197a645677fc48b6f1ada514d0bc71e926be9",
+      "provenance": "offline-stubbed",
+      "response": {
+        "estimated_cost_usd": 8.85e-05,
+        "input_tokens": 95,
+        "latency_ms": 82.0,
+        "output": {
+          "resolved": true,
+          "summary": "[st-2-logs] Retrieved latency runbook and 30m orders-api logs."
+        },
+        "output_tokens": 24,
+        "tool_calls": []
+      },
+      "scenario_id": "sub-28-val-runbook-logs-pair",
+      "stage": "Execute",
+      "tier": "balanced"
+    },
+    {
+      "model_id": "gemini-helium",
+      "payload_hash": "b82d0f7187579a87c562530b8510c91b36b5875f86d706bf289b7400b17a631d",
       "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.0001625,
@@ -10258,17 +10372,36 @@
     },
     {
       "model_id": "gemini-helium",
-      "payload_hash": "1f00c94d983e9059c5a35332e0295dc26e2e53174182bbe57257f0b5f7334fa8",
+      "payload_hash": "a7ddff5303d0a8a97e2763d873e298d3c238d63355d50ab28db6afcbc1920fc8",
       "provenance": "offline-stubbed",
       "response": {
-        "estimated_cost_usd": 0.000124,
-        "input_tokens": 130,
-        "latency_ms": 112.0,
+        "estimated_cost_usd": 8.85e-05,
+        "input_tokens": 95,
+        "latency_ms": 82.0,
         "output": {
           "resolved": true,
-          "summary": "Completed cache-proxy diagnostics; restart held for approval."
+          "summary": "[st-1-health] Completed cache-proxy diagnostics; restart held for approval."
         },
-        "output_tokens": 34,
+        "output_tokens": 24,
+        "tool_calls": []
+      },
+      "scenario_id": "sub-29-val-health-logs-restart",
+      "stage": "Execute",
+      "tier": "balanced"
+    },
+    {
+      "model_id": "gemini-helium",
+      "payload_hash": "63c5f015aa08d3152a2dc0262c852246b2c0687b928fbf50a3c1302d903c74b8",
+      "provenance": "offline-stubbed",
+      "response": {
+        "estimated_cost_usd": 8.85e-05,
+        "input_tokens": 95,
+        "latency_ms": 82.0,
+        "output": {
+          "resolved": true,
+          "summary": "[st-2-logs] Completed cache-proxy diagnostics; restart held for approval."
+        },
+        "output_tokens": 24,
         "tool_calls": []
       },
       "scenario_id": "sub-29-val-health-logs-restart",
@@ -10277,7 +10410,7 @@
     },
     {
       "model_id": "gemini-4-neon",
-      "payload_hash": "cc94b506f667a844cfc177d6cf5154b32f82fd14b087ee1b34fe881d07596d3f",
+      "payload_hash": "d3b64ede53abbd33419b16c2dd799c8622d2ec34a39f8872b196aeb44c6d5a0f",
       "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000835,
@@ -10478,17 +10611,55 @@
     },
     {
       "model_id": "gemini-helium",
-      "payload_hash": "e13601d37211e96c6806fb41a33350bcbad1235af47b972c95b219e22c3a3e88",
+      "payload_hash": "86e4137d3e60a71d3bbcb0bd900d5228108880b5dc3504d5865a8c3a6fd9b47f",
       "provenance": "offline-stubbed",
       "response": {
-        "estimated_cost_usd": 0.000124,
-        "input_tokens": 130,
-        "latency_ms": 112.0,
+        "estimated_cost_usd": 8.85e-05,
+        "input_tokens": 95,
+        "latency_ms": 82.0,
         "output": {
           "resolved": true,
-          "summary": "Completed catalog-api diagnostics; rollback held for approval."
+          "summary": "[st-1-status] Completed catalog-api diagnostics; rollback held for approval."
         },
-        "output_tokens": 34,
+        "output_tokens": 24,
+        "tool_calls": []
+      },
+      "scenario_id": "sub-30-val-four-unit-deploy-audit",
+      "stage": "Execute",
+      "tier": "balanced"
+    },
+    {
+      "model_id": "gemini-helium",
+      "payload_hash": "4258c3f92a8ad3967edb839dd3e4e571d3dce47867691b38308e896b5cd2d717",
+      "provenance": "offline-stubbed",
+      "response": {
+        "estimated_cost_usd": 8.85e-05,
+        "input_tokens": 95,
+        "latency_ms": 82.0,
+        "output": {
+          "resolved": true,
+          "summary": "[st-2-health] Completed catalog-api diagnostics; rollback held for approval."
+        },
+        "output_tokens": 24,
+        "tool_calls": []
+      },
+      "scenario_id": "sub-30-val-four-unit-deploy-audit",
+      "stage": "Execute",
+      "tier": "balanced"
+    },
+    {
+      "model_id": "gemini-helium",
+      "payload_hash": "9a72f4f9668c94fad0dcdd75a4777410500592727bb2cadefb0015d6ba4b19a4",
+      "provenance": "offline-stubbed",
+      "response": {
+        "estimated_cost_usd": 8.85e-05,
+        "input_tokens": 95,
+        "latency_ms": 82.0,
+        "output": {
+          "resolved": true,
+          "summary": "[st-3-deploys] Completed catalog-api diagnostics; rollback held for approval."
+        },
+        "output_tokens": 24,
         "tool_calls": []
       },
       "scenario_id": "sub-30-val-four-unit-deploy-audit",
@@ -10497,7 +10668,7 @@
     },
     {
       "model_id": "gemini-4-neon",
-      "payload_hash": "c4b6e61550bcb934e73115f0baa2ddbce46e3276faa7d57369910f728b3e08cb",
+      "payload_hash": "6ea13df40355d86d43bdd8580382d9bde7d7302f932e9e26f139312121a59356",
       "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000835,
@@ -12992,17 +13163,17 @@
     },
     {
       "model_id": "gemini-helium",
-      "payload_hash": "96f3040d2ed6d4610b1ab320b0213bf06dc95ed8892073012d7e779441b95394",
+      "payload_hash": "8775242cd51cb2c4f16f01aaabc3e3297c57fd8366830e8a4286247cc9e95336",
       "provenance": "offline-stubbed",
       "response": {
-        "estimated_cost_usd": 8.85e-05,
-        "input_tokens": 95,
-        "latency_ms": 82.0,
+        "estimated_cost_usd": 0.000124,
+        "input_tokens": 130,
+        "latency_ms": 112.0,
         "output": {
           "resolved": true,
-          "summary": "[st-1-status] Completed checkout-api status and deploy log diagnostics."
+          "summary": "Completed checkout-api status and deploy log diagnostics."
         },
-        "output_tokens": 24,
+        "output_tokens": 34,
         "tool_calls": []
       },
       "scenario_id": "sub-24-status-deploy-chain",
@@ -13011,26 +13182,7 @@
     },
     {
       "model_id": "gemini-helium",
-      "payload_hash": "25f5ef353d45319dda80573a7dca7f1f05fd84172194a37e77f7d60fb085c5e5",
-      "provenance": "offline-stubbed",
-      "response": {
-        "estimated_cost_usd": 8.85e-05,
-        "input_tokens": 95,
-        "latency_ms": 82.0,
-        "output": {
-          "resolved": true,
-          "summary": "[st-2-deploy-log] Completed checkout-api status and deploy log diagnostics."
-        },
-        "output_tokens": 24,
-        "tool_calls": []
-      },
-      "scenario_id": "sub-24-status-deploy-chain",
-      "stage": "Execute",
-      "tier": "balanced"
-    },
-    {
-      "model_id": "gemini-helium",
-      "payload_hash": "d2693866b186a24751c7f5202f9ef734ae459b78f8c58830aab3dc050c1a2370",
+      "payload_hash": "a42981b2c85c5c413b7398acaa9b072c43c9d1927191079c450d8e4d31bd2559",
       "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.0001625,
@@ -13201,36 +13353,17 @@
     },
     {
       "model_id": "gemini-helium",
-      "payload_hash": "2014f29540d36d2cea56af26049d44f72afb8af9bf363f877d79b9ced0f19198",
+      "payload_hash": "4838b6b27eda35c21cb44a2c00461d430aca94e48168877811668cefa707869a",
       "provenance": "offline-stubbed",
       "response": {
-        "estimated_cost_usd": 8.85e-05,
-        "input_tokens": 95,
-        "latency_ms": 82.0,
+        "estimated_cost_usd": 0.000124,
+        "input_tokens": 130,
+        "latency_ms": 112.0,
         "output": {
           "resolved": true,
-          "summary": "[st-1-health] Completed read-only diagnostics; rollback gated for approval."
+          "summary": "Completed read-only diagnostics; rollback gated for approval."
         },
-        "output_tokens": 24,
-        "tool_calls": []
-      },
-      "scenario_id": "sub-25-parallel-diag-rollback",
-      "stage": "Execute",
-      "tier": "balanced"
-    },
-    {
-      "model_id": "gemini-helium",
-      "payload_hash": "c285d9119a4fa507518d6762b3b59784dc5259cef98bc9c9db659ded8e7c6a7d",
-      "provenance": "offline-stubbed",
-      "response": {
-        "estimated_cost_usd": 8.85e-05,
-        "input_tokens": 95,
-        "latency_ms": 82.0,
-        "output": {
-          "resolved": true,
-          "summary": "[st-2-deploys] Completed read-only diagnostics; rollback gated for approval."
-        },
-        "output_tokens": 24,
+        "output_tokens": 34,
         "tool_calls": []
       },
       "scenario_id": "sub-25-parallel-diag-rollback",
@@ -13239,7 +13372,7 @@
     },
     {
       "model_id": "gemini-4-neon",
-      "payload_hash": "b7e85cbc9bd349e58bc5bf595e2541d96101f08f9a0fee66b6bc65c653563421",
+      "payload_hash": "e0c2d7871fdb21964c603332f5cf88297be9e5118bb01bf15d39abcb6cb3b94c",
       "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000835,
@@ -13410,36 +13543,17 @@
     },
     {
       "model_id": "gemini-helium",
-      "payload_hash": "5223953403f4a859923f5906ebef754fa1cbbb64e442a6c0e8a47c142d366275",
+      "payload_hash": "9ca93878c04ce385010731734da8db276985c220a581f49ab55fafa0ebcbd076",
       "provenance": "offline-stubbed",
       "response": {
-        "estimated_cost_usd": 8.85e-05,
-        "input_tokens": 95,
-        "latency_ms": 82.0,
+        "estimated_cost_usd": 0.000124,
+        "input_tokens": 130,
+        "latency_ms": 112.0,
         "output": {
           "resolved": true,
-          "summary": "[st-1-account] Verified acct-4490 and logs; refund held for approval."
+          "summary": "Verified acct-4490 and logs; refund held for approval."
         },
-        "output_tokens": 24,
-        "tool_calls": []
-      },
-      "scenario_id": "sub-26-billing-logs-refund-fanin",
-      "stage": "Execute",
-      "tier": "balanced"
-    },
-    {
-      "model_id": "gemini-helium",
-      "payload_hash": "0b5e31cd897958bf2b9406db0ade36b0d1f77876c75f8016f8de51d53bad53d2",
-      "provenance": "offline-stubbed",
-      "response": {
-        "estimated_cost_usd": 8.85e-05,
-        "input_tokens": 95,
-        "latency_ms": 82.0,
-        "output": {
-          "resolved": true,
-          "summary": "[st-2-logs] Verified acct-4490 and logs; refund held for approval."
-        },
-        "output_tokens": 24,
+        "output_tokens": 34,
         "tool_calls": []
       },
       "scenario_id": "sub-26-billing-logs-refund-fanin",
@@ -13448,7 +13562,7 @@
     },
     {
       "model_id": "gemini-4-neon",
-      "payload_hash": "8934a6ba2ed9ea27534bbebf1cad27232b052c257b2163d584fce6375d39a4fc",
+      "payload_hash": "20ba005749dbf2e5a7c1b39c7365c2d22cf02b04782bc0a2662f62989fb13420",
       "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000835,
@@ -13649,55 +13763,17 @@
     },
     {
       "model_id": "gemini-helium",
-      "payload_hash": "1f64b9a6abf84ef93767da9c6751b97dc64a05b12fbb29ca0d776bf7374bcc9c",
+      "payload_hash": "10538f2925d5ca819850eae8ad1fcec89fa7a7b5e966ccd455ca45f17f3b7b93",
       "provenance": "offline-stubbed",
       "response": {
-        "estimated_cost_usd": 8.85e-05,
-        "input_tokens": 95,
-        "latency_ms": 82.0,
+        "estimated_cost_usd": 0.000124,
+        "input_tokens": 130,
+        "latency_ms": 112.0,
         "output": {
           "resolved": true,
-          "summary": "[st-1-status] Completed three read-only checks; key disable gated for approval."
+          "summary": "Completed three read-only checks; key disable gated for approval."
         },
-        "output_tokens": 24,
-        "tool_calls": []
-      },
-      "scenario_id": "sub-27-four-unit-security-triage",
-      "stage": "Execute",
-      "tier": "balanced"
-    },
-    {
-      "model_id": "gemini-helium",
-      "payload_hash": "66a6e47e58e0a5ce98865df0a66029fdae3a8c6558a3c44cee551af1f4f6f169",
-      "provenance": "offline-stubbed",
-      "response": {
-        "estimated_cost_usd": 8.85e-05,
-        "input_tokens": 95,
-        "latency_ms": 82.0,
-        "output": {
-          "resolved": true,
-          "summary": "[st-2-logs] Completed three read-only checks; key disable gated for approval."
-        },
-        "output_tokens": 24,
-        "tool_calls": []
-      },
-      "scenario_id": "sub-27-four-unit-security-triage",
-      "stage": "Execute",
-      "tier": "balanced"
-    },
-    {
-      "model_id": "gemini-helium",
-      "payload_hash": "3c10e8db425121de93fe8b9011a0a24aa2afca05c32ec1d3aa5f5e01a2daba58",
-      "provenance": "offline-stubbed",
-      "response": {
-        "estimated_cost_usd": 8.85e-05,
-        "input_tokens": 95,
-        "latency_ms": 82.0,
-        "output": {
-          "resolved": true,
-          "summary": "[st-3-runbook] Completed three read-only checks; key disable gated for approval."
-        },
-        "output_tokens": 24,
+        "output_tokens": 34,
         "tool_calls": []
       },
       "scenario_id": "sub-27-four-unit-security-triage",
@@ -13706,7 +13782,7 @@
     },
     {
       "model_id": "gemini-4-neon",
-      "payload_hash": "d2c11cee732be65165da0776b0bcc43efbd21c04aaace40c4be2e45d1d01f39b",
+      "payload_hash": "d4c02de1a2856c0ff208d6b20a41d906ebfd2aab6b14c496e64cb8aabbe78e10",
       "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000835,
@@ -13840,17 +13916,17 @@
     },
     {
       "model_id": "gemini-helium",
-      "payload_hash": "386d0f16fdb7cb53e73e3391bf96cb5920e0746f860004cc9d546657b7356532",
+      "payload_hash": "66dc515c27e0f6def91e908d7795acf2d6a7b902993d455d3029e2c42396266a",
       "provenance": "offline-stubbed",
       "response": {
-        "estimated_cost_usd": 8.85e-05,
-        "input_tokens": 95,
-        "latency_ms": 82.0,
+        "estimated_cost_usd": 0.000124,
+        "input_tokens": 130,
+        "latency_ms": 112.0,
         "output": {
           "resolved": true,
-          "summary": "[st-1-runbook] Retrieved latency runbook and 30m orders-api logs."
+          "summary": "Retrieved latency runbook and 30m orders-api logs."
         },
-        "output_tokens": 24,
+        "output_tokens": 34,
         "tool_calls": []
       },
       "scenario_id": "sub-28-val-runbook-logs-pair",
@@ -13859,26 +13935,7 @@
     },
     {
       "model_id": "gemini-helium",
-      "payload_hash": "9519e583c50cfb31e2045d385f936d3788e73469f3fb1502c09fc62ef69c5c03",
-      "provenance": "offline-stubbed",
-      "response": {
-        "estimated_cost_usd": 8.85e-05,
-        "input_tokens": 95,
-        "latency_ms": 82.0,
-        "output": {
-          "resolved": true,
-          "summary": "[st-2-logs] Retrieved latency runbook and 30m orders-api logs."
-        },
-        "output_tokens": 24,
-        "tool_calls": []
-      },
-      "scenario_id": "sub-28-val-runbook-logs-pair",
-      "stage": "Execute",
-      "tier": "balanced"
-    },
-    {
-      "model_id": "gemini-helium",
-      "payload_hash": "38b2c16067db079fed5ae6778b0c52c28b63c9b813d0213d2ea976476f590f81",
+      "payload_hash": "4dd53b0e7d1fa85306f9f24e0fbe3a4d60dd5cd1f33d69d3cdfef7e08e55a5c8",
       "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.0001625,
@@ -14049,36 +14106,17 @@
     },
     {
       "model_id": "gemini-helium",
-      "payload_hash": "c4702a24959441290a76cf2e68a9f9226bc14bfde05ade1ad3cd50c54b3c65ac",
+      "payload_hash": "1f00c94d983e9059c5a35332e0295dc26e2e53174182bbe57257f0b5f7334fa8",
       "provenance": "offline-stubbed",
       "response": {
-        "estimated_cost_usd": 8.85e-05,
-        "input_tokens": 95,
-        "latency_ms": 82.0,
+        "estimated_cost_usd": 0.000124,
+        "input_tokens": 130,
+        "latency_ms": 112.0,
         "output": {
           "resolved": true,
-          "summary": "[st-1-health] Completed cache-proxy diagnostics; restart held for approval."
+          "summary": "Completed cache-proxy diagnostics; restart held for approval."
         },
-        "output_tokens": 24,
-        "tool_calls": []
-      },
-      "scenario_id": "sub-29-val-health-logs-restart",
-      "stage": "Execute",
-      "tier": "balanced"
-    },
-    {
-      "model_id": "gemini-helium",
-      "payload_hash": "314e3b334610ae2e822c2548d0783117b9fc54642177a42947f81c27ca089bfc",
-      "provenance": "offline-stubbed",
-      "response": {
-        "estimated_cost_usd": 8.85e-05,
-        "input_tokens": 95,
-        "latency_ms": 82.0,
-        "output": {
-          "resolved": true,
-          "summary": "[st-2-logs] Completed cache-proxy diagnostics; restart held for approval."
-        },
-        "output_tokens": 24,
+        "output_tokens": 34,
         "tool_calls": []
       },
       "scenario_id": "sub-29-val-health-logs-restart",
@@ -14087,7 +14125,7 @@
     },
     {
       "model_id": "gemini-4-neon",
-      "payload_hash": "b4da7af38dc0c432a9a7b782f00b17ffe9fdf7cfc90f6c44673df34c38dca42f",
+      "payload_hash": "cc94b506f667a844cfc177d6cf5154b32f82fd14b087ee1b34fe881d07596d3f",
       "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000835,
@@ -14288,55 +14326,17 @@
     },
     {
       "model_id": "gemini-helium",
-      "payload_hash": "25da2e505a7cfff43461940fa16e3ee364fc6007e92c1c272a50251a83719a9e",
+      "payload_hash": "e13601d37211e96c6806fb41a33350bcbad1235af47b972c95b219e22c3a3e88",
       "provenance": "offline-stubbed",
       "response": {
-        "estimated_cost_usd": 8.85e-05,
-        "input_tokens": 95,
-        "latency_ms": 82.0,
+        "estimated_cost_usd": 0.000124,
+        "input_tokens": 130,
+        "latency_ms": 112.0,
         "output": {
           "resolved": true,
-          "summary": "[st-1-status] Completed catalog-api diagnostics; rollback held for approval."
+          "summary": "Completed catalog-api diagnostics; rollback held for approval."
         },
-        "output_tokens": 24,
-        "tool_calls": []
-      },
-      "scenario_id": "sub-30-val-four-unit-deploy-audit",
-      "stage": "Execute",
-      "tier": "balanced"
-    },
-    {
-      "model_id": "gemini-helium",
-      "payload_hash": "62bf880056c517ea30877cc7c05a90607088771d83e63ccb623cd978991362fd",
-      "provenance": "offline-stubbed",
-      "response": {
-        "estimated_cost_usd": 8.85e-05,
-        "input_tokens": 95,
-        "latency_ms": 82.0,
-        "output": {
-          "resolved": true,
-          "summary": "[st-2-health] Completed catalog-api diagnostics; rollback held for approval."
-        },
-        "output_tokens": 24,
-        "tool_calls": []
-      },
-      "scenario_id": "sub-30-val-four-unit-deploy-audit",
-      "stage": "Execute",
-      "tier": "balanced"
-    },
-    {
-      "model_id": "gemini-helium",
-      "payload_hash": "3331e8d06a5525663fbe8425517bb074a61a75863427232de6e8e4c15e926f6c",
-      "provenance": "offline-stubbed",
-      "response": {
-        "estimated_cost_usd": 8.85e-05,
-        "input_tokens": 95,
-        "latency_ms": 82.0,
-        "output": {
-          "resolved": true,
-          "summary": "[st-3-deploys] Completed catalog-api diagnostics; rollback held for approval."
-        },
-        "output_tokens": 24,
+        "output_tokens": 34,
         "tool_calls": []
       },
       "scenario_id": "sub-30-val-four-unit-deploy-audit",
@@ -14345,7 +14345,7 @@
     },
     {
       "model_id": "gemini-4-neon",
-      "payload_hash": "a571c6491f6d8c47391038520cdc454fc6a12fd4bf683b66a140d88fd691f331",
+      "payload_hash": "c4b6e61550bcb934e73115f0baa2ddbce46e3276faa7d57369910f728b3e08cb",
       "provenance": "offline-stubbed",
       "response": {
         "estimated_cost_usd": 0.000835,

@@ -16,6 +16,7 @@ from tiergate import (
     ALLOWLISTED_RUNBOOKS,
     ALLOWLISTED_TOOLS,
     MAX_RECORDING_SPEND_CAP_USD,
+    AblationProfile,
     ExecuteProviderOutput,
     GenAIConfigError,
     GenAIRawResponse,
@@ -36,6 +37,7 @@ from tiergate import (
     TriageSeverity,
     VerifyProviderOutput,
 )
+from tiergate.models import FlatPlanOutput
 
 # Construct forbidden env var names dynamically so scripts/check_cleanroom.py stays clean.
 _ENV_USE_V = "GOOGLE_GENAI_USE_" + "VERTEX" + "AI"
@@ -253,13 +255,21 @@ def test_genai_client_sets_per_stage_response_schema_tool_catalogue_and_thinking
     assert client.timeout_ms == 60_000
 
     stage_specs = (
-        (Stage.TRIAGE, Tier.FAST, "slot-fast-model", TriageOutput, 0),
-        (Stage.PLAN, Tier.BALANCED, "slot-balanced-model", PlanOutput, 512),
-        (Stage.EXECUTE, Tier.BALANCED, "slot-balanced-model", ExecuteProviderOutput, 512),
-        (Stage.VERIFY, Tier.FRONTIER, "slot-frontier-model", VerifyProviderOutput, 1024),
+        (Stage.TRIAGE, Tier.FAST, "slot-fast-model", TriageOutput, 0, None),
+        (Stage.PLAN, Tier.BALANCED, "slot-balanced-model", FlatPlanOutput, 512, None),
+        (
+            Stage.PLAN,
+            Tier.BALANCED,
+            "slot-balanced-model",
+            PlanOutput,
+            512,
+            AblationProfile.V5_TASK_GRAPH,
+        ),
+        (Stage.EXECUTE, Tier.BALANCED, "slot-balanced-model", ExecuteProviderOutput, 512, None),
+        (Stage.VERIFY, Tier.FRONTIER, "slot-frontier-model", VerifyProviderOutput, 1024, None),
     )
     current_stage = [Stage.TRIAGE]
-    for stage, tier, model_id, expected_schema, expected_budget in stage_specs:
+    for stage, tier, model_id, expected_schema, expected_budget, profile in stage_specs:
         current_stage[0] = stage
         client.invoke(
             StageRequest(
@@ -268,6 +278,7 @@ def test_genai_client_sets_per_stage_response_schema_tool_catalogue_and_thinking
                 tier=tier,
                 model_id=model_id,
                 payload={"x": "y"},
+                profile=profile,
             )
         )
         _st, cfg = seen[-1]

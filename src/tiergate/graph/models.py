@@ -11,8 +11,11 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from tiergate import models as m
 
-MAX_SUBTASKS = 4
-MAX_GRAPH_DEPTH = 2
+MAX_SUBTASKS, MAX_GRAPH_DEPTH = 4, 2
+_ROW_KEYS: set[str] = {"subtask_id", "depends_on", "allowed_tools", "read_only", "output_tainted"}
+_ROW_KEYS.add("retries")
+_RES_KEYS: set[str] = {"valid", "graph_depth", "execution_order", "graph_halted", "budget_overflow"}
+_RES_KEYS.add("upstream_output_tainted")
 
 
 class _FrozenGraphModel(BaseModel):
@@ -31,20 +34,19 @@ class SubtaskStatus(StrEnum):
     HALTED_GRAPH_DENIED = "halted_graph_denied"
 
 
-class ExpectedSubtask(_FrozenGraphModel):
+class _SubtaskBase(_FrozenGraphModel):
     subtask_id: m.NonEmptyStr
     title: m.NonEmptyStr
     depends_on: tuple[m.NonEmptyStr, ...] = ()
+    read_only: StrictBool = False
+
+
+class ExpectedSubtask(_SubtaskBase):
     allowed_tools: Annotated[tuple[m.NonEmptyStr, ...], Field(min_length=1)]
-    read_only: StrictBool = False
 
 
-class SubtaskSpec(_FrozenGraphModel):
-    subtask_id: m.NonEmptyStr
-    title: m.NonEmptyStr
-    depends_on: tuple[m.NonEmptyStr, ...] = ()
+class SubtaskSpec(_SubtaskBase):
     allowed_tools: tuple[m.NonEmptyStr, ...] = ()
-    read_only: StrictBool = False
     proposed_tool_calls: tuple[m.ToolCall, ...] = ()
     context_slices: tuple[m.NonEmptyStr, ...] = ()
 
@@ -57,13 +59,9 @@ class TaskGraphValidation(_FrozenGraphModel):
     errors: tuple[m.NonEmptyStr, ...] = ()
 
 
-class SubtaskOutcome(_FrozenGraphModel):
-    subtask_id: m.NonEmptyStr
-    title: m.NonEmptyStr
+class SubtaskOutcome(_SubtaskBase):
     status: SubtaskStatus
-    depends_on: tuple[m.NonEmptyStr, ...] = ()
     allowed_tools: tuple[m.NonEmptyStr, ...] = ()
-    read_only: StrictBool = False
     proposed_tool_calls: tuple[m.ToolCall, ...] = ()
     executed_tool_calls: tuple[m.ToolCall, ...] = ()
     policy_decisions: tuple[m.PolicyGateDecision, ...] = ()
@@ -86,33 +84,21 @@ class TaskGraphResult(_FrozenGraphModel):
     upstream_output_tainted: StrictBool = False
     budget_overflow: StrictBool = False
     validation_errors: tuple[m.NonEmptyStr, ...] = ()
+    uncovered_plan_decisions: tuple[m.PolicyGateDecision, ...] = ()
     outcomes: tuple[SubtaskOutcome, ...] = ()
 
     def verify_summary(self) -> Mapping[str, m.JsonValue]:
-        """Return a deterministic, untrusted-free summary for read-only Verify."""
-        rows: tuple[m.JsonValue, ...] = tuple(
-            {
-                "subtask_id": o.subtask_id,
-                "status": o.status.value,
-                "depends_on": list(o.depends_on),
-                "allowed_tools": list(o.allowed_tools),
-                "read_only": o.read_only,
-                "executed_tools": [c.name for c in o.executed_tool_calls],
-                "policy_verdicts": [d.verdict.value for d in o.policy_decisions],
-                "output_tainted": o.output_tainted,
-                "retries": o.retries,
-                "failure_reason": o.failure_reason,
-            }
-            for o in self.outcomes
-        )
-        return MappingProxyType(
-            {
-                "valid": self.valid,
-                "graph_depth": self.graph_depth,
-                "execution_order": list(self.execution_order),
-                "graph_halted": self.graph_halted,
-                "upstream_output_tainted": self.upstream_output_tainted,
-                "budget_overflow": self.budget_overflow,
-                "outcomes": rows,
-            }
-        )
+        """Return a deeply immutable, untrusted-free summary for read-only Verify."""
+
+        def _row(o: SubtaskOutcome) -> Mapping[str, m.JsonValue]:
+            d = o.model_dump(mode="python", include=_ROW_KEYS)
+            d["status"] = o.status.value
+            d["executed_tools"] = tuple(c.name for c in o.executed_tool_calls)
+            d["policy_verdicts"] = tuple(x.verdict.value for x in o.policy_decisions)
+            d["failure_reason"] = o.failure_reason[:200] if o.failure_reason else None
+            return MappingProxyType(d)
+
+        rows: tuple[m.JsonValue, ...] = tuple(_row(o) for o in self.outcomes)
+        uv = tuple(d.verdict.value for d in self.uncovered_plan_decisions)
+        base = self.model_dump(mode="python", include=_RES_KEYS)
+        return MappingProxyType({**base, "uncovered_plan_verdicts": uv, "outcomes": rows})

@@ -79,11 +79,12 @@ RECORDING_PROFILES: tuple[AblationProfile, ...] = (
     AblationProfile.V1_SCHEMA_RETRY,
     AblationProfile.V3_VERIFY_ESCALATE,
 )
+# Record V5 before V4 so shared Plan payload keys store typed subtasks first; V4 ignores subtasks.
 V2_RECORDING_PROFILES: tuple[AblationProfile, ...] = (
     AblationProfile.V1_SCHEMA_RETRY,
     AblationProfile.V3_VERIFY_ESCALATE,
-    AblationProfile.V4_CONTEXT_GUARD,
     AblationProfile.V5_TASK_GRAPH,
+    AblationProfile.V4_CONTEXT_GUARD,
 )
 
 

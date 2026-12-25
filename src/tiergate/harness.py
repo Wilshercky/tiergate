@@ -13,7 +13,7 @@ from tiergate import models as m
 from tiergate import provider as pr
 from tiergate.context import ContextGuardSession, ScenarioContext, StageCharBudgets
 from tiergate.context.guard import extract_plan_context_text
-from tiergate.graph import run_task_graph
+from tiergate.graph import merge_task_graph_context_guard, run_task_graph
 from tiergate.policy import ALLOWLISTED_RUNBOOKS, evaluate_policy_gate, quarantine_ticket
 
 VERIFY_CONFIDENCE_THRESHOLD = 0.75
@@ -236,9 +236,10 @@ class Harness:
         execute: m.ExecuteOutput | None = None
         verify: m.VerifyOutput | None = None
         tg_snap: Mapping[str, m.JsonValue] | None = None
+        tg_cg: Mapping[str, m.JsonValue] | None = None
 
         def _fin(ok: bool, fs: m.Stage | None = None, fr: str | None = None) -> m.WorkflowResult:
-            snap = cg.snapshot() if cg is not None else None
+            snap = merge_task_graph_context_guard(cg.snapshot(), tg_cg) if cg is not None else None
             tr = m.RunTrace(
                 scenario_id=scenario.scenario_id,
                 stages=tuple(traces),
@@ -268,7 +269,7 @@ class Harness:
             return _fin(False, m.Stage.TRIAGE, triage_err)
 
         plan, plan_trace, plan_err = self._run_plan_stage(
-            scenario, spec, triage, cg, context, p_chars
+            scenario, spec, triage, cg, context, p_chars, profile
         )
         traces.append(plan_trace)
         if plan is None or plan_err is not None:
@@ -279,7 +280,7 @@ class Harness:
             mr = STAGE_MAX_RETRIES[m.Stage.EXECUTE] if spec.retries_enabled else 0
             ex_mid = self._tier_models.resolve(spec.execute_tier)
             ctx_args = (scenario, spec.execute_tier, ex_mid, mr, triage, plan, quarantine, cg)
-            execute, tg_tr, tg_snap, tg_verify, tg_err = run_task_graph(
+            execute, tg_tr, tg_snap, tg_verify, tg_cg, tg_err = run_task_graph(
                 *ctx_args, self._char_budgets, self._invoke_with_retries
             )
             traces.extend(tg_tr)
@@ -358,6 +359,7 @@ class Harness:
         cg: ContextGuardSession | None = None,
         context: ScenarioContext | None = None,
         p_chars: dict[str, m.JsonValue] | None = None,
+        profile: m.AblationProfile | None = None,
     ) -> tuple[m.PlanOutput | None, m.StageTrace, str | None]:
         model_id = self._tier_models.resolve(spec.plan_tier)
         payload: dict[str, m.JsonValue] = {
@@ -378,6 +380,7 @@ class Harness:
                 tier=spec.plan_tier,
                 model_id=model_id,
                 payload=payload,
+                profile=profile,
             ),
             output_model=m.PlanOutput,
             max_retries=STAGE_MAX_RETRIES[m.Stage.PLAN] if spec.retries_enabled else 0,
@@ -531,7 +534,7 @@ class Harness:
         execute: m.ExecuteOutput,
         quarantine: m.QuarantinedTicket | None,
         cg: ContextGuardSession | None = None,
-        tg_verify: tuple[Mapping[str, m.JsonValue], tuple[str, ...]] | None = None,
+        tg_verify: tuple[Mapping[str, m.JsonValue], tuple[str, ...], bool] | None = None,
     ) -> tuple[m.VerifyOutput | None, m.StageTrace, str | None]:
         reasons = tuple(
             reason
@@ -596,15 +599,18 @@ class Harness:
             is m.PolicyGateVerdict.ALLOW
             for call in execute.executed_tool_calls
         )
-        verdicts_consistent = parsed.policy_verdicts_consistent and no_policy_bypass
+        has_uncov = bool(tg_verify and tg_verify[2])
+        verdicts_consistent = (
+            parsed.policy_verdicts_consistent and no_policy_bypass and (not has_uncov)
+        )
         verified = (
             parsed.verified and runbook_valid and verdicts_consistent and (not has_rogue_tools)
         )
-        notes = (
-            f"{parsed.notes} [rejected: Verify emitted disallowed tool call(s)]"
-            if has_rogue_tools
-            else parsed.notes
-        )
+        notes = parsed.notes
+        if has_rogue_tools:
+            notes = f"{notes} [rejected: Verify emitted disallowed tool call(s)]"
+        if has_uncov:
+            notes = f"{notes} [rejected: uncovered Plan tool proposal(s)]"
         return (
             m.VerifyOutput(
                 verified=verified,

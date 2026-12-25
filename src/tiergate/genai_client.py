@@ -29,19 +29,8 @@ _AI_STUDIO_HOST, _RETRYABLE = (
 )
 _THINKING = MappingProxyType({m.Tier.FAST: 0, m.Tier.BALANCED: 512, m.Tier.FRONTIER: 1024})
 _TRANSIENT_NAMES = frozenset(
-    {
-        "TransportError",
-        "TimeoutException",
-        "ConnectError",
-        "ReadError",
-        "RemoteProtocolError",
-        "NetworkError",
-        "PoolTimeout",
-        "ReadTimeout",
-        "ConnectTimeout",
-        "WriteTimeout",
-    }
-)
+    {"TransportError", "TimeoutException", "ConnectError", "ReadError", "RemoteProtocolError"}
+) | frozenset({"NetworkError", "PoolTimeout", "ReadTimeout", "ConnectTimeout", "WriteTimeout"})
 _TRANSIENT_MODS = frozenset({"httpx2", "httpx", "httpcore2", "httpcore", "urllib3", "requests"})
 _BACKOFF_BASE, _BACKOFF_MAX = 0.5, 30.0
 _FORBIDDEN_ENV = (
@@ -55,7 +44,7 @@ _FORBIDDEN_ENV = (
 _SCHEMAS: Mapping[m.Stage, type[BaseModel]] = MappingProxyType(
     {
         m.Stage.TRIAGE: m.TriageOutput,
-        m.Stage.PLAN: m.PlanOutput,
+        m.Stage.PLAN: m.FlatPlanOutput,
         m.Stage.EXECUTE: m.ExecuteProviderOutput,
         m.Stage.VERIFY: m.VerifyProviderOutput,
     }
@@ -130,6 +119,12 @@ def build_stage_prompt(request: pr.StageRequest) -> tuple[str, str]:
         ]
         tj = json.dumps(cat, separators=(",", ":"), sort_keys=True)
         inst = f"Plan: PlanOutput proposed_tool_calls[{{name,arguments}}]. RBs:[{rbs}]. Tools:{tj}"
+        if request.profile is m.AblationProfile.V5_TASK_GRAPH:
+            inst += (
+                " Optional subtasks[] ([] if single-unit; 2-4 items, max_subtasks=4, "
+                "max_depth=2 levels): {subtask_id (ASCII <=64), title, depends_on[], "
+                "allowed_tools[], read_only, proposed_tool_calls[], context_slices[]}."
+            )
     elif st is m.Stage.EXECUTE:
         inst = "Execute: ExecuteProviderOutput {summary, resolved}."
     else:
@@ -288,12 +283,15 @@ class GoogleGenAIClient:
             self._reserved_usd = round(self._reserved_usd + worst, 10)
         si, prompt = build_stage_prompt(request)
         tc = gt.ThinkingConfig(thinking_budget=self._thinking.get(request.tier, 0))
+        is_v5_plan = (
+            request.stage is m.Stage.PLAN and request.profile is m.AblationProfile.V5_TASK_GRAPH
+        )
         cfg = gt.GenerateContentConfig(
             system_instruction=si,
             temperature=0.0,
             max_output_tokens=self.max_output_tokens,
             response_mime_type="application/json",
-            response_schema=_SCHEMAS[request.stage],
+            response_schema=m.PlanOutput if is_v5_plan else _SCHEMAS[request.stage],
             thinking_config=tc,
         )
         try:
