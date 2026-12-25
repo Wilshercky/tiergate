@@ -29,5 +29,29 @@ A sanitized, recorded provider response ledger that replays a full evaluation su
 _Avoid_: Mock, snapshot
 
 **Ablation Profile**:
-A named configuration in the evaluation ladder (`v0-naive-fast` through `v3-verify-escalate`) isolating the reliability, safety, and cost effect of one architectural addition across the same Scenario pack.
+A named configuration in the evaluation ladder (`v0-naive-fast` through `v6-meta-tuned`) isolating the reliability, safety, and cost effect of one architectural addition across the same Scenario pack.
 _Avoid_: Variant, experiment, config
+
+**Context Source**:
+A provenance label and trust rank (`policy`, `tool_fact`, `runbook`, or `user_ticket`) attached to each fact entering a `Stage`, defining precedence when facts contradict.
+_Avoid_: Origin, provider, metadata
+
+**Context Projection**:
+A deterministic, budgeted view of relevant facts and permitted tools assembled for one `Stage` or `Subtask`.
+_Avoid_: Prompt builder, trimmer, window
+
+**Subtask**:
+One bounded unit of decomposed work with explicit dependencies, narrowed tool permissions, and declared context slices.
+_Avoid_: Child job, worker step, node
+
+**Task Graph**:
+A bounded directed acyclic graph of `Subtask`s emitted by `Plan` and executed in deterministic topological order.
+_Avoid_: Workflow tree, pipeline, plan DAG
+
+**Meta-Harness**:
+An offline, trace-driven optimization loop that generates and scores `Harness Candidate` changes from failed `Run Trace`s against a held-out `Scenario` split while keeping `Policy Gate` and grading rules immutable.
+_Avoid_: Self-improving agent, auto-prompter, prompt optimizer
+
+**Harness Candidate**:
+A bounded, versioned set of tunable routing, context-budget, escalation, and decomposition parameters evaluated by the `Meta-Harness` without modifying `Policy Gate` or grading rules.
+_Avoid_: Hyperparameters, config, preset

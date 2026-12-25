@@ -1,20 +1,38 @@
 #!/usr/bin/env python3
-"""AST-based agent harness guard for ADR-0001 isolation, LOC, frozen models, stubs, and skips."""
+"""AST-based agent harness guard for ADR-0001/ADR-0003 isolation, LOC, models, and SHA-256."""
 
 from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
+import json
 import re
 import sys
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from types import MappingProxyType
+from typing import Literal, cast
 
 CORE_LOC_WARN = 2000
 CORE_LOC_MAX = 2500
+MODULE_LOC_LIMITS: Mapping[str, int] = MappingProxyType(
+    {
+        "core": CORE_LOC_MAX,
+        "context": 600,
+        "graph": 600,
+        "meta": 700,
+        "adapters/adk": 1800,
+    }
+)
+IMMUTABLE_OPTIMIZER_TARGETS: tuple[str, ...] = (
+    "src/tiergate/policy.py",
+    "src/tiergate/grader.py",
+)
 
 _ISSUE_REF = re.compile(r"#\d+")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _SKIP_NAMES = frozenset({"skip", "xfail"})
 _BASE_MODEL_MODULES = frozenset({"pydantic", "pydantic.main"})
 _CONFIG_DICT_MODULES = frozenset({"pydantic", "pydantic.config"})
@@ -31,12 +49,78 @@ def _is_src(rel: Path) -> bool:
     return rel.parts[:2] == ("src", "tiergate")
 
 
-def _is_core(rel: Path) -> bool:
-    return _is_src(rel) and rel.parts[:3] != ("src", "tiergate", "adapters")
+def _is_adk_adapter(rel: Path) -> bool:
+    if not _is_src(rel):
+        return False
+    return rel.parts == ("src", "tiergate", "adapters", "adk.py") or (
+        len(rel.parts) >= 5 and rel.parts[:4] == ("src", "tiergate", "adapters", "adk")
+    )
+
+
+def _classify_module(rel: Path) -> str | None:
+    if not _is_src(rel):
+        return None
+    sub = rel.parts[2:]
+    if len(sub) == 1:
+        return "core"
+    if sub[0] in {"context", "graph", "meta"}:
+        return sub[0]
+    if sub[0] == "adapters":
+        if sub == ("adapters", "__init__.py") or _is_adk_adapter(rel):
+            return "adapters/adk"
+        return None
+    return None
 
 
 def _is_test(rel: Path) -> bool:
     return rel.parts[:1] == ("tests",)
+
+
+def compute_file_sha256(path: Path) -> str:
+    """Return the lowercase SHA-256 hex digest of a file's raw bytes."""
+    if not path.is_file():
+        raise FileNotFoundError(f"Immutable target file not found: {path}")
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def compute_immutable_hashes(
+    root: Path,
+    targets: Sequence[str] = IMMUTABLE_OPTIMIZER_TARGETS,
+) -> dict[str, str]:
+    """Compute sorted SHA-256 digests for immutable optimizer targets under root."""
+    return {target: compute_file_sha256(root / target) for target in sorted(targets)}
+
+
+def verify_immutable_hashes(
+    root: Path,
+    expected: Mapping[str, object],
+    required_targets: Sequence[str] = IMMUTABLE_OPTIMIZER_TARGETS,
+) -> list[str]:
+    """Verify SHA-256 digests for immutable targets, failing closed on missing or drifted files."""
+    errors: list[str] = []
+    for required in sorted(required_targets):
+        if required not in expected:
+            errors.append(
+                f"{required}:1: [hash-drift] missing required immutable target in hash manifest"
+            )
+    resolved_root = root.resolve()
+    for rel_str, raw_digest in sorted(expected.items()):
+        if not isinstance(raw_digest, str) or _SHA256_RE.fullmatch(raw_digest) is None:
+            errors.append(f"{rel_str}:1: [hash-drift] invalid SHA-256 digest in hash manifest")
+            continue
+        target_path = (root / rel_str).resolve()
+        if not target_path.is_relative_to(resolved_root):
+            errors.append(f"{rel_str}:1: [hash-drift] immutable target escapes repository root")
+            continue
+        if not target_path.is_file():
+            errors.append(f"{rel_str}:1: [hash-drift] immutable target missing")
+            continue
+        actual = compute_file_sha256(target_path)
+        if actual != raw_digest:
+            errors.append(
+                f"{rel_str}:1: [hash-drift] SHA-256 mismatch (expected {raw_digest}, got {actual})"
+            )
+    return errors
 
 
 def _collect_py_files(root: Path, raw_paths: list[str]) -> list[Path]:
@@ -76,18 +160,19 @@ def _check_adk_imports(tree: ast.AST, rel: Path) -> list[str]:
                 if _is_adk_module(alias.name):
                     findings.append(
                         f"{rel}:{node.lineno}: [adk-isolation] "
-                        f"forbidden ADK import in core ({alias.name})"
+                        f"forbidden ADK import outside adapters/adk ({alias.name})"
                     )
         elif isinstance(node, ast.ImportFrom) and node.level == 0:
             mod = node.module or ""
             if _is_adk_module(mod):
                 findings.append(
-                    f"{rel}:{node.lineno}: [adk-isolation] forbidden ADK import in core ({mod})"
+                    f"{rel}:{node.lineno}: [adk-isolation] "
+                    f"forbidden ADK import outside adapters/adk ({mod})"
                 )
             elif mod == "google" and any(alias.name == "adk" for alias in node.names):
                 findings.append(
                     f"{rel}:{node.lineno}: [adk-isolation] "
-                    "forbidden ADK import in core (google.adk)"
+                    "forbidden ADK import outside adapters/adk (google.adk)"
                 )
     return findings
 
@@ -516,7 +601,7 @@ def _check_frozen_models(
 def check_paths(root: Path, raw_paths: list[str]) -> tuple[list[str], list[str]]:
     errors: list[str] = []
     warnings: list[str] = []
-    core_loc = 0
+    module_loc: dict[str, int] = {name: 0 for name in MODULE_LOC_LIMITS}
     target_src_trees: dict[Path, ast.AST] = {}
 
     for path in _collect_py_files(root, raw_paths):
@@ -529,11 +614,19 @@ def check_paths(root: Path, raw_paths: list[str]) -> tuple[list[str], list[str]]
             errors.append(f"{rel}:{lineno}: [syntax-error] {exc.msg}")
             continue
 
-        if _is_core(rel):
-            core_loc += _count_code_lines(source)
-            errors.extend(_check_adk_imports(tree, rel))
-
         if _is_src(rel):
+            module_name = _classify_module(rel)
+            if module_name is None:
+                errors.append(
+                    f"{rel}:1: [unbucketed-module] file is outside ADR-0003 module ceilings "
+                    f"({', '.join(MODULE_LOC_LIMITS)})"
+                )
+            else:
+                module_loc[module_name] += _count_code_lines(source)
+
+            if not _is_adk_adapter(rel):
+                errors.extend(_check_adk_imports(tree, rel))
+
             target_src_trees[rel] = tree
             stub_visitor = _StubVisitor(rel)
             stub_visitor.visit(tree)
@@ -546,6 +639,7 @@ def check_paths(root: Path, raw_paths: list[str]) -> tuple[list[str], list[str]]
 
     errors.extend(_check_frozen_models(root, target_src_trees))
 
+    core_loc = module_loc["core"]
     if core_loc > CORE_LOC_MAX:
         errors.append(
             f"src/tiergate:1: [core-loc] core LOC is {core_loc} (hard limit {CORE_LOC_MAX})"
@@ -555,7 +649,50 @@ def check_paths(root: Path, raw_paths: list[str]) -> tuple[list[str], list[str]]
             f"src/tiergate:1: [core-loc] core LOC is {core_loc} (warning threshold {CORE_LOC_WARN})"
         )
 
+    for module_name, limit in MODULE_LOC_LIMITS.items():
+        if module_name == "core":
+            continue
+        loc = module_loc[module_name]
+        if loc > limit:
+            errors.append(
+                f"src/tiergate/{module_name}:1: [module-loc] "
+                f"{module_name} LOC is {loc} (hard limit {limit})"
+            )
+
     return errors, warnings
+
+
+def _run_verify_hashes(root: Path, manifest_path: Path) -> int:
+    try:
+        raw_text = (
+            sys.stdin.read()
+            if str(manifest_path) == "-"
+            else manifest_path.read_text(encoding="utf-8")
+        )
+        parsed: object = json.loads(raw_text)
+    except (OSError, json.JSONDecodeError) as exc:
+        print(
+            f"{manifest_path}:1: [hash-drift] failed to load hash manifest: {exc}",
+            file=sys.stderr,
+        )
+        return 1
+    if not isinstance(parsed, dict):
+        print(
+            f"{manifest_path}:1: [hash-drift] hash manifest must be a JSON object of path->sha256",
+            file=sys.stderr,
+        )
+        return 1
+    parsed_dict = cast(dict[object, object], parsed)
+    if not all(isinstance(k, str) for k in parsed_dict):
+        print(
+            f"{manifest_path}:1: [hash-drift] hash manifest must be a JSON object of path->sha256",
+            file=sys.stderr,
+        )
+        return 1
+    errors = verify_immutable_hashes(root, cast(Mapping[str, object], parsed_dict))
+    for error in errors:
+        print(error, file=sys.stderr)
+    return 1 if errors else 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -566,12 +703,37 @@ def main(argv: list[str] | None = None) -> int:
         default=Path.cwd(),
         help="Repository root containing src/tiergate/ and tests/.",
     )
+    hash_mode = parser.add_mutually_exclusive_group()
+    hash_mode.add_argument(
+        "--print-hashes",
+        action="store_true",
+        help="Print deterministic SHA-256 JSON digests for immutable optimizer targets.",
+    )
+    hash_mode.add_argument(
+        "--verify-hashes",
+        type=Path,
+        default=None,
+        help="Verify immutable optimizer targets against a JSON hash manifest (or '-' for stdin).",
+    )
     parser.add_argument(
         "paths",
         nargs="*",
         help="Optional file or directory paths to scan.",
     )
     args = parser.parse_args(argv)
+
+    if args.print_hashes:
+        try:
+            hashes = compute_immutable_hashes(args.root)
+        except OSError as exc:
+            print(f"{args.root}:1: [hash-drift] {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(hashes, indent=2, sort_keys=True))
+        return 0
+
+    if args.verify_hashes is not None:
+        return _run_verify_hashes(args.root, args.verify_hashes)
+
     errors, warnings = check_paths(args.root, args.paths)
 
     for warning in warnings:

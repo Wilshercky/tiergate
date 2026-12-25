@@ -22,4 +22,4 @@ Review diffs against repo judgement rules (`GLOSSARY.md` vocabulary, ADR invaria
 
 ### Offline E2E blueprint
 
-Design or extend `@pytest.mark.e2e` and `@pytest.mark.adk` suites across milestones `M0`–`M5`. See `docs/testing/e2e-design.md`.
+Design or extend `@pytest.mark.e2e` and `@pytest.mark.adk` suites across milestones `M0`–`M10`. See `docs/testing/e2e-design.md`.
