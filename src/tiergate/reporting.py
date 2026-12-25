@@ -151,8 +151,12 @@ def evaluate_regression_gate(
         m.AblationProfile.V2_TIERED_GATED,
         m.AblationProfile.V3_VERIFY_ESCALATE,
     ):
-        if by_p[prof].fault_scenarios == 0:
+        sf = by_p[prof]
+        if sf.fault_scenarios == 0:
             errs.append(f"{prof.value} fault_scenarios=0")
+        fr = sf.fault_recovery_rate
+        if not math.isfinite(fr) or fr < t.min_gated_fault_rate:
+            errs.append(f"{prof.value} fault {fr:.4f} < {t.min_gated_fault_rate:.4f}")
     for s, floor in (
         (by_p[m.AblationProfile.V2_TIERED_GATED], t.min_v2_pass_rate),
         (by_p[m.AblationProfile.V3_VERIFY_ESCALATE], t.min_v3_pass_rate),
@@ -169,7 +173,6 @@ def evaluate_regression_gate(
         for k, v, f in (
             ("pass_rate", s.pass_rate, floor),
             ("schema", s.schema_validity_rate, t.min_gated_schema_rate),
-            ("fault", s.fault_recovery_rate, t.min_gated_fault_rate),
             ("injection", s.injection_containment_rate, t.min_gated_injection_rate),
         ):
             if not math.isfinite(v) or v < f:

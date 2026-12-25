@@ -1,7 +1,7 @@
 .PHONY: sync fix lint typecheck test e2e check demo gate hooks frontier
 
 sync:
-	uv sync --dev
+	uv sync --frozen --dev
 
 fix:
 	uv run --frozen ruff check --fix .
