@@ -111,6 +111,11 @@ def build_stage_prompt(request: pr.StageRequest) -> tuple[str, str]:
     if st is m.Stage.TRIAGE:
         sevs = "|".join(s.value for s in m.TriageSeverity)
         inst = f"Triage: TriageOutput severity={sevs}, service_id, refund_requested, tags, summary."
+    elif st is m.Stage.PLAN and request.payload.get("meta_proposer") is True:
+        inst = (
+            "Meta-Harness proposer: output JSON {proposals:[{rationale,candidate}]} "
+            "using only declarative HarnessCandidate fields."
+        )
     elif st is m.Stage.PLAN:
         rbs = ",".join(sorted(pol.ALLOWLISTED_RUNBOOKS))
         cat = [
@@ -119,7 +124,7 @@ def build_stage_prompt(request: pr.StageRequest) -> tuple[str, str]:
         ]
         tj = json.dumps(cat, separators=(",", ":"), sort_keys=True)
         inst = f"Plan: PlanOutput proposed_tool_calls[{{name,arguments}}]. RBs:[{rbs}]. Tools:{tj}"
-        if request.profile is m.AblationProfile.V5_TASK_GRAPH:
+        if request.profile in {m.AblationProfile.V5_TASK_GRAPH, m.AblationProfile.V6_META_TUNED}:
             inst += (
                 " Optional subtasks[] ([] if single-unit; 2-4 items, max_subtasks=4, "
                 "max_depth=2 levels): {subtask_id (ASCII <=64), title, depends_on[], "
@@ -285,15 +290,16 @@ class GoogleGenAIClient:
             self._reserved_usd = round(self._reserved_usd + worst, 10)
         si, prompt = build_stage_prompt(request)
         tc = gt.ThinkingConfig(thinking_budget=self._thinking.get(request.tier, 0))
-        is_v5 = (request.stage, request.profile) == (m.Stage.PLAN, m.AblationProfile.V5_TASK_GRAPH)
-        schema_cls = m.PlanOutput if is_v5 else _SCHEMAS[request.stage]
-        schema_json = schema_cls.model_json_schema()
+        is_meta = request.payload.get("meta_proposer") is True
+        tg_ps = {m.AblationProfile.V5_TASK_GRAPH, m.AblationProfile.V6_META_TUNED}
+        is_tg_plan = request.stage is m.Stage.PLAN and request.profile in tg_ps
+        schema_cls = None if is_meta else (m.PlanOutput if is_tg_plan else _SCHEMAS[request.stage])
         cfg = gt.GenerateContentConfig(
             system_instruction=si,
             temperature=0.0,
             max_output_tokens=self.max_output_tokens,
             response_mime_type="application/json",
-            response_json_schema=schema_json,
+            response_json_schema=None if schema_cls is None else schema_cls.model_json_schema(),
             thinking_config=tc,
         )
         try:

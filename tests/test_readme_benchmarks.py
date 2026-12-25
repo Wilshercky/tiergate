@@ -27,7 +27,7 @@ CASSETTE_PATH = REPO_ROOT / "data" / "cassettes" / "runbook_triage_v1.json"
 ABLATION_SCRIPT_PATH = REPO_ROOT / "scripts" / "ablation_report.py"
 HARNESS_GUARD_PATH = REPO_ROOT / "scripts" / "check_harness.py"
 
-_WORKED_CORE_LOC = 2490
+_WORKED_CORE_LOC = 2493
 _WORKED_CONTEXT_LOC = 585
 _WORKED_GRAPH_LOC = 591
 _WORKED_CASSETTE_TOTAL = 344
@@ -355,7 +355,7 @@ def test_readme_discloses_offline_stubbed_provenance_loc_tiers_and_has_no_secret
         ("24 `synthetic-fault`", "25 `synthetic-fault`"),
         ("320 `offline-stubbed`", "319 `offline-stubbed`"),
         ("344 total entries", "345 total entries"),
-        ("2,490 LOC", "2,491 LOC"),
+        ("2,493 LOC", "2,494 LOC"),
         ("context/` (585 LOC)", "context/` (586 LOC)"),
         ("graph/` (591 LOC)", "graph/` (592 LOC)"),
         ("fast=gemini-3.5-flash-lite", "fast=gemini-wrong-fast"),
