@@ -1,4 +1,8 @@
-"""Optional framework adapters isolated from core tiergate (ADR-0001)."""
+"""Optional framework adapters isolated from core tiergate (ADR-0001).
+
+When wiring ``TiergateAdkPlugin`` into real ``google-adk``, register the native
+``BasePlugin`` wrapper via ``App(plugins=[plugin.as_google_adk_plugin()])``.
+"""
 
 from tiergate.adapters.adk import (
     AdkCallbackError,
