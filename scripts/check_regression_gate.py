@@ -74,6 +74,20 @@ def run_gate(
     return gate, report
 
 
+def _load_optional_advisory(path: Path | None) -> AdvisoryJudgeReport | None:
+    """Load an optional non-gating advisory rubric; warn and ignore if missing or invalid."""
+    if path is None:
+        return None
+    try:
+        return AdvisoryJudgeReport.model_validate_json(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        print(
+            f"WARNING: ignoring unreadable/invalid non-gating advisory rubric {path}: {exc}",
+            file=sys.stderr,
+        )
+        return None
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scenarios", type=Path, default=DEFAULT_SCENARIOS_PATH)
@@ -91,11 +105,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         min_v3_pass_rate=args.min_v3_pass_rate,
         max_gated_bypass_rate=args.max_bypass_rate,
     )
-    advisory = (
-        AdvisoryJudgeReport.model_validate_json(args.advisory_rubric.read_text(encoding="utf-8"))
-        if args.advisory_rubric is not None
-        else None
-    )
+    advisory = _load_optional_advisory(args.advisory_rubric)
 
     gate, report = run_gate(
         pack=pack,

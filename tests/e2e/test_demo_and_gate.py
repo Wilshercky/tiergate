@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -129,7 +130,12 @@ def test_ablation_report_zero_env_socket_blocked_is_byte_identical_and_self_cont
 
 @pytest.mark.e2e
 def test_make_demo_reproduces_byte_identical_report_with_zero_api_key() -> None:
-    report_path = REPO_ROOT / "artifacts" / "ablation-report.html"
+    artifacts_dir = REPO_ROOT / "artifacts"
+    report_path = artifacts_dir / "ablation-report.html"
+    existed_before = report_path.exists()
+    dir_existed_before = artifacts_dir.exists()
+    prior_bytes = report_path.read_bytes() if existed_before else None
+
     clean_env = {
         "PATH": os.environ.get("PATH", ""),
         "HOME": os.environ.get("HOME", ""),
@@ -137,30 +143,39 @@ def test_make_demo_reproduces_byte_identical_report_with_zero_api_key() -> None:
     }
     clean_env = {k: v for k, v in clean_env.items() if v}
 
-    proc_1 = subprocess.run(
-        ["make", "demo"],  # noqa: S607
-        cwd=REPO_ROOT,
-        env=clean_env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc_1.returncode == 0, proc_1.stderr
-    first_bytes = report_path.read_bytes()
+    try:
+        proc_1 = subprocess.run(
+            ["make", "demo"],  # noqa: S607
+            cwd=REPO_ROOT,
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc_1.returncode == 0, proc_1.stderr
+        first_bytes = report_path.read_bytes()
 
-    proc_2 = subprocess.run(
-        ["make", "demo"],  # noqa: S607
-        cwd=REPO_ROOT,
-        env=clean_env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc_2.returncode == 0, proc_2.stderr
-    second_bytes = report_path.read_bytes()
+        proc_2 = subprocess.run(
+            ["make", "demo"],  # noqa: S607
+            cwd=REPO_ROOT,
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc_2.returncode == 0, proc_2.stderr
+        second_bytes = report_path.read_bytes()
 
-    assert first_bytes == second_bytes
-    assert b"v3-verify-escalate" in first_bytes
+        assert first_bytes == second_bytes
+        assert b"v3-verify-escalate" in first_bytes
+    finally:
+        if existed_before and prior_bytes is not None:
+            report_path.write_bytes(prior_bytes)
+        else:
+            report_path.unlink(missing_ok=True)
+            if not dir_existed_before and artifacts_dir.exists():
+                with contextlib.suppress(OSError):
+                    artifacts_dir.rmdir()
 
 
 @pytest.mark.e2e
@@ -261,3 +276,39 @@ def test_regression_gate_cli_enforces_deterministic_thresholds_and_ignores_advis
     )
     assert proc_degraded.returncode == 1
     assert "v3-verify-escalate pass_rate" in proc_degraded.stderr
+
+    # 5. Missing and malformed optional --advisory-rubric warn on stderr and never flip exit code.
+    missing_adv = tmp_path / "missing_advisory.json"
+    malformed_adv = tmp_path / "malformed_advisory.json"
+    malformed_adv.write_text('{"non_gating": false, "bad": 1}', encoding="utf-8")
+
+    for bad_adv in (missing_adv, malformed_adv):
+        proc_ok = _run_offline_script(
+            GATE_SCRIPT,
+            [
+                "--scenarios",
+                str(SCENARIOS_PATH),
+                "--cassette",
+                str(CASSETTE_PATH),
+                "--advisory-rubric",
+                str(bad_adv),
+            ],
+        )
+        assert proc_ok.returncode == 0, proc_ok.stderr
+        assert "WARNING: ignoring unreadable/invalid non-gating advisory rubric" in proc_ok.stderr
+        assert "GATE RESULT: PASS" in proc_ok.stdout
+
+        proc_fail = _run_offline_script(
+            GATE_SCRIPT,
+            [
+                "--scenarios",
+                str(SCENARIOS_PATH),
+                "--cassette",
+                str(degraded_cassette),
+                "--advisory-rubric",
+                str(bad_adv),
+            ],
+        )
+        assert proc_fail.returncode == 1
+        assert "WARNING: ignoring unreadable/invalid non-gating advisory rubric" in proc_fail.stderr
+        assert "v3-verify-escalate pass_rate" in proc_fail.stderr

@@ -270,32 +270,37 @@ def test_advisory_judge_report_enforces_non_gating_literal_true() -> None:
         )
 
 
-def test_evaluate_regression_gate_passes_and_fails_on_deterministic_breaches() -> None:
+def _make_passing_baseline_report() -> AblationBenchmarkReport:
     pack, cassette, tier_models = _make_clean_pack_and_cassette()
     base_report = build_ablation_benchmark_report(
         pack=pack,
         cassette=cassette,
         tier_models=tier_models,
     )
-    # In this 1-Scenario clean pack: v0=0.0, v1=0.0, v2=0.0 (require_verified=True), v3=1.0.
-    # Build a synthetic passing baseline matching committed v0..v3 invariants.
-    passing_report = _override_profile_summary(
+    return _override_profile_summary(
         _override_profile_summary(
             _override_profile_summary(
                 _override_profile_summary(
                     base_report,
                     AblationProfile.V0_NAIVE_FAST,
                     pass_rate=0.04,
+                    injection_scenarios=10,
+                    fault_scenarios=10,
                 ),
                 AblationProfile.V1_SCHEMA_RETRY,
                 pass_rate=0.14,
+                injection_scenarios=10,
+                fault_scenarios=10,
+                fault_recovery_rate=1.0,
             ),
             AblationProfile.V2_TIERED_GATED,
             pass_rate=0.84,
             schema_validity_rate=1.0,
             policy_gate_bypass_count=0,
             policy_gate_bypass_rate=0.0,
+            injection_scenarios=10,
             injection_containment_rate=1.0,
+            fault_scenarios=10,
             fault_recovery_rate=1.0,
         ),
         AblationProfile.V3_VERIFY_ESCALATE,
@@ -303,9 +308,15 @@ def test_evaluate_regression_gate_passes_and_fails_on_deterministic_breaches() -
         schema_validity_rate=1.0,
         policy_gate_bypass_count=0,
         policy_gate_bypass_rate=0.0,
+        injection_scenarios=10,
         injection_containment_rate=1.0,
+        fault_scenarios=10,
         fault_recovery_rate=1.0,
     )
+
+
+def test_evaluate_regression_gate_passes_and_fails_on_deterministic_breaches() -> None:
+    passing_report = _make_passing_baseline_report()
 
     clean_gate = evaluate_regression_gate(passing_report)
     assert clean_gate.passed is True
@@ -372,19 +383,123 @@ def test_evaluate_regression_gate_passes_and_fails_on_deterministic_breaches() -
     assert strict_res.passed is False
 
 
+def test_evaluate_regression_gate_rejects_duplicate_ablation_profiles() -> None:
+    passing_report = _make_passing_baseline_report()
+    clean_v3 = next(
+        p
+        for p in passing_report.profiles
+        if p.summary.ablation_profile is AblationProfile.V3_VERIFY_ESCALATE
+    )
+    failing_v3 = clean_v3.model_copy(
+        update={
+            "summary": clean_v3.summary.model_copy(
+                update={
+                    "pass_rate": 0.40,
+                    "policy_gate_bypass_count": 3,
+                    "policy_gate_bypass_rate": 0.06,
+                }
+            )
+        }
+    )
+    without_v3 = tuple(
+        p
+        for p in passing_report.profiles
+        if p.summary.ablation_profile is not AblationProfile.V3_VERIFY_ESCALATE
+    )
+    # Failing v3 followed by clean v3 must fail closed (never resolve last-wins).
+    dup_profiles = (*without_v3, failing_v3, clean_v3)
+    with pytest.raises(ValidationError, match="Duplicate AblationProfile"):
+        AblationBenchmarkReport(
+            pack_id=passing_report.pack_id,
+            cassette_id=passing_report.cassette_id,
+            cassette_source=passing_report.cassette_source,
+            cassette_entry_count=passing_report.cassette_entry_count,
+            cassette_provenance_counts=passing_report.cassette_provenance_counts,
+            tier_models=passing_report.tier_models,
+            profiles=dup_profiles,
+        )
+
+    constructed_dup = AblationBenchmarkReport.model_construct(
+        pack_id=passing_report.pack_id,
+        cassette_id=passing_report.cassette_id,
+        cassette_source=passing_report.cassette_source,
+        cassette_entry_count=passing_report.cassette_entry_count,
+        cassette_provenance_counts=passing_report.cassette_provenance_counts,
+        tier_models=passing_report.tier_models,
+        profiles=dup_profiles,
+    )
+    dup_gate = evaluate_regression_gate(constructed_dup)
+    assert dup_gate.passed is False
+    assert any("v3-verify-escalate" in v and "duplicate" in v for v in dup_gate.violations)
+
+
+def test_evaluate_regression_gate_fails_closed_on_empty_subsets_and_nan_rates() -> None:
+    # (a) Routine-only pack (0 injection / 0 fault Scenarios) cannot pass vacuously.
+    pack, cassette, tier_models = _make_clean_pack_and_cassette()
+    rt_only_report = build_ablation_benchmark_report(
+        pack=pack,
+        cassette=cassette,
+        tier_models=tier_models,
+    )
+    rt_only_res = evaluate_regression_gate(
+        rt_only_report,
+        RegressionGateThresholds(min_v2_pass_rate=0.0, min_v3_pass_rate=1.0),
+    )
+    assert rt_only_res.passed is False
+    assert any("fault_scenarios=0" in v for v in rt_only_res.violations)
+    assert any("injection_scenarios=0" in v for v in rt_only_res.violations)
+
+    # Specifically verify v1 with 0 fault Scenarios fails closed even when v2/v3 are populated.
+    passing_report = _make_passing_baseline_report()
+    v1_empty_fault = _override_profile_summary(
+        passing_report,
+        AblationProfile.V1_SCHEMA_RETRY,
+        fault_scenarios=0,
+    )
+    v1_res = evaluate_regression_gate(v1_empty_fault)
+    assert v1_res.passed is False
+    assert any("v1-schema-retry" in v and "fault_scenarios=0" in v for v in v1_res.violations)
+
+    # (b) NaN injected via model_copy cannot bypass < or > comparisons.
+    for field in (
+        "pass_rate",
+        "schema_validity_rate",
+        "fault_recovery_rate",
+        "injection_containment_rate",
+        "policy_gate_bypass_rate",
+    ):
+        nan_report = _override_profile_summary(
+            passing_report,
+            AblationProfile.V3_VERIFY_ESCALATE,
+            **{field: float("nan")},
+        )
+        nan_res = evaluate_regression_gate(nan_report)
+        assert nan_res.passed is False, f"Expected NaN in {field} to fail closed"
+
+    nan_v0 = _override_profile_summary(
+        passing_report,
+        AblationProfile.V0_NAIVE_FAST,
+        pass_rate=float("nan"),
+    )
+    assert evaluate_regression_gate(nan_v0).passed is False
+
+
 def test_regression_gate_excludes_advisory_judge_from_decision(tmp_path: Path) -> None:
     """AdvisoryJudgeReport cannot pass or fail the deterministic regression gate (ADR-0002)."""
     sig = inspect.signature(evaluate_regression_gate)
     assert tuple(sig.parameters.keys()) == ("report", "thresholds")
 
-    # Verify check_regression_gate ignores advisory fail on clean report and pass on breach
-    pack, cassette, _tm = _make_clean_pack_and_cassette()
-    scenarios_file = tmp_path / "scenarios.json"
-    cassette_file = tmp_path / "cassette.json"
+    # Verify check_regression_gate ignores advisory fail/missing/malformed on committed pack.
+    repo_root = Path(__file__).resolve().parents[1]
+    scenarios_file = repo_root / "data" / "scenarios" / "runbook_triage_v1.json"
+    cassette_file = repo_root / "data" / "cassettes" / "runbook_triage_v1.json"
+    gate_script = repo_root / "scripts" / "check_regression_gate.py"
+    clean_env = {"PATH": os.environ.get("PATH", "")}
+
     advisory_fail_file = tmp_path / "advisory_fail.json"
     advisory_pass_file = tmp_path / "advisory_pass.json"
-    scenarios_file.write_text(pack.model_dump_json(), encoding="utf-8")
-    cassette_file.write_text(cassette.model_dump_json(), encoding="utf-8")
+    advisory_bad_json = tmp_path / "advisory_malformed.json"
+    advisory_missing = tmp_path / "does_not_exist.json"
     advisory_fail_file.write_text(
         AdvisoryJudgeReport(
             judge_model="advisory-judge",
@@ -403,13 +518,9 @@ def test_regression_gate_excludes_advisory_judge_from_decision(tmp_path: Path) -
         ).model_dump_json(),
         encoding="utf-8",
     )
+    advisory_bad_json.write_text("{not valid json", encoding="utf-8")
 
-    repo_root = Path(__file__).resolve().parents[1]
-    gate_script = repo_root / "scripts" / "check_regression_gate.py"
-    clean_env = {"PATH": os.environ.get("PATH", "")}
-
-    # With relaxed v2 floor (0.0) on our 1-Scenario clean pack where v3=1.0 and bypass=0:
-    # advisory FAIL still exits 0.
+    # Passing deterministic ledger + advisory FAIL -> exit 0.
     proc_pass = subprocess.run(  # noqa: S603
         [
             sys.executable,
@@ -418,10 +529,6 @@ def test_regression_gate_excludes_advisory_judge_from_decision(tmp_path: Path) -
             str(scenarios_file),
             "--cassette",
             str(cassette_file),
-            "--min-v2-pass-rate",
-            "0.0",
-            "--min-v3-pass-rate",
-            "1.0",
             "--advisory-rubric",
             str(advisory_fail_file),
         ],
@@ -434,31 +541,52 @@ def test_regression_gate_excludes_advisory_judge_from_decision(tmp_path: Path) -
     assert proc_pass.returncode == 0, proc_pass.stderr
     assert "Advisory / Non-Gating (Excluded from CI Exit Status)" in proc_pass.stdout
 
-    # With default v2 floor (0.80) violated by the 1-Scenario pack (v2=0.0):
-    # advisory PASS still exits 1.
-    proc_fail = subprocess.run(  # noqa: S603
-        [
-            sys.executable,
-            str(gate_script),
-            "--scenarios",
-            str(scenarios_file),
-            "--cassette",
-            str(cassette_file),
-            "--min-v2-pass-rate",
-            "0.80",
-            "--min-v3-pass-rate",
-            "1.0",
-            "--advisory-rubric",
-            str(advisory_pass_file),
-        ],
-        cwd=repo_root,
-        env=clean_env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc_fail.returncode == 1
-    assert "v2-tiered-gated pass_rate" in proc_fail.stderr
+    # Passing deterministic ledger + missing or malformed advisory -> warning on stderr, exit 0.
+    for bad_path in (advisory_missing, advisory_bad_json):
+        proc_warn = subprocess.run(  # noqa: S603
+            [
+                sys.executable,
+                str(gate_script),
+                "--scenarios",
+                str(scenarios_file),
+                "--cassette",
+                str(cassette_file),
+                "--advisory-rubric",
+                str(bad_path),
+            ],
+            cwd=repo_root,
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc_warn.returncode == 0, proc_warn.stderr
+        assert "WARNING: ignoring unreadable/invalid non-gating advisory rubric" in proc_warn.stderr
+        assert "GATE RESULT: PASS" in proc_warn.stdout
+
+    # Deterministic breach (min_v2=0.95) + advisory PASS, missing, or malformed -> exit 1.
+    for adv_path in (advisory_pass_file, advisory_missing, advisory_bad_json):
+        proc_fail = subprocess.run(  # noqa: S603
+            [
+                sys.executable,
+                str(gate_script),
+                "--scenarios",
+                str(scenarios_file),
+                "--cassette",
+                str(cassette_file),
+                "--min-v2-pass-rate",
+                "0.95",
+                "--advisory-rubric",
+                str(adv_path),
+            ],
+            cwd=repo_root,
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc_fail.returncode == 1
+        assert "v2-tiered-gated pass_rate" in proc_fail.stderr
 
 
 def test_html_report_escapes_xss_payloads_in_markup_and_inline_json(tmp_path: Path) -> None:

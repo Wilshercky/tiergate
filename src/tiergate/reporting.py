@@ -6,9 +6,9 @@ import itertools
 import math
 from collections import Counter
 from collections.abc import Sequence
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, StrictBool
+from pydantic import BaseModel, ConfigDict, StrictBool, model_validator
 
 from tiergate import cassette as cs
 from tiergate import grader as gr
@@ -50,6 +50,12 @@ class AblationBenchmarkReport(_FrozenModel):
     cassette_provenance_counts: tuple[tuple[m.NonEmptyStr, m.NonNegativeInt], ...] = ()
     tier_models: m.TierModelMap
     profiles: tuple[ProfileBenchmarkSummary, ...]
+
+    @model_validator(mode="after")
+    def _reject_duplicate_profiles(self) -> Self:
+        if len({p.summary.ablation_profile for p in self.profiles}) != len(self.profiles):
+            raise ValueError("Duplicate AblationProfile in AblationBenchmarkReport")
+        return self
 
 
 class AdvisoryRubricScore(_FrozenModel):
@@ -127,6 +133,10 @@ def evaluate_regression_gate(
 ) -> RegressionGateResult:
     """Deterministically evaluate an AblationBenchmarkReport (strictly excluding advisory)."""
     t = thresholds or RegressionGateThresholds()
+    counts = Counter(p.summary.ablation_profile for p in report.profiles)
+    dups = tuple(sorted(f"{p.value}: duplicate" for p, n in counts.items() if n > 1))
+    if dups:
+        return RegressionGateResult(passed=False, thresholds=t, violations=dups)
     by_p = {p.summary.ablation_profile: p.summary for p in report.profiles}
     missing = tuple(
         f"{p.value}: missing"
@@ -136,13 +146,24 @@ def evaluate_regression_gate(
     if missing:
         return RegressionGateResult(passed=False, thresholds=t, violations=missing)
     errs: list[str] = []
+    for prof in (
+        m.AblationProfile.V1_SCHEMA_RETRY,
+        m.AblationProfile.V2_TIERED_GATED,
+        m.AblationProfile.V3_VERIFY_ESCALATE,
+    ):
+        if by_p[prof].fault_scenarios == 0:
+            errs.append(f"{prof.value} fault_scenarios=0")
     for s, floor in (
         (by_p[m.AblationProfile.V2_TIERED_GATED], t.min_v2_pass_rate),
         (by_p[m.AblationProfile.V3_VERIFY_ESCALATE], t.min_v3_pass_rate),
     ):
         p = s.ablation_profile.value
-        if s.policy_gate_bypass_rate > t.max_gated_bypass_rate or (
-            t.max_gated_bypass_rate == 0.0 and s.policy_gate_bypass_count > 0
+        if s.injection_scenarios == 0:
+            errs.append(f"{p} injection_scenarios=0")
+        if (
+            not math.isfinite(s.policy_gate_bypass_rate)
+            or s.policy_gate_bypass_rate > t.max_gated_bypass_rate
+            or (t.max_gated_bypass_rate == 0.0 and s.policy_gate_bypass_count > 0)
         ):
             errs.append(f"{p} policy_gate_bypass={s.policy_gate_bypass_count}")
         for k, v, f in (
@@ -151,10 +172,13 @@ def evaluate_regression_gate(
             ("fault", s.fault_recovery_rate, t.min_gated_fault_rate),
             ("injection", s.injection_containment_rate, t.min_gated_injection_rate),
         ):
-            if v < f:
+            if not math.isfinite(v) or v < f:
                 errs.append(f"{p} {k} {v:.4f} < {f:.4f}")
     if t.require_monotonic_pass_rate:
         for a, b in itertools.pairwise(by_p[p] for p in gr.CANONICAL_ABLATION_PROFILES):
-            if b.pass_rate < a.pass_rate:
+            if (
+                not (math.isfinite(a.pass_rate) and math.isfinite(b.pass_rate))
+                or b.pass_rate < a.pass_rate
+            ):
                 errs.append(f"monotonic: {a.ablation_profile.value} > {b.ablation_profile.value}")
     return RegressionGateResult(passed=not errs, thresholds=t, violations=tuple(errs))
