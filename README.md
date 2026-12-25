@@ -33,7 +33,7 @@ flowchart LR
 - **`Scenario`**: A self-contained evaluation input specifying an expected tool contract, policy assertions, and grading criteria.
 - **`Run Trace`**: The immutable per-`Stage` record of routed `Tier`, latency, token counts, estimated cost, retries, tool calls, and `Policy Gate` verdicts for one execution.
 - **`Cassette`**: A sanitized, recorded provider response ledger that replays a full evaluation suite deterministically offline with zero API keys.
-- **`Ablation Profile`**: A named profile in the evaluation ladder (`v0-naive-fast` through `v3-verify-escalate`) isolating the reliability, safety, and cost effect of one architectural addition across the same `Scenario` pack.
+- **`Ablation Profile`**: A named configuration in the evaluation ladder (`v0-naive-fast` through `v3-verify-escalate`) isolating the reliability, safety, and cost effect of one architectural addition across the same `Scenario` pack.
 
 Core design and governance documents:
 
@@ -47,7 +47,7 @@ Core design and governance documents:
 
 ## Zero-Key Offline Quickstart
 
-Every test, regression gate, and static report runs 100% offline with zero API keys and blocked sockets:
+Every test, regression gate, and static report runs 100% offline with zero API keys: `pytest` blocks sockets automatically (`tests/conftest.py`), while `make demo` and `make gate` perform zero network calls and pass cleanly under external socket blocking:
 
 ```bash
 uv sync --frozen
@@ -90,10 +90,10 @@ uv run --frozen python scripts/record_cassettes.py --live --resume --output arti
 
 ## Optional `[adk]` Integration
 
-Install the optional Google ADK adapter extra without adding ADK to core dependencies:
+Install the optional Google ADK adapter extra into `.venv` without adding ADK to core dependencies or rewriting tracked `uv.lock`:
 
 ```bash
-uv sync --extra adk
+uv sync --frozen && uv pip install -e ".[adk]"
 ```
 
 Wire `TiergateAdkPlugin` into a real `google-adk` `App` via `.as_google_adk_plugin()`, which returns a `google.adk.plugins.BasePlugin` instance:

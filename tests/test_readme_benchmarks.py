@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import importlib.util
 import re
+import sys
+from collections import Counter
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -20,6 +24,13 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 README_PATH = REPO_ROOT / "README.md"
 SCENARIOS_PATH = REPO_ROOT / "data" / "scenarios" / "runbook_triage_v1.json"
 CASSETTE_PATH = REPO_ROOT / "data" / "cassettes" / "runbook_triage_v1.json"
+ABLATION_SCRIPT_PATH = REPO_ROOT / "scripts" / "ablation_report.py"
+HARNESS_GUARD_PATH = REPO_ROOT / "scripts" / "check_harness.py"
+
+_WORKED_CORE_LOC = 2432
+_WORKED_CASSETTE_TOTAL = 344
+_WORKED_STUB_ENTRIES = 320
+_WORKED_FAULT_ENTRIES = 24
 
 _EXPECTED_HEADERS = (
     "Ablation Profile",
@@ -196,12 +207,142 @@ def test_readme_benchmark_table_matches_offline_cassette_replay() -> None:
         )
 
 
-def test_readme_discloses_offline_stubbed_provenance_and_has_no_secrets() -> None:
+def _load_script_attr(script_path: Path, attr: str) -> object:
+    mod_name = f"_tiergate_test_{script_path.stem}"
+    module = sys.modules.get(mod_name)
+    if module is None:
+        spec = importlib.util.spec_from_file_location(mod_name, script_path)
+        assert spec is not None
+        assert spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[mod_name] = module
+        try:
+            spec.loader.exec_module(module)
+        except Exception:
+            sys.modules.pop(mod_name, None)
+            raise
+    return getattr(module, attr)
+
+
+def _compute_actual_core_loc() -> int:
+    count_code_lines = _load_script_attr(HARNESS_GUARD_PATH, "_count_code_lines")
+    assert callable(count_code_lines)
+    src_root = REPO_ROOT / "src" / "tiergate"
+    total = 0
+    for py_file in sorted(src_root.rglob("*.py")):
+        rel = py_file.relative_to(REPO_ROOT)
+        if rel.parts[:3] == ("src", "tiergate", "adapters"):
+            continue
+        loc = count_code_lines(py_file.read_text(encoding="utf-8"))
+        assert isinstance(loc, int)
+        total += loc
+    return total
+
+
+def _assert_readme_provenance(readme_text: str, cassette: Cassette) -> None:
+    plain = readme_text.replace("`", "")
+    counts = Counter(entry.provenance or "unspecified" for entry in cassette.entries)
+    total_entries = len(cassette.entries)
+    stub_count = counts["offline-stubbed"]
+    fault_count = counts["synthetic-fault"]
+
+    assert total_entries == _WORKED_CASSETTE_TOTAL
+    assert stub_count == _WORKED_STUB_ENTRIES
+    assert fault_count == _WORKED_FAULT_ENTRIES
+
+    assert f'source: "{cassette.source}"' in plain
+    assert f"{total_entries} total entries" in plain
+    assert f"{stub_count} offline-stubbed" in plain
+    assert f"{fault_count} synthetic-fault" in plain
+
+
+def _assert_readme_core_loc(readme_text: str, actual_core_loc: int) -> None:
+    assert actual_core_loc == _WORKED_CORE_LOC
+    plain = readme_text.replace("`", "")
+    match = re.search(r"src/tiergate/,\s*([\d,]+)\s*LOC", plain)
+    assert match is not None, "Could not locate standalone core LOC figure in README.md"
+    readme_loc = int(match.group(1).replace(",", ""))
+    assert readme_loc == actual_core_loc, (
+        f"README core LOC {readme_loc} drifted from check_harness.py {actual_core_loc}"
+    )
+
+
+def _assert_readme_tier_models(readme_text: str, expected: TierModelMap) -> None:
+    plain = readme_text.replace("`", "")
+    bench_match = re.search(
+        r"Tier map:\s*fast=([^\s,)]+),\s*balanced=([^\s,)]+),\s*frontier=([^\s,)]+)",
+        plain,
+    )
+    assert bench_match is not None, "Could not locate benchmark Tier map in README.md"
+    assert (bench_match.group(1), bench_match.group(2), bench_match.group(3)) == (
+        expected.fast,
+        expected.balanced,
+        expected.frontier,
+    )
+
+    adk_match = re.search(
+        r'TierModelMap\(\s*fast="([^"]+)",\s*balanced="([^"]+)",\s*frontier="([^"]+)",?\s*\)',
+        readme_text,
+    )
+    assert adk_match is not None, "Could not locate ADK TierModelMap snippet in README.md"
+    assert (adk_match.group(1), adk_match.group(2), adk_match.group(3)) == (
+        expected.fast,
+        expected.balanced,
+        expected.frontier,
+    )
+
+
+def _assert_readme_metadata(
+    readme_text: str,
+    cassette: Cassette,
+    actual_core_loc: int,
+    expected_tier_models: TierModelMap,
+) -> None:
+    _assert_readme_provenance(readme_text, cassette)
+    _assert_readme_core_loc(readme_text, actual_core_loc)
+    _assert_readme_tier_models(readme_text, expected_tier_models)
+
+
+def test_readme_discloses_offline_stubbed_provenance_loc_tiers_and_has_no_secrets() -> None:
     assert README_PATH.is_file(), "README.md must exist at repository root"
     readme_text = README_PATH.read_text(encoding="utf-8")
+    cassette = load_cassette(CASSETTE_PATH)
 
-    assert 'source: "offline-stubbed"' in readme_text
-    assert "320" in readme_text
-    assert "24" in readme_text
-    assert "synthetic-fault" in readme_text
+    default_tier_models = cast(
+        TierModelMap, _load_script_attr(ABLATION_SCRIPT_PATH, "DEFAULT_TIER_MODELS")
+    )
+    cassette_tier_models = _infer_tier_models(cassette)
+    assert cassette_tier_models == default_tier_models
+
+    _assert_readme_metadata(readme_text, cassette, _compute_actual_core_loc(), default_tier_models)
     assert scan_for_secrets(readme_text) == ()
+
+
+@pytest.mark.parametrize(
+    ("target", "replacement"),
+    [
+        ("24 `synthetic-fault`", "25 `synthetic-fault`"),
+        ("320 `offline-stubbed`", "319 `offline-stubbed`"),
+        ("344 total entries", "345 total entries"),
+        ("2,432 LOC", "2,433 LOC"),
+        ("fast=gemini-3.5-flash-lite", "fast=gemini-wrong-fast"),
+        ("balanced=gemini-helium", "balanced=gemini-wrong-balanced"),
+        ("frontier=gemini-4-neon", "frontier=gemini-wrong-frontier"),
+        ('fast="gemini-3.5-flash-lite"', 'fast="gemini-wrong-fast"'),
+        ('balanced="gemini-helium"', 'balanced="gemini-wrong-balanced"'),
+        ('frontier="gemini-4-neon"', 'frontier="gemini-wrong-frontier"'),
+    ],
+)
+def test_readme_pinned_metadata_rejects_mutations(target: str, replacement: str) -> None:
+    readme_text = README_PATH.read_text(encoding="utf-8")
+    assert target in readme_text, f"Expected literal {target!r} not found in README.md"
+    mutated = readme_text.replace(target, replacement, 1)
+
+    cassette = load_cassette(CASSETTE_PATH)
+    default_tier_models = cast(
+        TierModelMap, _load_script_attr(ABLATION_SCRIPT_PATH, "DEFAULT_TIER_MODELS")
+    )
+    actual_core_loc = _compute_actual_core_loc()
+
+    with pytest.raises(AssertionError):
+        _assert_readme_metadata(mutated, cassette, actual_core_loc, default_tier_models)

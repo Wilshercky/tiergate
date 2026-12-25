@@ -866,7 +866,7 @@ wheels = [
 
 [[package]]
 name = "tiergate"
-version = "0.1.0.dev0"
+version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "google-genai" },

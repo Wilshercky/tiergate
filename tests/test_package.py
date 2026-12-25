@@ -7,7 +7,7 @@ import tiergate
 
 
 def test_package_exports_version() -> None:
-    assert tiergate.__version__ == "0.1.0.dev0"
+    assert tiergate.__version__ == "0.1.0"
 
 
 def test_offline_guard_blocks_create_connection() -> None:
