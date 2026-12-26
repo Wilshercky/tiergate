@@ -542,6 +542,8 @@ def process_before_model(
     q: m.QuarantinedTicket | None,
     triage: m.TriageOutput | None,
     plan: m.PlanOutput | None,
+    *,
+    custom_policy_mode: bool = False,
 ) -> object | None:
     """Scan all contents/facts raw, attach P0/P1 framing, compact in place, or short-circuit."""
     ro, budget = stage in {m.Stage.TRIAGE, m.Stage.VERIFY}, cfg.stage_char_budgets.for_stage(stage)
@@ -611,7 +613,9 @@ def process_before_model(
             omitted_chars=max(0, raw_del - fin_del),
             budget_overflow=ovf,
             read_only=ro,
-            allowed_tool_schemas=ctx_guard.allowed_tool_schemas_for_stage(stage),
+            allowed_tool_schemas=(
+                () if custom_policy_mode else ctx_guard.allowed_tool_schemas_for_stage(stage)
+            ),
             p0_text=p0,
             p1_text=p1,
             p2_text=p2,

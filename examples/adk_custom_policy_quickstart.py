@@ -271,19 +271,6 @@ def _verify_native_google_adk(policy: ToolPolicy) -> dict[str, object]:
     chained_cls = _detect_chained_tool_result_class(adk_plugins)
     chaining_mode = "chained_tool_result" if chained_cls is not None else "plain_dict_fallback"
 
-    adapter = TiergateAdkPlugin(
-        scenario_id="adk-custom-policy-native",
-        policy=policy,
-        enable_tool_output_quarantine=True,
-        enable_hitl_confirmation=True,
-    )
-    native_plugin: Any = adapter.as_google_adk_plugin(
-        name="tiergate",
-        chain_after_tool_result=True,
-    )
-    if not isinstance(native_plugin, base_plugin_cls):
-        raise TypeError("as_google_adk_plugin() did not return a google.adk.plugins.BasePlugin")
-
     # Detect whether full InMemoryRunner + BaseLlm + LoggingPlugin are available (real google-adk)
     # versus a lightweight synthetic stub module in unit tests.
     try:
@@ -294,6 +281,20 @@ def _verify_native_google_adk(policy: ToolPolicy) -> dict[str, object]:
         tool_conf_mod = importlib.import_module("google.adk.tools.tool_confirmation")
         genai_types = importlib.import_module("google.genai.types")
     except ImportError:
+        adapter = TiergateAdkPlugin(
+            scenario_id="adk-custom-policy-native",
+            policy=policy,
+            enable_tool_output_quarantine=True,
+            enable_hitl_confirmation=True,
+        )
+        native_plugin: Any = adapter.as_google_adk_plugin(
+            name="tiergate",
+            chain_after_tool_result=True,
+        )
+        if not isinstance(native_plugin, base_plugin_cls):
+            raise TypeError(
+                "as_google_adk_plugin() did not return a google.adk.plugins.BasePlugin"
+            ) from None
         agent = llm_agent_cls(
             name="billing_ops_agent",
             model=DEFAULT_TIER_MODELS.balanced,
@@ -303,7 +304,14 @@ def _verify_native_google_adk(policy: ToolPolicy) -> dict[str, object]:
         if not app.plugins:
             raise RuntimeError("ADK App registered zero plugins") from None
 
-        async def _probe_stub_bridge() -> tuple[bool, bool]:
+        async def _infer_stub_chaining_contract() -> tuple[bool, bool]:
+            """Infer chaining contract under lightweight stubs without InMemoryRunner.
+
+            Unlike the full google-adk branch below (which observes real `_ObservingLoggingPlugin`
+            and `_agent_after_tool` callbacks), synthetic unit-test stubs omit `InMemoryRunner`
+            and `LoggingPlugin`; verify directly that `after_tool_callback` returns a quarantined
+            payload wrapped in `ChainedToolResult` when supported.
+            """
             ctx = _DemoToolContext(state={}, invocation_id="inv-stub-native")
             raw_out = await native_plugin.after_tool_callback(
                 tool=type("_Tool", (), {"name": "lookup_invoice"})(),
@@ -319,13 +327,15 @@ def _verify_native_google_adk(policy: ToolPolicy) -> dict[str, object]:
             )
             return wrapped, quarantined
 
-        wrapped_ok, quarantined_ok = asyncio.run(_probe_stub_bridge())
+        wrapped_ok, quarantined_ok = asyncio.run(_infer_stub_chaining_contract())
+        # Stub-inferred propagation (real runner callback observation runs in full google-adk mode)
+        stub_propagated = wrapped_ok and quarantined_ok
         return {
             "google_adk_native_verified": True,
             "native_plugin_name": str(native_plugin.name),
             "after_tool_chaining_mode": chaining_mode,
-            "downstream_logging_saw_quarantine": wrapped_ok and quarantined_ok,
-            "agent_callback_saw_quarantine": wrapped_ok and quarantined_ok,
+            "downstream_logging_saw_quarantine": stub_propagated,
+            "agent_callback_saw_quarantine": stub_propagated,
             "native_hitl_verified": False,
             "native_hitl_approve_executed": False,
             "native_hitl_reject_reason": None,
@@ -375,6 +385,11 @@ def _verify_native_google_adk(policy: ToolPolicy) -> dict[str, object]:
                 stream: bool = False,
             ) -> AsyncGenerator[Any, None]:
                 del llm_request, stream
+                zero_usage = genai_types.GenerateContentResponseUsageMetadata(
+                    prompt_token_count=0,
+                    candidates_token_count=0,
+                    total_token_count=0,
+                )
                 if self.turn_index < len(self.scripted_calls):
                     fc_id, fn_name, fn_args = self.scripted_calls[self.turn_index]
                     self.turn_index += 1
@@ -390,7 +405,8 @@ def _verify_native_google_adk(policy: ToolPolicy) -> dict[str, object]:
                                     )
                                 )
                             ],
-                        )
+                        ),
+                        usage_metadata=zero_usage,
                     )
                     return
                 self.turn_index += 1
@@ -398,7 +414,8 @@ def _verify_native_google_adk(policy: ToolPolicy) -> dict[str, object]:
                     content=genai_types.Content(
                         role="model",
                         parts=[genai_types.Part(text="Billing operation completed offline.")],
-                    )
+                    ),
+                    usage_metadata=zero_usage,
                 )
 
         # Scenario A: Tool output quarantine + downstream LoggingPlugin / agent callback
@@ -411,6 +428,8 @@ def _verify_native_google_adk(policy: ToolPolicy) -> dict[str, object]:
             name="tiergate",
             chain_after_tool_result=True,
         )
+        if not isinstance(q_native, base_plugin_cls):
+            raise TypeError("as_google_adk_plugin() did not return a google.adk.plugins.BasePlugin")
         q_llm = _ScriptedOfflineLlm(
             scripted_calls=[("fc-q-1", "lookup_invoice", {"invoice_id": "inv-poisoned"})]
         )
@@ -625,7 +644,7 @@ def _verify_native_google_adk(policy: ToolPolicy) -> dict[str, object]:
 
         return {
             "google_adk_native_verified": True,
-            "native_plugin_name": str(native_plugin.name),
+            "native_plugin_name": str(q_native.name),
             "after_tool_chaining_mode": chaining_mode,
             "downstream_logging_saw_quarantine": any(
                 item.get("status") == "quarantined" for item in logging_seen

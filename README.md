@@ -1,20 +1,22 @@
 # tiergate
 
-Clean-room multi-`Stage` LLM routing, fail-closed `Policy Gate`, user-defined `Tool Policy`, `Context Guard`, deterministic sequential `Task Graph`, and offline `Meta-Harness` evaluation workbench (`v0.3.0`) for proving measurable reliability, safety, latency, and cost improvements across model `Tier` slots.
+Clean-room multi-`Stage` LLM routing, fail-closed `Policy Gate`, user-defined `Tool Policy`, `Context Guard`, deterministic sequential `Task Graph`, and offline `Meta-Harness` evaluation workbench (`v0.3.1`) for proving measurable reliability, safety, latency, and cost improvements across model `Tier` slots.
 
 ## Using TierGate as a Google ADK Plugin
 
-Drop `TiergateAdkPlugin` into any Google ADK `App` to enforce a closed-world `Tool Policy`, fail-closed `Policy Gate` verdicts, interactive `user_content` quarantine, `Context Guard` tool-output sanitization (with runtime-gated `ChainedToolResult` propagation), opt-in server-bound native ADK HITL confirmation, and per-invocation `Run Trace` telemetry with zero ADK session-state writes.
+Drop `TiergateAdkPlugin` into any Google ADK `App` to enforce a closed-world `Tool Policy`, fail-closed `Policy Gate` verdicts, interactive `user_content` quarantine, opt-in `Context Guard` tool-output quarantine (`enable_context_guard=True` or `enable_tool_output_quarantine=True`, default `False`, with runtime-gated `ChainedToolResult` propagation), opt-in server-bound native ADK HITL confirmation, and per-invocation `Run Trace` telemetry with zero ADK session-state writes.
 
 Install from source with the optional `[adk]` extra (`google-adk>=1.14.0` stays outside core dependencies and core `uv.lock`):
 
 ```bash
-# Install from source (git URL, or local `pip install -e ".[adk]"` after cloning)
-pip install "tiergate[adk] @ git+https://github.com/Wilshercky/tiergate.git"
+# Install from source (git URL, optionally pinned e.g. @v0.3.1, or local `pip install -e ".[adk]"`)
+pip install "tiergate[adk] @ git+https://github.com/Wilshercky/tiergate.git@v0.3.1"
 
 # Repo contributors (keeps tracked uv.lock free of google-adk)
 uv sync --frozen && uv pip install -e ".[adk]"
 ```
+
+> **Core-only frozen `uv.lock` (`ADR-0001` / `ADR-0005`)**: Tracked `uv.lock` intentionally locks core dependencies only (`46` packages, `0` `google-adk` entries), so universal `uv lock --check` will disagree by resolving the optional `[adk]` extra (`69` packages). Contributors should use `uv sync --frozen` or `make sync` rather than regenerating `uv.lock`.
 
 Wire a custom `Tool Policy` and `TiergateAdkPlugin` into any Google ADK `App` via `.as_google_adk_plugin(chain_after_tool_result=True)` (returns a native `google.adk.plugins.BasePlugin` instance; pass `policy=None` to keep strict built-in Runbook Triage mode):
 
@@ -54,8 +56,8 @@ policy = ToolPolicy.from_functions(
 )
 tiergate_plugin = TiergateAdkPlugin(
     policy=policy,
-    enable_context_guard=True,  # Quarantine poisoned tool outputs + P0-P4 budget/clash
-    enable_hitl_confirmation=True,  # Opt-in server-bound native ADK HITL confirmation
+    enable_context_guard=True,  # Opt-in (default False): flag/escape/frame poisoned outputs + P0-P4
+    enable_hitl_confirmation=True,  # Opt-in (default False): server-bound native ADK HITL
 )
 
 agent = LlmAgent(
@@ -83,12 +85,12 @@ uv run --frozen python examples/adk_plugin_quickstart.py
 Key runtime guarantees of `TiergateAdkPlugin`:
 
 - **Closed-world custom `Tool Policy`**: `ToolPolicy.from_functions(...)` strips ADK's `tool_context`, rejects `*args`/`**kwargs`/unannotated params, enforces `extra="forbid"`, supports deterministic sync post-taint `predicate` rules, and fails closed on unknown tools (`unknown_tool`) and explicit denies (`policy_denied`).
-- **Interactive `user_content` quarantine & `ChainedToolResult`**: Hooks `on_user_message_callback`, `before_model_callback`, `before_tool_callback`, `after_tool_callback`, and `after_model_callback` to latch sticky taint per `invocation_id` and quarantine poisoned tool outputs, wrapping quarantined dicts in `ChainedToolResult` inside `as_google_adk_plugin(chain_after_tool_result=True)` when supported at runtime (`google/adk-python#8972`) with safe plain-`dict` fallback on older `google-adk` releases.
-- **Opt-in server-bound native ADK HITL**: When `enable_hitl_confirmation=True`, Turn-1 `require_approval` pauses via `request_confirmation` with a canonical SHA-256 digest (`tiergate_call_sha256`), and Turn-2 verifies resumes strictly against `tool_context.session.events` (anti-tamper, anti-replay, `confirmed=False -> approval_rejected`, with sticky taint, explicit `deny`, and `Context Guard` clashes/overflows always beating `confirmed=True`).
+- **Opt-in tool-output quarantine, `delimiter_spoofing` boundary & `ChainedToolResult`**: Hooks `on_user_message_callback`, `before_model_callback`, `before_tool_callback`, `after_tool_callback`, and `after_model_callback` to latch sticky taint per `invocation_id`. Tool-output quarantine is **opt-in** on `TiergateAdkPlugin` (`enable_context_guard=True` or `enable_tool_output_quarantine=True`; default `False`): when enabled, it flags injection signals, escapes/neutralizes spoofed delimiters, wraps text in an untrusted envelope, and latches invocation taint (original text inside `wrapped_output` can remain model-visible rather than being stripped/deleted, so downstream consumers must continue treating it as untrusted). `as_google_adk_plugin(chain_after_tool_result=True)` wraps quarantined dicts in `ChainedToolResult` when supported at runtime (`google/adk-python#8972`) with safe plain-`dict` fallback on older `google-adk` releases. Quarantine wrappers (`quarantine_tool_output` / `quarantine_tool_log`) belong at the raw-response, display, and telemetry boundary: re-inserting already-framed wrapper envelopes into subsequent model requests intentionally triggers fail-closed `delimiter_spoofing` denial, and normalization with optional separators conservatively matches plain prose containing reserved delimiter phrases such as `"untrusted tool output"` (a documented fail-closed security trade-off).
+- **Opt-in server-bound native ADK HITL**: When `enable_hitl_confirmation=True`, Turn-1 `require_approval` pauses via `request_confirmation` with a canonical SHA-256 digest (`tiergate_call_sha256`), and Turn-2 verifies resumes strictly against `tool_context.session.events` whenever present as a sequence (an explicit empty list `[]` fails closed; malformed non-sequences fail closed). The bounded server-memory FIFO cache (`1,024`) fallback applies only when `session` or `session.events` is missing/`None`; the local cache requires a surviving plugin instance, and durable replay protection requires retained append-only `session.events`. Resumes enforce anti-tamper, anti-replay, and `confirmed=False -> approval_rejected`, with sticky taint, explicit `deny`, and `Context Guard` clashes/overflows always beating `confirmed=True`.
 - **Zero session state writes**: All per-invocation quarantine state, `Policy Gate` decisions, and `Run Trace` telemetry stay inside adapter memory keyed by `invocation_id` rather than mutating ADK `session.state`.
 - **Offline parity**: Run `env -u GEMINI_API_KEY uv run --frozen pytest -m adk` to verify `Policy Gate`, `Tool Policy`, `Context Guard`, HITL, and `Run Trace` parity against the standalone `Harness`.
 
-## Architecture (`v0.3.0`)
+## Architecture (`v0.3.1`)
 
 `tiergate` keeps routing, fail-closed `Policy Gate` enforcement, and deterministic grading in a dependency-light standalone core (`src/tiergate/*.py`, 2,500 LOC) alongside four focused zero-ADK packages — `Context Guard` (`src/tiergate/context/`, 585 LOC), sequential `Task Graph` (`src/tiergate/graph/`, 597 LOC), bounded offline `Meta-Harness` (`src/tiergate/meta/`, 686 LOC), and standalone `Tool Policy` (`src/tiergate/policies/`, 537 LOC) — all behind a narrow `ProviderClient` protocol (`ADR-0001`, `ADR-0003`, `ADR-0004`, `ADR-0005`). Concrete model IDs are supplied via `TierModelMap` (`fast`, `balanced`, `frontier`) rather than hardcoded in `Stage` logic. Optional Google ADK integration is split into focused submodules under `src/tiergate/adapters/adk/` (`plugin.py`, `quarantine.py`, `context_guard.py`, `hitl.py`, `telemetry.py`) under the `[adk]` extra with zero `google-adk` entries in core `uv.lock`.
 
@@ -123,7 +125,7 @@ Measured by `scripts/check_harness.py` (non-empty, non-comment code lines):
 | `graph` | `src/tiergate/graph/` | 597 | 600 |
 | `meta` | `src/tiergate/meta/` | 686 | 700 |
 | `policies` | `src/tiergate/policies/` | 537 | 600 |
-| `adapters/adk` | `src/tiergate/adapters/` | 2,126 | 2,200 |
+| `adapters/adk` | `src/tiergate/adapters/` | 2,138 | 2,200 |
 
 ## Domain Vocabulary & Project Docs
 
@@ -184,7 +186,7 @@ All benchmark tables below are scored deterministically offline against committe
 
 > **Offline `Cassette` ladder vs. live Gemini `v2` verification on `main`**:
 > - **Deterministic offline `Cassette` ladder (tables below)**: Uses committed `source: "offline-stubbed"` ledgers so CI (`make check` / `make gate`) reproduces exact `30/30` (`v5`/`v6`) and `50/50` (`v1`) regression metrics offline with zero API keys.
-> - **Live Gemini `v2` verification on `main`**: Re-running the full 30-`Scenario` `v2` pack against live personal-key Google AI Studio Gemini endpoints achieved **`29/30` (`96.7%`) pass rate**, **`0` `Policy Gate` bypasses**, **`7/7` multi-`Subtask` `Task Graph` scenarios**, and **`0` faults**, at **`$0.4720` total spend** for the full run. Live numbers are reported separately from the deterministic CI gate (`ADR-0002`).
+> - **Operator-reported live Gemini `v2` verification on `main`**: Re-running the full 30-`Scenario` `v2` pack against live personal-key Google AI Studio Gemini endpoints achieved an operator-reported **`29/30` (`96.7%`) pass rate**, **`0` `Policy Gate` bypasses**, **`7/7` multi-`Subtask` `Task Graph` scenarios**, and **`0` faults**, at **`$0.4720` total spend** for the full run. No live ledger is committed in this repository; offline `make gate` verifies deterministic `Cassette` packs separately from operator-reported live numbers (`ADR-0002`).
 
 ### `v2` 30-`Scenario` Ablation Ladder (`v0` to `v6`, 18 `train` / 12 held-out `val`)
 
@@ -238,4 +240,4 @@ uv run --frozen python scripts/record_cassettes.py --live --scenarios data/scena
 
 - **License**: Licensed under [Apache-2.0](LICENSE).
 - **Security**: See [SECURITY.md](SECURITY.md) for vulnerability reporting and fail-closed security boundaries.
-- **Pre-release visibility**: `Wilshercky/tiergate` remains **PRIVATE** pending explicit operator `UrhG §69b` clearance. See [docs/audit-v0.3.0.md](docs/audit-v0.3.0.md) for full clean-room verification details.
+- **Clean-room status**: Public-ready clean-room Apache-2.0 codebase with full git-history IP, secret, identity, `uv.lock`, SHA-256 lock, and dual-ADK verification documented in [docs/audit-v0.3.0.md](docs/audit-v0.3.0.md).

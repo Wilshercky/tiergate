@@ -124,3 +124,10 @@ Measured using the exact `scripts/check_harness.py` rule (non-empty, non-`#`-com
    git push origin v0.3.0
    ```
 4. Do not flip repository visibility to public or publish packages to PyPI until explicit operator clearance is obtained.
+
+## v0.3.1 Pre-Public Addendum (2026-12-26)
+
+1. **Cross-model pre-public review of `v0.3.0` (`bdbf32516201cfcb4e47b47b7bddedc26fd21305`)**: Returned **`SHIP PUBLIC WITH OPTIONAL NITS`** (`0` blockers, `2` Medium, `5` Low). Audited **`92` commits**, **`398` trees**, **`459` unique blobs**, and **`106` tracked files** at the `v0.3.0` tag: **`0`** real secrets, private keys, local workstation paths, personal emails, or binary blobs; **`92/92`** `Wilshercky <40641443+Wilshercky@users.noreply.github.com>` commit authors; **`0`** `Co-Authored-By:` trailers; **Gitleaks `8.30.1`** clean (only synthetic test fixture in `tests/test_recorder_sanitizer.py:154-162`); **Apache-2.0** license verified; **`0`** `google-adk` entries in core `uv.lock` (`46` packages). All 7 optional audit nits and 3 PR `#48` quickstart nits are resolved in `v0.3.1`.
+2. **Release tag ref types**: Historical tags `v0.1.0` (`f75f68db`), `v0.1.1` (`4774a908`), `v0.2.0` (`9393f857`), and `v0.2.1` (`f356f083`) are annotated tags; `v0.2.2` (`7d382e83`) and `v0.3.0` (`bdbf3251`) are lightweight tags (intentionally left unmoved to preserve immutable tag refs). The `v0.3.1` release tag is to be created as an **annotated** tag (`git tag -a v0.3.1 ...`).
+3. **Benign historical workflow labels**: Historical commit `0243973` (`docs/agents/issue-tracker.md:39-42`) contained `/wayfinder` issue labels (removed at `fdd4990` and absent at tip); 10 older commit messages mention `Opus`; workflow docs describe review tools and methods. Full audit confirmed zero private endpoints, sibling code, or credentials — intentionally retained without rewriting git history.
+4. **Post-flip public verification checklist item**: Immediately after flipping repository visibility from `PRIVATE` to `PUBLIC`, verify GitHub's public **Report a vulnerability** form (`https://github.com/Wilshercky/tiergate/security/advisories/new`) returns HTTP `200`.
