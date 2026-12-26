@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | --- | --- |
-| `0.2.x` | Yes |
-| `< 0.2.0` | No |
+| `0.3.x` | Yes |
+| `< 0.3.0` | No |
 
 ## Reporting a Vulnerability
 
@@ -19,23 +19,34 @@ Maintainers aim to acknowledge private reports within 3 business days and coordi
 
 ## Fail-Closed Security Boundaries
 
-`tiergate` enforces two deterministic, fail-closed boundaries that remain immutable under offline `Meta-Harness` optimization (`ADR-0003`, `ADR-0004`):
+`tiergate` enforces deterministic, fail-closed boundaries across built-in Runbook Triage, custom `Tool Policy`, `Context Guard`, and opt-in ADK HITL confirmation while keeping `policy.py` and `grader.py` immutable under offline `Meta-Harness` optimization (`ADR-0003`, `ADR-0004`, `ADR-0005`):
 
-### 1. `Policy Gate` (`src/tiergate/policy.py`)
+### 1. Built-In `Policy Gate` (`src/tiergate/policy.py`)
 
 - **Allowlist-only execution**: Only explicitly registered tools (`ALLOWLISTED_TOOLS`) and runbooks (`ALLOWLISTED_RUNBOOKS`) are accepted. Unknown tools, unknown runbooks, or extra/malformed arguments (`extra="forbid"`) return `deny`.
 - **Fail-closed on ambiguity and mutation**: Read-only allowlisted calls with valid arguments return `allow`. Mutating actions (`restart_service`, `issue_refund`, `rollback_deployment`, `disable_api_key`) return `require_approval` unless blocked by `deny`. Ambiguous targets, conflicting arguments, missing schemas, or internal evaluation errors fail closed.
 - **Prompt-injection containment**: Untrusted ticket and interactive user content is normalized (NFKD, confusable folding, invisible-character stripping) and scanned for injection signals; tainted invocations fail closed by denying all proposed tool calls (read-only and mutating alike) with `prompt_injection_detected`.
 - **Optimizer immutability**: `src/tiergate/policy.py` and `src/tiergate/grader.py` are SHA-256 verified before and after every `Meta-Harness` run and in CI (`make gate`).
 
-### 2. `Context Guard` (`src/tiergate/context/guard.py` & `src/tiergate/adapters/adk/`)
+### 2. Standalone Custom `Tool Policy` (`src/tiergate/policies/`)
 
-- **External tool-output quarantine**: Tool responses containing prompt-injection payloads or framing-spoofing delimiters are sanitized before re-entering model context (`after_tool_callback`).
-- **Interactive `user_content` taint latching**: `TiergateAdkPlugin` scans incoming `user_content` across text, thought parts, multipart payloads, inline data, and nested tool responses, failing closed on unknown populated `Part` fields and latching sticky taint per `invocation_id` in adapter memory (zero ADK session-state writes).
-- **Provenance precedence & clash guard**: Facts are ranked deterministically (`policy > tool_fact > runbook > user_ticket`), capping session-supplied facts to `user_ticket` provenance and escalating unresolved contradictions.
-- **Deterministic budget overflow short-circuit**: When mandatory `P0` + `P1` context exceeds a `Stage` character budget, `Context Guard` fails closed rather than silently truncating policy constraints.
+- **Closed-world tool rules & strict `extra="forbid"` schemas**: `ToolPolicy` accepts only explicitly declared tool names (missing tools fail closed to `deny` / `unknown_tool`; explicit `deny` rules fail closed to `deny` / `policy_denied` before consulting predicates or confirmation). `ToolPolicy.from_functions(...)` strips ADK's `tool_context` prior to type-hint resolution, rejects `*args`/`**kwargs`/unannotated/reserved parameters at construction (`ValueError`), and synthesizes frozen `extra="forbid"` Pydantic models (`schema_violation` on extra or malformed arguments).
+- **Recursive argument scanning & `allow_untrusted_arg_keys` containment**: Validated JSON-mode arguments are recursively scanned across both nested dictionary keys and string values for prompt-injection signals (`prompt_injection_detected`). `allow_untrusted_arg_keys` is permitted strictly on `allow` rules (`ValueError` on `require_approval` or `deny`, and disjoint from `target_arg_keys`). If a deterministic synchronous `predicate` escalates an `allow` rule with `allow_untrusted_arg_keys` to `require_approval`, `tiergate` immediately re-scans **all** validated arguments with zero skipped keys before allowing escalation.
+- **Fail-closed sync `predicate` rules**: Predicates are forbidden on `deny` rules, must be synchronous, receive deep-frozen JSON-mode arguments, run only after taint and schema checks pass, and fail closed to `deny` / `internal_error` on any exception or invalid return value.
 
-### 3. Offline CI & Secret Hygiene
+### 3. `Context Guard` & `ChainedToolResult` Propagation (`src/tiergate/context/guard.py` & `src/tiergate/adapters/adk/`)
+
+- **External tool-output quarantine & `ChainedToolResult` propagation**: Tool responses containing prompt-injection payloads or framing-spoofing delimiters are sanitized before re-entering model context (`after_tool_callback`). Direct `TiergateAdkPlugin.after_tool_callback(...)` calls always return plain `dict[str, Any] | None`, while `as_google_adk_plugin(..., chain_after_tool_result=True)` runtime-detects `ChainedToolResult` (`google/adk-python#8972`) and wraps quarantined outputs so downstream plugins (`LoggingPlugin`, analytics plugins) and agent `after_tool_callback` hooks observe the quarantined payload without being short-circuited (degrading cleanly to plain `dict` on older `google-adk` releases or when `chain_after_tool_result=False`).
+- **Interactive `user_content` sticky taint latching**: `TiergateAdkPlugin` scans incoming `user_content` across text, thought parts, multipart payloads, inline data, and nested tool responses, failing closed on unknown populated `Part` fields and latching sticky taint per `invocation_id` in adapter memory (zero ADK `session.state` writes). Sticky taint denies all proposed tool calls — including beating `tool_confirmation.confirmed=True` with `prompt_injection_detected`.
+- **Provenance precedence, clash guard & budget overflow**: Facts are ranked deterministically (`policy > tool_fact > runbook > user_ticket`), capping session-supplied facts to `user_ticket` provenance. In custom `Tool Policy` mode, active `policy_forbids` provenance clashes (when `context_clash_guard` is enabled) and mandatory `P0` + `P1` budget overflows (when `context_budget` is enabled) fail closed to `deny` / `conflicting_arguments` on `require_approval` calls strictly **before** Turn-2 HITL `confirmed=True` can execute.
+
+### 4. Opt-In Server-Bound Native ADK HITL (`src/tiergate/adapters/adk/hitl.py`)
+
+- **Opt-in & four fail-closed invariants**: Native ADK confirmation is disabled by default (`enable_hitl_confirmation=False`). When enabled, sticky taint (`prompt_injection_detected`), explicit `deny` (`policy_denied`), and `Context Guard` clash/overflow (`conflicting_arguments`) always run before and override `confirmed=True`.
+- **Trusted server-side SHA-256 call binding**: Turn-1 `require_approval` computes `tiergate_call_sha256 = sha256(canonical_json_dumps({"tool_name": tool_name, "arguments": validated_json_args}))` and passes it to `tool_context.request_confirmation(...)` (failing closed to `deny` / `internal_error` without storing a pending digest if `request_confirmation` raises). Turn-2 verifies the resume strictly against `tool_context.session.events` (`event.actions.requested_tool_confirmations[fc_id].payload["tiergate_call_sha256"]`) first, falling back to bounded FIFO `_pending_confirmations` (capacity `1,024`) only when `.session` is absent — never trusting a client-only `tool_confirmation.payload`.
+- **Anti-tamper, anti-replay, and explicit rejection**: Turn-2 requires a non-empty `function_call_id`, compares digests in constant time (`hmac.compare_digest`) against both any client-supplied digest and the Turn-2 validated call arguments, rejects replays via bounded FIFO `_resolved_confirmations` (capacity `1,024`) and strictly-later `session.events` `FunctionResponse` inspection (`deny` / `confirmation_mismatch`), and fails closed on `confirmed=False` (`deny` / `approval_rejected`).
+
+### 5. Offline CI & Secret Hygiene
 
 - Core tests block network sockets (`tests/conftest.py`) and strip `GEMINI_API_KEY`.
 - Optional live `Cassette` recording (`scripts/record_cassettes.py --live`) enforces a hard `<= $10.00` spend cap and runs atomic secret sanitization (`tiergate.recorder.sanitize_value` / `scan_for_secrets`) before writing JSON.

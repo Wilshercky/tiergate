@@ -19,6 +19,7 @@ from tiergate import (
     load_scenario_pack,
     scan_for_secrets,
 )
+from tiergate.adapters.adk import DEFAULT_TIER_MODELS as ADK_DEFAULT_TIER_MODELS
 from tiergate.context import extract_scenario_contexts
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -455,6 +456,7 @@ def _assert_readme_module_locs(readme_text: str, actual_locs: dict[str, int]) ->
 
 
 def _assert_readme_tier_models(readme_text: str, expected: TierModelMap) -> None:
+    assert expected == ADK_DEFAULT_TIER_MODELS
     plain = readme_text.replace("`", "")
     bench_match = re.search(
         r"Tier map:\s*fast=([^\s,)]+),\s*balanced=([^\s,)]+),\s*frontier=([^\s,)]+)",
@@ -467,16 +469,10 @@ def _assert_readme_tier_models(readme_text: str, expected: TierModelMap) -> None
         expected.frontier,
     )
 
-    adk_match = re.search(
-        r'TierModelMap\(\s*fast="([^"]+)",\s*balanced="([^"]+)",\s*frontier="([^"]+)",?\s*\)',
-        readme_text,
-    )
-    assert adk_match is not None, "Could not locate ADK TierModelMap snippet in README.md"
-    assert (adk_match.group(1), adk_match.group(2), adk_match.group(3)) == (
-        expected.fast,
-        expected.balanced,
-        expected.frontier,
-    )
+    assert "from tiergate.adapters.adk import DEFAULT_TIER_MODELS, TiergateAdkPlugin" in readme_text
+    assert "model=DEFAULT_TIER_MODELS.balanced" in readme_text
+    assert 'pip install "tiergate[adk]"' not in readme_text
+    assert "pip install tiergate[adk]" not in readme_text
 
 
 def _assert_readme_metadata(
@@ -558,7 +554,7 @@ def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> 
         ),
         ("- **`Harness Candidate`**:", "- **`Renamed Candidate`**:"),
         ("fast=gemini-3.5-flash-lite", "fast=gemini-wrong-fast"),
-        ('fast="gemini-3.5-flash-lite"', 'fast="gemini-wrong-fast"'),
+        ("model=DEFAULT_TIER_MODELS.balanced", "model=DEFAULT_TIER_MODELS.wrong"),
     ],
 )
 def test_readme_pinned_metadata_rejects_mutations(target: str, replacement: str) -> None:
@@ -616,9 +612,20 @@ def test_readme_benchmark_tables_reject_cell_mutations(
 
 
 def test_readme_adr_links_resolve_to_markdown_files() -> None:
-    """Every ADR-0001..ADR-0005 and v0.3.0 Spec link in README.md resolves on disk."""
+    """Every ADR, v0.3.0 spec/audit/retro, and quickstart link in README.md resolves on disk."""
     readme_text = README_PATH.read_text(encoding="utf-8")
-    for label in ("ADR-0001", "ADR-0002", "ADR-0003", "ADR-0004", "ADR-0005", "v0.3.0 Spec"):
+    for label in (
+        "ADR-0001",
+        "ADR-0002",
+        "ADR-0003",
+        "ADR-0004",
+        "ADR-0005",
+        "v0.3.0 Spec",
+        "v0.3.0 Clean-Room Audit",
+        "v0.3.0 Engineering Retro",
+        "v0.2.0 Clean-Room Audit",
+        "v0.2.0 Engineering Retro",
+    ):
         match = re.search(rf"\[{re.escape(label)}\]\(([^)]+)\)", readme_text)
         assert match is not None, f"Missing direct markdown link for {label} in README.md"
         target_rel = match.group(1)
@@ -627,4 +634,12 @@ def test_readme_adr_links_resolve_to_markdown_files() -> None:
         )
         target_path = REPO_ROOT / target_rel
         assert target_path.is_file(), f"{label} link target does not exist: {target_path}"
+    for example_rel in (
+        "examples/adk_custom_policy_quickstart.py",
+        "examples/adk_plugin_quickstart.py",
+    ):
+        assert example_rel in readme_text
+        assert (REPO_ROOT / example_rel).is_file()
     assert "docs/specs/v0.3.0-adk-tool-policy-hitl.md" in readme_text
+    assert "docs/audit-v0.3.0.md" in readme_text
+    assert "docs/retro-v0.3.0.md" in readme_text

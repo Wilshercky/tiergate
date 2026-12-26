@@ -31,6 +31,7 @@ Use the 14 canonical domain terms in code, types, tests, and docs. Replace avoid
 - **Personal-key recording boundary**: Restrict live provider calls to explicit opt-in recording using a local `GEMINI_API_KEY` within the `<= $10` spend cap, sanitized before writing `Cassette` files.
 - **Immutable optimizer boundary (`ADR-0003`, `ADR-0004`)**: Restrict `Meta-Harness` strictly to declarative `Harness Candidate` parameters promoted solely to versioned JSON artifacts; verify SHA-256 digests of `policy.py` and `grader.py` before and after every optimization run and fail closed on any drift.
 - **Deterministic sequential `Task Graph` (`ADR-0004`)**: Execute multi-`Subtask` graphs sequentially in Kahn topological order (`max_depth = 2`, `max_subtasks = 4`, cycle rejection), preserving the flat `Plan -> Execute` fast path for single-unit work, halting on `Policy Gate` `deny`, and skipping downstream dependents on `require_approval` or fault.
+- **Zero-ADK `Tool Policy`, chained results & server-bound HITL (`ADR-0005`)**: Isolate user-defined `Tool Policy` models and evaluation in zero-`google-adk` `src/tiergate/policies/` (`<= 600` LOC) without modifying frozen `src/tiergate/policy.py`; runtime-gate `ChainedToolResult` strictly inside `as_google_adk_plugin()`; verify opt-in HITL resumes solely against trusted server-side SHA-256 digests (`session.events` first, FIFO pending/resolved caches second) with zero ADK `session.state` mutations.
 
 ## Boundaries & Fail-Closed Defaults
 
