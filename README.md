@@ -40,9 +40,9 @@ tiergate_plugin = TiergateAdkPlugin(
 )
 
 
-def get_service_status(service: str) -> dict[str, str]:
+def get_service_status(service_id: str) -> dict[str, str]:
     """Return read-only health metadata for an allowlisted service."""
-    return {"service": service, "status": "ok"}
+    return {"service_id": service_id, "status": "healthy"}
 
 
 agent = LlmAgent(
