@@ -37,7 +37,7 @@ _WORKED_MODULE_LOCS: dict[str, int] = {
     "context": 585,
     "graph": 597,
     "meta": 686,
-    "policies": 0,
+    "policies": 519,
     "adapters/adk": 1785,
 }
 _WORKED_MODULE_LIMITS: dict[str, int] = {
@@ -549,8 +549,8 @@ def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> 
             "| `meta` | `src/tiergate/meta/` | 687 | 700 |",
         ),
         (
-            "| `policies` | `src/tiergate/policies/` | 0 | 600 |",
-            "| `policies` | `src/tiergate/policies/` | 1 | 600 |",
+            "| `policies` | `src/tiergate/policies/` | 519 | 600 |",
+            "| `policies` | `src/tiergate/policies/` | 520 | 600 |",
         ),
         (
             "| `adapters/adk` | `src/tiergate/adapters/` | 1,785 | 2,200 |",
