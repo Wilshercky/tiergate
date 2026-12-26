@@ -13,7 +13,7 @@ A named capability and cost slot (`fast`, `balanced`, or `frontier`) mapped by c
 _Avoid_: Model class, bucket
 
 **Policy Gate**:
-A deterministic pre-execution verdict on a proposed tool call (`allow`, `deny`, or `require_approval`) that fails closed on ambiguity.
+A deterministic pre-execution verdict on a proposed tool call (`allow`, `deny`, or `require_approval`), evaluated against either the built-in Runbook Triage rules or a user-defined `Tool Policy`, that fails closed on ambiguity.
 _Avoid_: Guardrail, filter, check
 
 **Scenario**:
@@ -55,3 +55,7 @@ _Avoid_: Self-improving agent, auto-prompter, prompt optimizer
 **Harness Candidate**:
 A bounded, versioned set of tunable routing, context-budget, escalation, and decomposition parameters evaluated by the `Meta-Harness` without modifying `Policy Gate` or grading rules.
 _Avoid_: Hyperparameters, config, preset
+
+**Tool Policy**:
+A user-defined, closed-world declaration of permitted tools, strict input expectations, and verdict rules (`allow`, `require_approval`, or `deny`) evaluated by the `Policy Gate` independently of the built-in Runbook Triage workflow and separate from context-level prompt-injection defenses.
+_Avoid_: Policy profile, policy pack, rule set, allowlist config
