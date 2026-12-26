@@ -11,7 +11,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_package_exports_version() -> None:
-    assert tiergate.__version__ == "0.2.1"
+    assert tiergate.__version__ == "0.2.2"
 
 
 def test_makefile_sync_target_uses_frozen_lockfile() -> None:

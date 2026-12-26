@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "tiergate"
-version = "0.2.1"
+version = "0.2.2"
 description = "Clean-room multi-stage LLM routing, fail-closed policy gating, and deterministic evaluation workbench."
 requires-python = ">=3.12"
 license = "Apache-2.0"
@@ -44,7 +44,7 @@ select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "PT", "S"]
 [tool.pyright]
 pythonVersion = "3.12"
 typeCheckingMode = "strict"
-include = ["src", "tests", "scripts"]
+include = ["src", "tests", "scripts", "examples"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
