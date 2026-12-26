@@ -306,6 +306,7 @@ def resolve_stage_and_tier(
     force_tier: m.Tier | None = None,
     default_stage: m.Stage | None = None,
     agent_stage_map: Mapping[str, m.Stage] | None = None,
+    fallback_stage: m.Stage | None = None,
 ) -> tuple[m.Stage, m.Tier]:
     rs = st.get("stage") if st.contains("stage") else get_opt(ctx, "stage")
     if st.contains("stage") or rs is not None:
@@ -317,7 +318,10 @@ def resolve_stage_and_tier(
     else:
         stage = default_stage if rs is None else None
     if stage is None:
-        raise AdkCallbackError(f"Cannot resolve valid Stage ({rs!r})")
+        if fallback_stage is not None:
+            stage = fallback_stage
+        else:
+            raise AdkCallbackError(f"Cannot resolve valid Stage ({rs!r})")
     rt = st.get("tier") if st.contains("tier") else get_opt(ctx, "tier")
     if rt is None or isinstance(rt, m.Tier):
         t = _TIERS.get(stage, m.Tier.BALANCED) if rt is None else rt

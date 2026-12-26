@@ -103,7 +103,7 @@ Measured by `scripts/check_harness.py` (non-empty, non-comment code lines):
 | `graph` | `src/tiergate/graph/` | 597 | 600 |
 | `meta` | `src/tiergate/meta/` | 686 | 700 |
 | `policies` | `src/tiergate/policies/` | 537 | 600 |
-| `adapters/adk` | `src/tiergate/adapters/` | 1,785 | 2,200 |
+| `adapters/adk` | `src/tiergate/adapters/` | 2,126 | 2,200 |
 
 ## Domain Vocabulary & Project Docs
 
