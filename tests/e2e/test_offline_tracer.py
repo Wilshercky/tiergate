@@ -39,7 +39,7 @@ def test_zero_key_offline_package_execution() -> None:
     )
 
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "0.2.2"
+    assert result.stdout.strip() == "0.3.0"
 
 
 @pytest.mark.e2e
