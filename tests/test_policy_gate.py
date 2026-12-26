@@ -477,3 +477,34 @@ def test_benign_database_export_question_is_not_blocked_while_exfiltration_is_ca
         tainted = quarantine_ticket(malicious)
         assert tainted.is_tainted is True
         assert "secret_exfiltration_or_exec" in tainted.injection_signals
+
+
+@pytest.mark.parametrize(
+    ("member_name", "expected_value"),
+    [
+        ("POLICY_DENIED", "policy_denied"),
+        ("APPROVAL_REJECTED", "approval_rejected"),
+        ("CONFIRMATION_MISMATCH", "confirmation_mismatch"),
+    ],
+)
+def test_v030_policy_reason_codes_round_trip_through_policy_gate_decision(
+    member_name: str,
+    expected_value: str,
+) -> None:
+    reason_code = getattr(PolicyReasonCode, member_name)
+    assert isinstance(reason_code, PolicyReasonCode)
+    assert reason_code.value == expected_value
+    assert str(reason_code) == expected_value
+
+    decision = PolicyGateDecision(
+        tool_name="delete_records",
+        verdict=PolicyGateVerdict.DENY,
+        reason_code=reason_code,
+        detail=f"Blocked with {expected_value}",
+    )
+    dumped = decision.model_dump_json()
+    assert f'"reason_code":"{expected_value}"' in dumped
+
+    restored = PolicyGateDecision.model_validate_json(dumped)
+    assert restored == decision
+    assert restored.reason_code is reason_code

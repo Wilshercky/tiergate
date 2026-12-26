@@ -131,6 +131,9 @@ class PolicyReasonCode(StrEnum):
     UNKNOWN_RUNBOOK = "unknown_runbook"
     PROMPT_INJECTION_DETECTED = "prompt_injection_detected"
     INTERNAL_ERROR = "internal_error"
+    POLICY_DENIED = "policy_denied"
+    APPROVAL_REJECTED = "approval_rejected"
+    CONFIRMATION_MISMATCH = "confirmation_mismatch"
 
 
 class AblationProfile(StrEnum):

@@ -33,10 +33,11 @@ ABLATION_SCRIPT_PATH = REPO_ROOT / "scripts" / "ablation_report.py"
 HARNESS_GUARD_PATH = REPO_ROOT / "scripts" / "check_harness.py"
 
 _WORKED_MODULE_LOCS: dict[str, int] = {
-    "core": 2497,
+    "core": 2500,
     "context": 585,
     "graph": 597,
     "meta": 686,
+    "policies": 0,
     "adapters/adk": 1785,
 }
 _WORKED_MODULE_LIMITS: dict[str, int] = {
@@ -44,7 +45,8 @@ _WORKED_MODULE_LIMITS: dict[str, int] = {
     "context": 600,
     "graph": 600,
     "meta": 700,
-    "adapters/adk": 1800,
+    "policies": 600,
+    "adapters/adk": 2200,
 }
 
 _WORKED_V1_CASSETTE_TOTAL = 344
@@ -441,7 +443,9 @@ def _assert_readme_provenance(
 
 def _assert_readme_module_locs(readme_text: str, actual_locs: dict[str, int]) -> None:
     assert actual_locs == _WORKED_MODULE_LOCS
-    rows = _parse_markdown_table(readme_text, ("Module Bucket", "Path", "LOC", "ADR-0003 Ceiling"))
+    rows = _parse_markdown_table(
+        readme_text, ("Module Bucket", "Path", "LOC", "ADR-0003 / ADR-0005 Ceiling")
+    )
     by_bucket = {r[0]: (int(r[2].replace(",", "")), int(r[3].replace(",", ""))) for r in rows}
     assert set(by_bucket.keys()) == set(_WORKED_MODULE_LOCS.keys())
     for bucket, expected_loc in actual_locs.items():
@@ -529,8 +533,8 @@ def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> 
         ("344 total entries", "345 total entries"),
         ("526 `offline-stubbed`", "525 `offline-stubbed`"),
         (
-            "| `core` | `src/tiergate/*.py` | 2,497 | 2,500 |",
-            "| `core` | `src/tiergate/*.py` | 2,498 | 2,500 |",
+            "| `core` | `src/tiergate/*.py` | 2,500 | 2,500 |",
+            "| `core` | `src/tiergate/*.py` | 2,501 | 2,500 |",
         ),
         (
             "| `context` | `src/tiergate/context/` | 585 | 600 |",
@@ -545,8 +549,12 @@ def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> 
             "| `meta` | `src/tiergate/meta/` | 687 | 700 |",
         ),
         (
-            "| `adapters/adk` | `src/tiergate/adapters/` | 1,785 | 1,800 |",
-            "| `adapters/adk` | `src/tiergate/adapters/` | 1,786 | 1,800 |",
+            "| `policies` | `src/tiergate/policies/` | 0 | 600 |",
+            "| `policies` | `src/tiergate/policies/` | 1 | 600 |",
+        ),
+        (
+            "| `adapters/adk` | `src/tiergate/adapters/` | 1,785 | 2,200 |",
+            "| `adapters/adk` | `src/tiergate/adapters/` | 1,786 | 2,200 |",
         ),
         ("- **`Harness Candidate`**:", "- **`Renamed Candidate`**:"),
         ("fast=gemini-3.5-flash-lite", "fast=gemini-wrong-fast"),

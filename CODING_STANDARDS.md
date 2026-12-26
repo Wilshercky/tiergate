@@ -4,7 +4,7 @@ Review-only judgement rules for `tiergate`. Every rule below applies to every di
 
 ## Domain Vocabulary (`GLOSSARY.md`)
 
-Use the canonical domain terms in code, types, tests, and docs. Replace avoided synonyms on sight:
+Use the 14 canonical domain terms in code, types, tests, and docs. Replace avoided synonyms on sight:
 
 | Canonical Term | Avoided Synonyms |
 | --- | --- |
@@ -21,8 +21,9 @@ Use the canonical domain terms in code, types, tests, and docs. Replace avoided 
 | `Task Graph` | workflow tree, pipeline, plan DAG |
 | `Meta-Harness` | self-improving agent, auto-prompter, prompt optimizer |
 | `Harness Candidate` | hyperparameters, config, preset |
+| `Tool Policy` | policy profile, policy pack, rule set, allowlist config |
 
-## Architecture Invariants (`ADR-0001`, `ADR-0002`, `ADR-0003`, `ADR-0004`)
+## Architecture Invariants (`ADR-0001`, `ADR-0002`, `ADR-0003`, `ADR-0004`, `ADR-0005`)
 
 - **Standalone core**: Keep routing, `Policy Gate`, and evaluation logic in core `src/tiergate/` (outside `adapters/`) behind the narrow `ProviderClient` protocol. ADK callbacks and plugins stay thin wrappers under `src/tiergate/adapters/adk/`.
 - **Config-driven `Tier` slots**: Resolve concrete model IDs from `Tier` slot configuration (`fast`, `balanced`, `frontier`). Keep concrete model names out of `Stage` and routing logic.
@@ -45,5 +46,5 @@ Use the canonical domain terms in code, types, tests, and docs. Replace avoided 
 
 ## Lean Core (`ponytail` Discipline)
 
-- **Smallest complete change**: Solve the target issue cleanly within the `ADR-0003` per-module code-LOC ceilings (`core <= 2,500`, `context/ <= 600`, `graph/ <= 600`, `meta/ <= 700`, `adapters/adk/ <= 1,800`). Delete speculative abstractions, unused hooks, pass-through wrappers, and unrequested configuration flags.
+- **Smallest complete change**: Solve the target issue cleanly within the `ADR-0003` / `ADR-0005` per-module code-LOC ceilings (`core <= 2,500`, `context/ <= 600`, `graph/ <= 600`, `meta/ <= 700`, `policies/ <= 600`, `adapters/adk/ <= 2,200`). Delete speculative abstractions, unused hooks, pass-through wrappers, and unrequested configuration flags.
 - **One reason to change**: Keep modules shallow, cohesive, and inspectable in ten minutes; reject premature plugin registries or framework indirection.

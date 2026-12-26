@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AST-based agent harness guard for ADR-0001/ADR-0003 isolation, LOC, models, and SHA-256."""
+"""AST-based harness guard for ADR-0001/ADR-0003/ADR-0005 isolation, LOC, models, and SHA-256."""
 
 from __future__ import annotations
 
@@ -23,7 +23,8 @@ MODULE_LOC_LIMITS: Mapping[str, int] = MappingProxyType(
         "context": 600,
         "graph": 600,
         "meta": 700,
-        "adapters/adk": 1800,
+        "policies": 600,
+        "adapters/adk": 2200,
     }
 )
 IMMUTABLE_OPTIMIZER_TARGETS: tuple[str, ...] = (
@@ -63,7 +64,7 @@ def _classify_module(rel: Path) -> str | None:
     sub = rel.parts[2:]
     if len(sub) == 1:
         return "core"
-    if sub[0] in {"context", "graph", "meta"}:
+    if sub[0] in {"context", "graph", "meta", "policies"}:
         return sub[0]
     if sub[0] == "adapters":
         if sub == ("adapters", "__init__.py") or _is_adk_adapter(rel):
@@ -622,8 +623,8 @@ def check_paths(root: Path, raw_paths: list[str]) -> tuple[list[str], list[str]]
             module_name = _classify_module(rel)
             if module_name is None:
                 errors.append(
-                    f"{rel}:1: [unbucketed-module] file is outside ADR-0003 module ceilings "
-                    f"({', '.join(MODULE_LOC_LIMITS)})"
+                    f"{rel}:1: [unbucketed-module] file is outside ADR-0003/ADR-0005 module "
+                    f"ceilings ({', '.join(MODULE_LOC_LIMITS)})"
                 )
             else:
                 module_loc[module_name] += _count_code_lines(source)

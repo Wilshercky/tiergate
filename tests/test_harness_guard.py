@@ -86,6 +86,7 @@ def test_allows_adk_import_inside_adapters(tmp_path: Path, adapter_path: str) ->
         "src/tiergate/context/guard.py",
         "src/tiergate/graph/runner.py",
         "src/tiergate/meta/optimizer.py",
+        "src/tiergate/policies/engine.py",
         "src/tiergate/adapters/__init__.py",
     ],
 )
@@ -100,6 +101,27 @@ def test_rejects_adk_import_in_subpackages_and_adapters_init(
     assert result.returncode != 0
     assert f"{forbidden_path}:1:" in result.stderr
     assert "[adk-isolation]" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "import_stmt",
+    [
+        "import google.adk",
+        "import google.adk.plugins",
+        "from google.adk import plugins",
+        "from google import adk",
+        "import adk",
+    ],
+)
+def test_rejects_all_adk_import_forms_in_policies(tmp_path: Path, import_stmt: str) -> None:
+    _write(tmp_path, "src/tiergate/policies/rules.py", f"{import_stmt}\n")
+
+    result = _run_guard(tmp_path)
+
+    assert result.returncode != 0
+    assert "src/tiergate/policies/rules.py:1:" in result.stderr
+    assert "[adk-isolation]" in result.stderr
+    assert "[unbucketed-module]" not in result.stderr
 
 
 def test_core_loc_excludes_comments_blanks_and_adapters(tmp_path: Path) -> None:
@@ -406,8 +428,9 @@ def test_allows_frozen_basemodel_and_local_frozen_subclasses(tmp_path: Path) -> 
         ("src/tiergate/context/projection.py", "context", 600),
         ("src/tiergate/graph/executor.py", "graph", 600),
         ("src/tiergate/meta/optimizer.py", "meta", 700),
-        ("src/tiergate/adapters/adk/plugin.py", "adapters/adk", 1800),
-        ("src/tiergate/adapters/adk.py", "adapters/adk", 1800),
+        ("src/tiergate/policies/engine.py", "policies", 600),
+        ("src/tiergate/adapters/adk/plugin.py", "adapters/adk", 2200),
+        ("src/tiergate/adapters/adk.py", "adapters/adk", 2200),
     ],
 )
 def test_per_module_loc_ceilings_pass_at_limit_and_fail_above(
@@ -434,24 +457,44 @@ def test_per_module_loc_ceilings_pass_at_limit_and_fail_above(
 
 
 def test_adk_ceiling_combines_monolithic_and_subpackage_files(tmp_path: Path) -> None:
-    _write(tmp_path, "src/tiergate/adapters/adk.py", "\n".join(f"A{i} = {i}" for i in range(900)))
+    _write(tmp_path, "src/tiergate/adapters/adk.py", "\n".join(f"A{i} = {i}" for i in range(1100)))
     _write(
         tmp_path,
         "src/tiergate/adapters/adk/plugin.py",
-        "\n".join(f"B{i} = {i}" for i in range(901)),
+        "\n".join(f"B{i} = {i}" for i in range(1101)),
     )
 
     result = _run_guard(tmp_path)
     assert result.returncode != 0
     assert "[module-loc]" in result.stderr
     assert "adapters/adk" in result.stderr
-    assert "1801" in result.stderr
+    assert "2201" in result.stderr
+
+
+def test_policies_ceiling_combines_files_in_subpackage(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "src/tiergate/policies/__init__.py",
+        "\n".join(f"A{i} = {i}" for i in range(300)),
+    )
+    _write(
+        tmp_path,
+        "src/tiergate/policies/evaluator.py",
+        "\n".join(f"B{i} = {i}" for i in range(301)),
+    )
+
+    result = _run_guard(tmp_path)
+    assert result.returncode != 0
+    assert "[module-loc]" in result.stderr
+    assert "policies" in result.stderr
+    assert "601" in result.stderr
 
 
 @pytest.mark.parametrize(
     "unbucketed_path",
     [
         "src/tiergate/rogue/hidden.py",
+        "src/tiergate/policy/hidden.py",
         "src/tiergate/adapters/other.py",
         "src/tiergate/adapters/extra/plugin.py",
     ],
@@ -482,6 +525,11 @@ def test_anti_stub_and_frozen_model_apply_across_all_subpackages(tmp_path: Path)
     )
     _write(
         tmp_path,
+        "src/tiergate/policies/e.py",
+        "from pydantic import BaseModel\n\nclass MutablePolicy(BaseModel):\n    name: str\n",
+    )
+    _write(
+        tmp_path,
         "src/tiergate/adapters/adk/d.py",
         "def unfinished() -> int:\n    raise NotImplementedError\n",
     )
@@ -491,6 +539,7 @@ def test_anti_stub_and_frozen_model_apply_across_all_subpackages(tmp_path: Path)
     assert "src/tiergate/context/a.py:1: [anti-stub]" in result.stderr
     assert "src/tiergate/graph/b.py:3: [frozen-model]" in result.stderr
     assert "src/tiergate/meta/c.py:3: [frozen-model]" in result.stderr
+    assert "src/tiergate/policies/e.py:3: [frozen-model]" in result.stderr
     assert "src/tiergate/adapters/adk/d.py:2: [anti-stub]" in result.stderr
 
 
