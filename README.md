@@ -9,8 +9,8 @@ Drop `TiergateAdkPlugin` into any Google ADK `App` to enforce fail-closed `Polic
 Install with the optional `[adk]` extra (`google-adk>=1.14.0` stays outside core dependencies and core `uv.lock`):
 
 ```bash
-# PyPI / pip users
-pip install "tiergate[adk]"
+# Install from source (git URL, or local `pip install -e ".[adk]"` after cloning)
+pip install "tiergate[adk] @ git+https://github.com/Wilshercky/tiergate.git"
 
 # Repo contributors (keeps tracked uv.lock free of google-adk)
 uv sync --frozen && uv pip install -e ".[adk]"
@@ -25,6 +25,7 @@ from google.adk.apps import App
 from tiergate import Stage, TierModelMap
 from tiergate.adapters.adk import TiergateAdkPlugin
 
+# Offline cassette defaults (DEFAULT_TIER_MODELS); substitute public Gemini model IDs for live runs.
 tier_models = TierModelMap(
     fast="gemini-3.5-flash-lite",
     balanced="gemini-helium",
@@ -38,7 +39,17 @@ tiergate_plugin = TiergateAdkPlugin(
     enable_context_guard=True,  # Opt-in Context Guard hooks (quarantine, P0-P4 budget, clash)
 )
 
-agent = LlmAgent(name="runbook_agent", model=tier_models.balanced, tools=[...])
+
+def get_service_status(service: str) -> dict[str, str]:
+    """Return read-only health metadata for an allowlisted service."""
+    return {"service": service, "status": "ok"}
+
+
+agent = LlmAgent(
+    name="runbook_agent",
+    model=tier_models.balanced,
+    tools=[get_service_status],
+)
 app = App(
     name="tiergate_adk_app",
     root_agent=agent,

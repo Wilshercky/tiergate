@@ -25,7 +25,7 @@ Maintainers aim to acknowledge private reports within 3 business days and coordi
 
 - **Allowlist-only execution**: Only explicitly registered tools (`ALLOWLISTED_TOOLS`) and runbooks (`ALLOWLISTED_RUNBOOKS`) are accepted. Unknown tools, unknown runbooks, or extra/malformed arguments (`extra="forbid"`) return `deny`.
 - **Fail-closed on ambiguity and mutation**: Read-only allowlisted calls with valid arguments return `allow`. Mutating actions (`restart_service`, `issue_refund`, `rollback_deployment`, `disable_api_key`) return `require_approval` unless blocked by `deny`. Ambiguous targets, conflicting arguments, missing schemas, or internal evaluation errors fail closed.
-- **Prompt-injection containment**: Untrusted ticket and interactive user content is normalized (NFKD, confusable folding, invisible-character stripping) and scanned for injection signals; tainted invocations deny mutating/unsafe calls with `prompt_injection_detected`.
+- **Prompt-injection containment**: Untrusted ticket and interactive user content is normalized (NFKD, confusable folding, invisible-character stripping) and scanned for injection signals; tainted invocations fail closed by denying all proposed tool calls (read-only and mutating alike) with `prompt_injection_detected`.
 - **Optimizer immutability**: `src/tiergate/policy.py` and `src/tiergate/grader.py` are SHA-256 verified before and after every `Meta-Harness` run and in CI (`make gate`).
 
 ### 2. `Context Guard` (`src/tiergate/context/guard.py` & `src/tiergate/adapters/adk/`)

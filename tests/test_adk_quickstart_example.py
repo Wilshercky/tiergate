@@ -35,7 +35,9 @@ _SOCKET_AND_ADK_BLOCK_RUNNER = (
 )
 
 
-def _run_example_offline(*, hash_seed: str = "1") -> subprocess.CompletedProcess[str]:
+def _run_example_offline(
+    *, hash_seed: str = "1", extra_args: tuple[str, ...] = ("--json",)
+) -> subprocess.CompletedProcess[str]:
     clean_env = {
         key: value
         for key, value in os.environ.items()
@@ -43,7 +45,7 @@ def _run_example_offline(*, hash_seed: str = "1") -> subprocess.CompletedProcess
     }
     clean_env["PYTHONHASHSEED"] = hash_seed
     return subprocess.run(  # noqa: S603
-        [sys.executable, "-c", _SOCKET_AND_ADK_BLOCK_RUNNER, str(EXAMPLE_PATH), "--json"],
+        [sys.executable, "-c", _SOCKET_AND_ADK_BLOCK_RUNNER, str(EXAMPLE_PATH), *extra_args],
         cwd=REPO_ROOT,
         env=clean_env,
         capture_output=True,
@@ -87,7 +89,27 @@ def test_adk_plugin_quickstart_runs_deterministically_offline_without_adk_or_key
     assert payload["injection_reason_code"] == "prompt_injection_detected"
     assert payload["executed_tools"] == ["get_service_status"]
     assert payload["decision_count"] == 2
+    assert payload["session_state_unchanged"] is True
     assert len(payload["trace_hash"]) == 64
+
+
+@pytest.mark.adk
+def test_adk_plugin_quickstart_human_cli_output_and_zero_session_state_writes() -> None:
+    assert EXAMPLE_PATH.is_file(), f"Missing example script: {EXAMPLE_PATH}"
+
+    proc = _run_example_offline(hash_seed="1", extra_args=())
+    assert proc.returncode == 0, proc.stderr
+    out = proc.stdout
+
+    assert "TierGate ADK Plugin Quickstart" in out
+    assert "get_service_status" in out
+    assert "allow" in out
+    assert "quarantined=True" in out
+    assert "require_approval (approval_required)" in out
+    assert "deny (prompt_injection_detected)" in out
+    assert "session state unchanged" in out.lower()
+    assert 'uv sync --frozen && uv pip install -e ".[adk]"' in out
+    assert 'pip install "tiergate[adk]"' not in out
 
 
 @pytest.mark.adk

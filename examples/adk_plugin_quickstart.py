@@ -108,6 +108,7 @@ def _verify_native_google_adk(
 
 def run_offline_quickstart() -> dict[str, object]:
     """Run the deterministic offline TierGate ADK plugin demonstration."""
+    # Offline cassette defaults (DEFAULT_TIER_MODELS); swap in public Gemini IDs for live runs.
     tier_models = TierModelMap(
         fast="gemini-3.5-flash-lite",
         balanced="gemini-helium",
@@ -165,6 +166,10 @@ def run_offline_quickstart() -> dict[str, object]:
     )
     plugin.after_run(invocation_context=inj_ctx)
 
+    session_state_unchanged = clean_ctx.state == {} and inj_ctx.state == {}
+    if not session_state_unchanged:
+        raise RuntimeError("TiergateAdkPlugin mutated ADK invocation session state")
+
     native_ok, native_name, native_verdict = _verify_native_google_adk(tier_models)
 
     return {
@@ -189,6 +194,7 @@ def run_offline_quickstart() -> dict[str, object]:
         ),
         "executed_tools": [call.name for call in summary.executed_tool_calls],
         "decision_count": len(summary.policy_decisions),
+        "session_state_unchanged": session_state_unchanged,
         "trace_hash": summary.trace_hash(),
         "google_adk_native_verified": native_ok,
         "native_plugin_name": native_name,
@@ -216,16 +222,17 @@ def main(argv: list[str] | None = None) -> int:
         f"  4. injected user prompt -> {result['injection_verdict']} "
         f"({result['injection_reason_code']})"
     )
-    print(f"  5. Run Trace SHA-256    -> {result['trace_hash']}")
+    print(f"  5. ADK session state unchanged -> {result['session_state_unchanged']}")
+    print(f"  6. Run Trace SHA-256    -> {result['trace_hash']}")
     if result["google_adk_native_verified"]:
         print(
-            f"  6. google-adk App/BasePlugin -> verified "
+            f"  7. google-adk App/BasePlugin -> verified "
             f"(plugin={result['native_plugin_name']}, blocked={result['native_blocked_verdict']})"
         )
     else:
         print(
-            "  6. google-adk App/BasePlugin -> skipped "
-            '(install optional extra: pip install "tiergate[adk]")'
+            "  7. google-adk App/BasePlugin -> skipped "
+            '(install optional extra: uv sync --frozen && uv pip install -e ".[adk]")'
         )
     return 0
 
