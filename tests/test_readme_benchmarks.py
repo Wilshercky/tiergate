@@ -409,7 +409,7 @@ def _extract_glossary_terms(glossary_text: str) -> list[str]:
 
 def _assert_readme_glossary(readme_text: str) -> None:
     terms = _extract_glossary_terms(GLOSSARY_PATH.read_text(encoding="utf-8"))
-    assert len(terms) == 13, f"Expected 13 canonical terms in GLOSSARY.md, got {len(terms)}"
+    assert len(terms) == 14, f"Expected 14 canonical terms in GLOSSARY.md, got {len(terms)}"
     for term in terms:
         pattern = re.compile(rf"^\-\s+\*\*`{re.escape(term)}`\*\*:", flags=re.MULTILINE)
         assert pattern.search(readme_text) is not None, (
