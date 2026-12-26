@@ -430,11 +430,11 @@ def test_from_functions_rejects_varargs_varkwargs_unannotated_duplicates_and_bad
     with pytest.raises(ValueError, match=r"hint|resolve"):
         ToolPolicy.from_functions(allow=[cast(object, _sample_unresolvable_hint_tool)])
 
-    # Duplicate within same bucket
+    # Duplicate within same verdict_group
     with pytest.raises(ValueError, match=r"[Dd]uplicate"):
         ToolPolicy.from_functions(allow=[_sample_sync_tool, _sample_sync_tool])
 
-    # Duplicate across buckets (including via wrapper .name)
+    # Duplicate across verdict_groups (including via wrapper .name)
     with pytest.raises(ValueError, match=r"[Dd]uplicate"):
         ToolPolicy.from_functions(
             allow=[_sample_sync_tool],
@@ -454,11 +454,34 @@ def test_from_functions_rejects_varargs_varkwargs_unannotated_duplicates_and_bad
         with pytest.raises(ValueError, match=r"Tool (entry|wrapper|name)"):
             ToolPolicy.from_functions(allow=[bad_entry])
 
-    # Non-sequence bucket (passing bare function or string)
+    # Non-sequence verdict_group (passing bare function or string)
     with pytest.raises(ValueError, match="sequence"):
         ToolPolicy.from_functions(allow=cast(Any, _sample_sync_tool))
     with pytest.raises(ValueError, match="sequence"):
         ToolPolicy.from_functions(allow=cast(Any, "_sample_sync_tool"))
+
+
+def test_from_functions_rejects_reserved_or_leading_underscore_parameter_names() -> None:
+    def _leading_underscore(_x: str) -> str:
+        return _x
+
+    def _model_config_param(model_config: str) -> str:
+        return model_config
+
+    def _dunder_config_param(__config__: str) -> str:
+        return __config__
+
+    def _dunder_base_param(__base__: str) -> str:
+        return __base__
+
+    for bad_fn in (
+        _leading_underscore,
+        _model_config_param,
+        _dunder_config_param,
+        _dunder_base_param,
+    ):
+        with pytest.raises(ValueError, match=r"reserved|underscore|model_config|parameter"):
+            ToolPolicy.from_functions(allow=[bad_fn])
 
 
 # ---------------------------------------------------------------------------
@@ -705,6 +728,8 @@ def test_phase4_rejects_extra_args_and_non_finite_floats_from_args_model() -> No
         "-leading-dash",
         ".leading-dot",
         "sérvice-api",
+        "  checkout-api  ",
+        "\tcheckout-api\n",
         "",
         "a" * 65,
     ],
@@ -725,6 +750,43 @@ def test_phase4_target_arg_keys_rejects_ambiguous_or_unsafe_identifiers(bad_targ
     )
     assert decision.verdict is PolicyGateVerdict.DENY
     assert decision.reason_code is PolicyReasonCode.AMBIGUOUS_ARGUMENTS
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {},
+        {"target": None},
+        {"target": 42},
+        {"target": True},
+        {"target": ["checkout-api"]},
+        {"target": {"id": "checkout-api"}},
+    ],
+)
+def test_phase4_target_arg_keys_rejects_non_string_and_omitted_values(
+    arguments: dict[str, JsonValue],
+) -> None:
+    class _FlexibleTargetArgs(BaseModel):
+        model_config = ConfigDict(frozen=True, extra="forbid")
+        target: Any = None
+
+    policy = ToolPolicy(
+        rules={
+            "mutate_target": ToolRule(
+                args_model=_FlexibleTargetArgs,
+                verdict=PolicyGateVerdict.ALLOW,
+                target_arg_keys=frozenset({"target"}),
+            )
+        }
+    )
+    evaluation = evaluate_tool_policy_detailed(
+        ToolCall(name="mutate_target", arguments=arguments),
+        policy=policy,
+    )
+    assert evaluation.decision.verdict is PolicyGateVerdict.DENY
+    assert evaluation.decision.reason_code is PolicyReasonCode.AMBIGUOUS_ARGUMENTS
+    assert evaluation.validated_json_args is None
+    assert evaluation.rule_verdict is PolicyGateVerdict.ALLOW
 
 
 def test_phase4_scans_nested_dict_keys_and_values_and_scopes_allow_untrusted_to_top_level() -> None:

@@ -99,6 +99,12 @@ def _build_args_model(tool_name: str, func: Callable[..., object]) -> type[BaseM
             raise ValueError(msg)
         if param.name == "tool_context":
             continue
+        if param.name.startswith("_") or param.name == "model_config":
+            msg = (
+                f"Parameter {param.name!r} of tool {tool_name!r} uses a reserved "
+                "leading-underscore or model_config name"
+            )
+            raise ValueError(msg)
         if param.annotation is inspect.Parameter.empty:
             msg = f"Parameter {param.name!r} of tool {tool_name!r} must be type-annotated"
             raise ValueError(msg)
@@ -127,11 +133,24 @@ def _build_args_model(tool_name: str, func: Callable[..., object]) -> type[BaseM
         default: Any = ... if param.default is inspect.Parameter.empty else param.default
         field_defs[param.name] = (resolved_hints[param.name], default)
 
-    return create_model(
-        f"_{tool_name}_Args",
-        __config__=ConfigDict(frozen=True, extra="forbid"),
-        **field_defs,
-    )
+    try:
+        model = create_model(
+            f"_{tool_name}_Args",
+            __config__=ConfigDict(frozen=True, extra="forbid"),
+            **field_defs,
+        )
+    except (TypeError, ValueError) as exc:
+        msg = f"Cannot synthesize argument schema for tool {tool_name!r}: {exc}"
+        raise ValueError(msg) from exc
+
+    expected_fields = {param.name for param in llm_params}
+    if set(model.model_fields) != expected_fields:
+        msg = (
+            f"Synthesized schema for tool {tool_name!r} dropped or altered parameters: "
+            f"expected {sorted(expected_fields)}, got {sorted(model.model_fields)}"
+        )
+        raise ValueError(msg)
+    return model
 
 
 class ToolRule(BaseModel):
@@ -229,13 +248,13 @@ class ToolPolicy(BaseModel):
         deny: Sequence[object] = (),
     ) -> ToolPolicy:
         """Synthesize a strict ToolPolicy from typed functions or duck-typed .func wrappers."""
-        buckets: tuple[tuple[PolicyGateVerdict, str, Sequence[object]], ...] = (
+        verdict_groups: tuple[tuple[PolicyGateVerdict, str, Sequence[object]], ...] = (
             (PolicyGateVerdict.ALLOW, "allow", allow),
             (PolicyGateVerdict.REQUIRE_APPROVAL, "require_approval", require_approval),
             (PolicyGateVerdict.DENY, "deny", deny),
         )
         rules: dict[str, ToolRule] = {}
-        for verdict, label, entries in buckets:
+        for verdict, label, entries in verdict_groups:
             raw_entries = cast(object, entries)
             if isinstance(raw_entries, (str, bytes)) or not isinstance(raw_entries, Sequence):
                 raise ValueError(f"{label} must be a sequence of tool functions or wrappers")

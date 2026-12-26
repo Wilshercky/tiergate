@@ -28,7 +28,7 @@ _STRICT_ASCII_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", re.ASCII)
 
 def _is_ambiguous_target(value: str) -> bool:
     stripped = value.strip()
-    if stripped.lower() in _AMBIGUOUS_TOKENS or ".." in stripped:
+    if value != stripped or stripped.lower() in _AMBIGUOUS_TOKENS or ".." in stripped:
         return True
     return _STRICT_ASCII_ID_RE.fullmatch(stripped) is None
 
@@ -271,7 +271,7 @@ def evaluate_tool_policy_detailed(
 
         for key in sorted(rule.target_arg_keys):
             raw_target = frozen_args.get(key)
-            if isinstance(raw_target, str) and _is_ambiguous_target(raw_target):
+            if not isinstance(raw_target, str) or _is_ambiguous_target(raw_target):
                 msg = f"Argument {key!r} has ambiguous target {raw_target!r}"
                 return _eval_deny(
                     tool_name,
