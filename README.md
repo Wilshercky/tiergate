@@ -92,17 +92,18 @@ flowchart LR
   ADK -.-> RT
 ```
 
-### Per-Module LOC Budget (`ADR-0003`)
+### Per-Module LOC Budget (`ADR-0003` / `ADR-0005`)
 
 Measured by `scripts/check_harness.py` (non-empty, non-comment code lines):
 
-| Module Bucket | Path | LOC | ADR-0003 Ceiling |
+| Module Bucket | Path | LOC | ADR-0003 / ADR-0005 Ceiling |
 | --- | --- | --- | --- |
-| `core` | `src/tiergate/*.py` | 2,497 | 2,500 |
+| `core` | `src/tiergate/*.py` | 2,500 | 2,500 |
 | `context` | `src/tiergate/context/` | 585 | 600 |
 | `graph` | `src/tiergate/graph/` | 597 | 600 |
 | `meta` | `src/tiergate/meta/` | 686 | 700 |
-| `adapters/adk` | `src/tiergate/adapters/` | 1,785 | 1,800 |
+| `policies` | `src/tiergate/policies/` | 0 | 600 |
+| `adapters/adk` | `src/tiergate/adapters/` | 1,785 | 2,200 |
 
 ## Domain Vocabulary & Project Docs
 
