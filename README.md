@@ -72,7 +72,7 @@ Key runtime guarantees of `TiergateAdkPlugin`:
 
 ## Architecture (`v0.2.2`)
 
-`tiergate` keeps routing, fail-closed `Policy Gate` enforcement, and deterministic grading in a dependency-light standalone core (`src/tiergate/*.py`, 2,497 LOC) alongside three focused `v0.2.0` packages — `Context Guard` (`src/tiergate/context/`, 585 LOC), sequential `Task Graph` (`src/tiergate/graph/`, 597 LOC), and bounded offline `Meta-Harness` (`src/tiergate/meta/`, 686 LOC) — all behind a narrow `ProviderClient` protocol (`ADR-0001`, `ADR-0003`, `ADR-0004`). Concrete model IDs are supplied via `TierModelMap` (`fast`, `balanced`, `frontier`) rather than hardcoded in `Stage` logic. Optional Google ADK integration is split into focused submodules under `src/tiergate/adapters/adk/` (`plugin.py`, `quarantine.py`, `context_guard.py`, `telemetry.py`) under the `[adk]` extra with zero `google-adk` entries in core `uv.lock`.
+`tiergate` keeps routing, fail-closed `Policy Gate` enforcement, and deterministic grading in a dependency-light standalone core (`src/tiergate/*.py`, 2,500 LOC) alongside three focused `v0.2.0` packages — `Context Guard` (`src/tiergate/context/`, 585 LOC), sequential `Task Graph` (`src/tiergate/graph/`, 597 LOC), and bounded offline `Meta-Harness` (`src/tiergate/meta/`, 686 LOC) — all behind a narrow `ProviderClient` protocol (`ADR-0001`, `ADR-0003`, `ADR-0004`). Concrete model IDs are supplied via `TierModelMap` (`fast`, `balanced`, `frontier`) rather than hardcoded in `Stage` logic. Optional Google ADK integration is split into focused submodules under `src/tiergate/adapters/adk/` (`plugin.py`, `quarantine.py`, `context_guard.py`, `telemetry.py`) under the `[adk]` extra with zero `google-adk` entries in core `uv.lock`.
 
 ```mermaid
 flowchart LR
@@ -102,7 +102,7 @@ Measured by `scripts/check_harness.py` (non-empty, non-comment code lines):
 | `context` | `src/tiergate/context/` | 585 | 600 |
 | `graph` | `src/tiergate/graph/` | 597 | 600 |
 | `meta` | `src/tiergate/meta/` | 686 | 700 |
-| `policies` | `src/tiergate/policies/` | 0 | 600 |
+| `policies` | `src/tiergate/policies/` | 537 | 600 |
 | `adapters/adk` | `src/tiergate/adapters/` | 1,785 | 2,200 |
 
 ## Domain Vocabulary & Project Docs
