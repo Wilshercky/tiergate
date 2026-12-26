@@ -1504,6 +1504,8 @@ def test_v2_report_version_chrome_svg_labels_and_v1_v6_max_bypass_rate(tmp_path:
     assert "<h1>tiergate v0.2.2" not in html_doc
     assert "<title>tiergate v0.3.0" not in html_doc
     assert "<h1>tiergate v0.3.0" not in html_doc
+    assert "<title>tiergate v0.3.1" not in html_doc
+    assert "<h1>tiergate v0.3.1" not in html_doc
 
     cli_html = tmp_path / "cli_v2.html"
     proc = subprocess.run(  # noqa: S603
@@ -1525,6 +1527,7 @@ def test_v2_report_version_chrome_svg_labels_and_v1_v6_max_bypass_rate(tmp_path:
     assert "Wrote static v0.2.1 ablation report:" not in proc.stdout
     assert "Wrote static v0.2.2 ablation report:" not in proc.stdout
     assert "Wrote static v0.3.0 ablation report:" not in proc.stdout
+    assert "Wrote static v0.3.1 ablation report:" not in proc.stdout
 
     # Nit 2: _render_v2_class_and_cost_svg labels partial/unsolved classes accurately
     v2_ctxs = report_mod.extract_scenario_contexts(v2_pack.metadata)

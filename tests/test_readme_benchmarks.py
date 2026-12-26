@@ -471,8 +471,11 @@ def _assert_readme_tier_models(readme_text: str, expected: TierModelMap) -> None
 
     assert "from tiergate.adapters.adk import DEFAULT_TIER_MODELS, TiergateAdkPlugin" in readme_text
     assert "model=DEFAULT_TIER_MODELS.balanced" in readme_text
-    assert 'pip install "tiergate[adk]"' not in readme_text
-    assert "pip install tiergate[adk]" not in readme_text
+    assert 'pip install "tiergate[adk]"' in readme_text
+    assert (
+        'pip install "tiergate[adk] @ git+https://github.com/Wilshercky/tiergate.git@v0.3.2"'
+        in readme_text
+    )
 
 
 def _assert_readme_metadata(
@@ -643,3 +646,35 @@ def test_readme_adr_links_resolve_to_markdown_files() -> None:
     assert "docs/specs/v0.3.0-adk-tool-policy-hitl.md" in readme_text
     assert "docs/audit-v0.3.0.md" in readme_text
     assert "docs/retro-v0.3.0.md" in readme_text
+
+
+def test_readme_hero_svg_embed_and_asset_hygiene() -> None:
+    """README embeds the PyPI/GitHub-safe hero SVG and the local SVG asset is clean UTF-8 XML."""
+    import xml.etree.ElementTree as ET
+
+    readme_text = README_PATH.read_text(encoding="utf-8")
+    hero_url = (
+        "https://raw.githubusercontent.com/Wilshercky/tiergate/main/"
+        "docs/assets/tiergate-hero-demo.svg"
+    )
+    assert hero_url in readme_text
+
+    svg_path = REPO_ROOT / "docs" / "assets" / "tiergate-hero-demo.svg"
+    assert svg_path.is_file(), f"Missing hero SVG asset: {svg_path}"
+    raw_bytes = svg_path.read_bytes()
+    assert b"\x00" not in raw_bytes, "Hero SVG must contain zero NUL bytes"
+
+    svg_text = raw_bytes.decode("utf-8")
+    assert "<script" not in svg_text.lower(), "Hero SVG must not contain <script>"
+    without_svg_ns = svg_text.replace('xmlns="http://www.w3.org/2000/svg"', "")
+    assert "http://" not in without_svg_ns.lower(), (
+        "Hero SVG must not contain external http:// URLs"
+    )
+    assert "https://" not in without_svg_ns.lower(), (
+        "Hero SVG must not contain external https:// URLs"
+    )
+
+    root = ET.fromstring(svg_text)  # noqa: S314
+    assert root.tag == "{http://www.w3.org/2000/svg}svg"
+    assert "v0.3.2" in svg_text
+    assert 'pip install "tiergate[adk]"' in svg_text

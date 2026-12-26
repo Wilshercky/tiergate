@@ -4,15 +4,41 @@ build-backend = "hatchling.build"
 
 [project]
 name = "tiergate"
-version = "0.3.1"
+version = "0.3.2"
 description = "Clean-room multi-stage LLM routing, fail-closed policy gating, and deterministic evaluation workbench."
+readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
+authors = [{ name = "Wilshercky" }]
+keywords = [
+    "google-adk",
+    "gemini",
+    "agent-security",
+    "policy-gate",
+    "prompt-injection",
+    "hitl",
+    "llm-evaluation",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+    "Typing :: Typed",
+]
 dependencies = [
     "pydantic>=2.0",
     "google-genai>=1.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/Wilshercky/tiergate"
+Repository = "https://github.com/Wilshercky/tiergate"
+Issues = "https://github.com/Wilshercky/tiergate/issues"
+Security = "https://github.com/Wilshercky/tiergate/security"
+Changelog = "https://github.com/Wilshercky/tiergate/releases"
 
 [project.optional-dependencies]
 adk = [
