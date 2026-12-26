@@ -633,9 +633,31 @@ def apply_context_guard_tool_gate(
     state: AdkContextGuardState,
     q: m.QuarantinedTicket | None,
     plan: m.PlanOutput | None,
+    *,
+    policy_mode: bool = False,
+    rule_verdict: m.PolicyGateVerdict | None = None,
 ) -> m.PolicyGateDecision:
-    """Delegate mutating-tool overrides to ContextGuardSession.apply_gate (S-N1)."""
+    """Delegate Runbook mutating overrides to ContextGuardSession or enforce custom Policy gate."""
     if call is None or decision.verdict is m.PolicyGateVerdict.DENY:
+        return decision
+    if policy_mode:
+        if state.tool_output_tainted:
+            return tl.deny_decision(
+                call.name, m.PolicyReasonCode.PROMPT_INJECTION_DETECTED, "Tainted output"
+            )
+        approval_sensitive = (
+            rule_verdict is m.PolicyGateVerdict.REQUIRE_APPROVAL
+            or decision.verdict is m.PolicyGateVerdict.REQUIRE_APPROVAL
+        )
+        if approval_sensitive:
+            if cfg.context_clash_guard and any(c.policy_forbids for c in state.clashes):
+                return tl.deny_decision(
+                    call.name, m.PolicyReasonCode.CONFLICTING_ARGUMENTS, "Policy clash"
+                )
+            if cfg.context_budget and state.budget_overflow:
+                return tl.deny_decision(
+                    call.name, m.PolicyReasonCode.CONFLICTING_ARGUMENTS, "P0+P1 overflow"
+                )
         return decision
     sess = ctx_guard.ContextGuardSession(
         m.Scenario(scenario_id="_adk_gate", title="gate", input_text="gate"),

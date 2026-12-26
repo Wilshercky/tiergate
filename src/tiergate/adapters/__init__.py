@@ -1,5 +1,6 @@
 """Optional framework adapters isolated from core tiergate (ADR-0001)."""
 
+from tiergate.adapters.adk import DEFAULT_TIER_MODELS as DEFAULT_TIER_MODELS
 from tiergate.adapters.adk import AdkCallbackError as AdkCallbackError
 from tiergate.adapters.adk import AdkContextGuardConfig as AdkContextGuardConfig
 from tiergate.adapters.adk import AdkOverflowResponse as AdkOverflowResponse
