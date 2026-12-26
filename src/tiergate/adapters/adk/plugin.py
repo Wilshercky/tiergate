@@ -405,7 +405,15 @@ class TiergateAdkPlugin:
             except tl.AdkCallbackError:
                 stage = fb_stage
             ovf = cg.process_before_model(
-                stage, llm_request, st, self._cg, inv.cg, inv.quarantine, inv.triage, inv.plan
+                stage,
+                llm_request,
+                st,
+                self._cg,
+                inv.cg,
+                inv.quarantine,
+                inv.triage,
+                inv.plan,
+                custom_policy_mode=self._policy is not None,
             )
         except Exception as exc:
             inv.note_err(exc)
