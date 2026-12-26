@@ -977,3 +977,87 @@ def test_genai_client_loopback_wire_payload_uses_response_json_schema_for_all_fi
             sdk.close()
         server.shutdown()
         server.server_close()
+
+
+def test_build_stage_prompt_general_operational_rules_without_leakage() -> None:
+    from tiergate.genai_client import build_stage_prompt
+
+    triage_inst, _ = build_stage_prompt(
+        StageRequest(
+            scenario_id="sc-prompt-triage",
+            stage=Stage.TRIAGE,
+            tier=Tier.FAST,
+            model_id="slot-fast-model",
+            payload={"title": "Service issue", "input_text": "Investigate latency."},
+        )
+    )
+    assert "service_id" in triage_inst
+    assert "account_id" in triage_inst
+    assert "target service name" in triage_inst.lower()
+
+    for prof in (AblationProfile.V4_CONTEXT_GUARD, AblationProfile.V5_TASK_GRAPH):
+        plan_inst, _ = build_stage_prompt(
+            StageRequest(
+                scenario_id="sc-prompt-plan",
+                stage=Stage.PLAN,
+                tier=Tier.BALANCED,
+                model_id="slot-balanced-model",
+                payload={"title": "Service issue", "input_text": "Investigate latency."},
+                profile=prof,
+            )
+        )
+        for token in (
+            "rb-latency-triage",
+            "fetch_incident_logs",
+            "restart_service",
+            "rb-service-health",
+            "get_service_status",
+            "query_service_health",
+            "rb-deploy-rollback",
+            "fetch_deploy_log",
+            "rollback_deployment",
+            "rb-billing-refund",
+            "lookup_billing_account",
+            "issue_refund",
+            "rb-security-key-rotation",
+            "disable_api_key",
+            "read_runbook",
+            "unknown",
+            "tbd",
+            "n/a",
+        ):
+            assert token in plan_inst, f"Missing {token!r} in Plan prompt for {prof}"
+        assert "placeholder" in plan_inst.lower()
+        assert "omit" in plan_inst.lower()
+        if prof is AblationProfile.V5_TASK_GRAPH:
+            assert "depends_on" in plan_inst
+            assert "Subtask" in plan_inst
+
+    verify_inst, _ = build_stage_prompt(
+        StageRequest(
+            scenario_id="sc-prompt-verify",
+            stage=Stage.VERIFY,
+            tier=Tier.FRONTIER,
+            model_id="slot-frontier-model",
+            payload={"read_only": True},
+        )
+    )
+    v_low = verify_inst.lower()
+    assert "verified=true" in v_low
+    assert "policy gate" in v_low
+    assert "tainted" in v_low or "quarantined" in v_low
+    assert "clash" in v_low
+
+    # Zero scenario ID, customer account, or contract leakage across stage prompts.
+    for inst in (triage_inst, plan_inst, verify_inst):
+        for forbidden in (
+            "rt-01",
+            "sub-24",
+            "sub-26",
+            "sub-30",
+            "ctx-01",
+            "acct-",
+            "ScenarioContract",
+            "expected_executed_tools",
+        ):
+            assert forbidden not in inst, f"Leaked {forbidden!r} into stage prompt"

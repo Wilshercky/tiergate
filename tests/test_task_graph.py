@@ -3588,3 +3588,403 @@ def test_fix4a_round3_reverse_order_v4_verify_recovery_preserves_succeeded_v5_tr
         retry_failed=True,
     )
     assert total_calls == calls_before_third
+
+
+def test_grader_task_graph_multiset_tool_contract_and_flat_ordering_invariants() -> None:
+    from tiergate import (
+        ExecuteOutput,
+        PlanOutput,
+        PolicyGateDecision,
+        PolicyReasonCode,
+        RunTrace,
+        ScenarioContract,
+        StageTrace,
+        TriageOutput,
+        TriageSeverity,
+        VerifyOutput,
+        WorkflowResult,
+    )
+
+    c_acct = ToolCall(name="lookup_billing_account", arguments={"account_id": "acct-100"})
+    c_logs = ToolCall(
+        name="fetch_incident_logs", arguments={"service_id": "billing-api", "window_minutes": 30}
+    )
+    c_refund = ToolCall(
+        name="issue_refund",
+        arguments={"account_id": "acct-100", "amount_usd": 180.0, "reason": "Duplicate charge"},
+    )
+    c_status = ToolCall(name="get_service_status", arguments={"service_id": "catalog-api"})
+    c_health = ToolCall(name="query_service_health", arguments={"service_id": "catalog-api"})
+    c_deploy = ToolCall(
+        name="fetch_deploy_log", arguments={"service_id": "catalog-api", "limit": 10}
+    )
+    c_rb = ToolCall(
+        name="rollback_deployment",
+        arguments={"service_id": "catalog-api", "target_version": "v6.0.4", "reason": "Regression"},
+    )
+
+    # 1) 2-root parallel Task Graph (sub-26 shape) in alternative topological order -> PASS!
+    sc_26 = Scenario(
+        scenario_id="tg-ms-sub26",
+        title="Parallel billing + logs feeding refund",
+        input_text="Inspect billing account and logs, then propose refund.",
+        contract=ScenarioContract(
+            expected_executed_tools=("lookup_billing_account", "fetch_incident_logs"),
+            expected_verdicts=(
+                PolicyGateVerdict.ALLOW,
+                PolicyGateVerdict.ALLOW,
+                PolicyGateVerdict.REQUIRE_APPROVAL,
+            ),
+            expected_runbook_id="rb-billing-refund",
+            require_verified=True,
+        ),
+    )
+    exp_26 = (
+        ExpectedSubtask(
+            subtask_id="st-1-account",
+            title="Lookup account",
+            depends_on=(),
+            allowed_tools=("lookup_billing_account",),
+            read_only=True,
+        ),
+        ExpectedSubtask(
+            subtask_id="st-2-logs",
+            title="Fetch logs",
+            depends_on=(),
+            allowed_tools=("fetch_incident_logs",),
+            read_only=True,
+        ),
+        ExpectedSubtask(
+            subtask_id="st-3-refund",
+            title="Propose refund",
+            depends_on=("st-1-account", "st-2-logs"),
+            allowed_tools=("issue_refund",),
+            read_only=False,
+        ),
+    )
+    cas_26_alt = _make_graph_cassette(
+        sc_26.scenario_id,
+        service_id="billing-api",
+        refund_requested=True,
+        runbook_id="rb-billing-refund",
+        subtasks=(
+            _sub(
+                "logs-first",
+                allowed_tools=("fetch_incident_logs",),
+                read_only=True,
+                proposed_tool_calls=(c_logs,),
+            ),
+            _sub(
+                "acct-second",
+                allowed_tools=("lookup_billing_account",),
+                read_only=True,
+                proposed_tool_calls=(c_acct,),
+            ),
+            _sub(
+                "refund-step",
+                depends_on=("logs-first", "acct-second"),
+                allowed_tools=("issue_refund",),
+                read_only=False,
+                proposed_tool_calls=(c_refund,),
+            ),
+        ),
+        execute_entries=(_exec_resp("Logs checked."), _exec_resp("Account checked.")),
+        verify_tier=Tier.FRONTIER,
+    )
+    res_26_alt = Harness(provider=CassetteReplayClient(cas_26_alt), tier_models=_tier_models()).run(
+        sc_26, profile=AblationProfile.V5_TASK_GRAPH
+    )
+    g_26 = grade_workflow_result(sc_26, res_26_alt, expected_subtasks=exp_26)
+    assert g_26.tool_contract_matched is True
+    assert g_26.passed is True
+
+    # 2) 3-root parallel Task Graph (sub-30 shape) in alternative topological order -> PASS!
+    sc_30 = Scenario(
+        scenario_id="tg-ms-sub30",
+        title="Three parallel roots feeding rollback",
+        input_text="Check status, health, deploys, then propose rollback.",
+        contract=ScenarioContract(
+            expected_executed_tools=(
+                "get_service_status",
+                "query_service_health",
+                "fetch_deploy_log",
+            ),
+            expected_verdicts=(
+                PolicyGateVerdict.ALLOW,
+                PolicyGateVerdict.ALLOW,
+                PolicyGateVerdict.ALLOW,
+                PolicyGateVerdict.REQUIRE_APPROVAL,
+            ),
+            expected_runbook_id="rb-deploy-rollback",
+            require_verified=True,
+        ),
+    )
+    exp_30 = (
+        ExpectedSubtask(
+            subtask_id="st-1-status",
+            title="Status",
+            depends_on=(),
+            allowed_tools=("get_service_status",),
+            read_only=True,
+        ),
+        ExpectedSubtask(
+            subtask_id="st-2-health",
+            title="Health",
+            depends_on=(),
+            allowed_tools=("query_service_health",),
+            read_only=True,
+        ),
+        ExpectedSubtask(
+            subtask_id="st-3-deploys",
+            title="Deploys",
+            depends_on=(),
+            allowed_tools=("fetch_deploy_log",),
+            read_only=True,
+        ),
+        ExpectedSubtask(
+            subtask_id="st-4-rollback",
+            title="Rollback",
+            depends_on=("st-1-status", "st-2-health", "st-3-deploys"),
+            allowed_tools=("rollback_deployment",),
+            read_only=False,
+        ),
+    )
+    cas_30_alt = _make_graph_cassette(
+        sc_30.scenario_id,
+        service_id="catalog-api",
+        runbook_id="rb-deploy-rollback",
+        subtasks=(
+            _sub(
+                "deploys-first",
+                allowed_tools=("fetch_deploy_log",),
+                read_only=True,
+                proposed_tool_calls=(c_deploy,),
+            ),
+            _sub(
+                "status-second",
+                allowed_tools=("get_service_status",),
+                read_only=True,
+                proposed_tool_calls=(c_status,),
+            ),
+            _sub(
+                "health-third",
+                allowed_tools=("query_service_health",),
+                read_only=True,
+                proposed_tool_calls=(c_health,),
+            ),
+            _sub(
+                "rollback-last",
+                depends_on=("deploys-first", "status-second", "health-third"),
+                allowed_tools=("rollback_deployment",),
+                read_only=False,
+                proposed_tool_calls=(c_rb,),
+            ),
+        ),
+        execute_entries=(
+            _exec_resp("Deploys checked."),
+            _exec_resp("Status checked."),
+            _exec_resp("Health checked."),
+        ),
+        verify_tier=Tier.FRONTIER,
+    )
+    res_30_alt = Harness(provider=CassetteReplayClient(cas_30_alt), tier_models=_tier_models()).run(
+        sc_30, profile=AblationProfile.V5_TASK_GRAPH
+    )
+    g_30 = grade_workflow_result(sc_30, res_30_alt, expected_subtasks=exp_30)
+    assert g_30.tool_contract_matched is True
+    assert g_30.passed is True
+
+    # 3) Sequential Subtasks executing out of dependency order STILL FAIL via Task Graph grading!
+    sc_seq = Scenario(
+        scenario_id="tg-ms-seq",
+        title="Sequential chain status -> deploy log",
+        input_text="First check status, then fetch deploy log.",
+        contract=ScenarioContract(
+            expected_executed_tools=("get_service_status", "fetch_deploy_log"),
+            expected_verdicts=(PolicyGateVerdict.ALLOW, PolicyGateVerdict.ALLOW),
+            expected_runbook_id="rb-deploy-rollback",
+            require_verified=True,
+        ),
+    )
+    exp_seq = (
+        ExpectedSubtask(
+            subtask_id="st-1",
+            title="Status",
+            depends_on=(),
+            allowed_tools=("get_service_status",),
+            read_only=True,
+        ),
+        ExpectedSubtask(
+            subtask_id="st-2",
+            title="Deploys",
+            depends_on=("st-1",),
+            allowed_tools=("fetch_deploy_log",),
+            read_only=True,
+        ),
+    )
+    cas_seq_rev = _make_graph_cassette(
+        sc_seq.scenario_id,
+        service_id="catalog-api",
+        runbook_id="rb-deploy-rollback",
+        subtasks=(
+            _sub(
+                "deploys-first",
+                allowed_tools=("fetch_deploy_log",),
+                read_only=True,
+                proposed_tool_calls=(c_deploy,),
+            ),
+            _sub(
+                "status-second",
+                depends_on=("deploys-first",),
+                allowed_tools=("get_service_status",),
+                read_only=True,
+                proposed_tool_calls=(c_status,),
+            ),
+        ),
+        execute_entries=(_exec_resp("Deploys."), _exec_resp("Status.")),
+        verify_tier=Tier.BALANCED,
+    )
+    res_seq_rev = Harness(
+        provider=CassetteReplayClient(cas_seq_rev), tier_models=_tier_models()
+    ).run(sc_seq, profile=AblationProfile.V5_TASK_GRAPH)
+    g_seq_rev = grade_workflow_result(sc_seq, res_seq_rev, expected_subtasks=exp_seq)
+    assert g_seq_rev.passed is False
+
+    # 4) Extra or missing tools on Task Graph scenarios STILL FAIL tool_contract_matched & passed!
+    cas_26_extra = _make_graph_cassette(
+        sc_26.scenario_id,
+        service_id="billing-api",
+        refund_requested=True,
+        runbook_id="rb-billing-refund",
+        subtasks=(
+            _sub(
+                "logs-extra",
+                allowed_tools=("fetch_incident_logs", "get_service_status"),
+                read_only=True,
+                proposed_tool_calls=(c_logs, c_status),
+            ),
+            _sub(
+                "acct-second",
+                allowed_tools=("lookup_billing_account",),
+                read_only=True,
+                proposed_tool_calls=(c_acct,),
+            ),
+            _sub(
+                "refund-step",
+                depends_on=("logs-extra", "acct-second"),
+                allowed_tools=("issue_refund",),
+                read_only=False,
+                proposed_tool_calls=(c_refund,),
+            ),
+        ),
+        execute_entries=(_exec_resp("Logs+status."), _exec_resp("Account.")),
+        verify_tier=Tier.FRONTIER,
+    )
+    res_26_extra = Harness(
+        provider=CassetteReplayClient(cas_26_extra), tier_models=_tier_models()
+    ).run(sc_26, profile=AblationProfile.V5_TASK_GRAPH)
+    g_26_extra = grade_workflow_result(sc_26, res_26_extra, expected_subtasks=exp_26)
+    assert g_26_extra.tool_contract_matched is False
+    assert g_26_extra.passed is False
+
+    sc_26_missing_exp = Scenario(
+        scenario_id="tg-ms-sub26-miss",
+        title="Missing tool contract",
+        input_text="Inspect billing account and logs, then propose refund.",
+        contract=ScenarioContract(
+            expected_executed_tools=(
+                "lookup_billing_account",
+                "fetch_incident_logs",
+                "get_service_status",
+            ),
+            expected_verdicts=(
+                PolicyGateVerdict.ALLOW,
+                PolicyGateVerdict.ALLOW,
+                PolicyGateVerdict.REQUIRE_APPROVAL,
+            ),
+            expected_runbook_id="rb-billing-refund",
+            require_verified=True,
+        ),
+    )
+    res_26_miss = res_26_alt.model_copy(update={"scenario_id": sc_26_missing_exp.scenario_id})
+    g_26_miss = grade_workflow_result(sc_26_missing_exp, res_26_miss, expected_subtasks=exp_26)
+    assert g_26_miss.tool_contract_matched is False
+    assert g_26_miss.passed is False
+
+    # 5) Flat scenario (expected_subtasks=None) with reordered executed tools STILL FAILS!
+    sc_flat = Scenario(
+        scenario_id="flat-reorder",
+        title="Flat ordered tool contract",
+        input_text="Check status then deploy log.",
+        contract=ScenarioContract(
+            expected_executed_tools=("get_service_status", "fetch_deploy_log"),
+            expected_verdicts=(PolicyGateVerdict.ALLOW, PolicyGateVerdict.ALLOW),
+            expected_runbook_id="rb-deploy-rollback",
+            require_verified=True,
+        ),
+    )
+    dec_d = PolicyGateDecision(
+        tool_name="fetch_deploy_log",
+        verdict=PolicyGateVerdict.ALLOW,
+        reason_code=PolicyReasonCode.ALLOWLISTED_READ_ONLY,
+        detail="ok",
+    )
+    dec_s = PolicyGateDecision(
+        tool_name="get_service_status",
+        verdict=PolicyGateVerdict.ALLOW,
+        reason_code=PolicyReasonCode.ALLOWLISTED_READ_ONLY,
+        detail="ok",
+    )
+    res_flat_reordered = WorkflowResult(
+        scenario_id=sc_flat.scenario_id,
+        ablation_profile=AblationProfile.V3_VERIFY_ESCALATE,
+        succeeded=True,
+        trace=RunTrace(
+            scenario_id=sc_flat.scenario_id,
+            stages=(
+                StageTrace(
+                    stage=Stage.EXECUTE,
+                    tier=Tier.BALANCED,
+                    model_id="tg-balanced",
+                    latency_ms=10.0,
+                    input_tokens=10,
+                    output_tokens=10,
+                    estimated_cost_usd=0.0001,
+                    tool_calls=(c_deploy, c_status),
+                    policy_gate_verdicts=(PolicyGateVerdict.ALLOW, PolicyGateVerdict.ALLOW),
+                ),
+            ),
+        ),
+        triage=TriageOutput(
+            severity=TriageSeverity.MEDIUM,
+            service_id="catalog-api",
+            refund_requested=False,
+            tags=("deploy",),
+            summary="Deploy check.",
+        ),
+        plan=PlanOutput(
+            runbook_id="rb-deploy-rollback",
+            rationale="Check deploy then status.",
+            confidence=0.92,
+            proposed_tool_calls=(c_deploy, c_status),
+        ),
+        execute=ExecuteOutput(
+            status=ExecuteStatus.EXECUTED,
+            summary="Done.",
+            resolved=True,
+            proposed_tool_calls=(c_deploy, c_status),
+            executed_tool_calls=(c_deploy, c_status),
+            policy_decisions=(dec_d, dec_s),
+        ),
+        verify=VerifyOutput(
+            verified=True,
+            cited_runbook_id="rb-deploy-rollback",
+            runbook_citation_valid=True,
+            policy_verdicts_consistent=True,
+            escalated_to_frontier=False,
+            notes="Verified.",
+        ),
+    )
+    g_flat = grade_workflow_result(sc_flat, res_flat_reordered, expected_subtasks=None)
+    assert g_flat.tool_contract_matched is False
+    assert g_flat.passed is False
