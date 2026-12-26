@@ -8,6 +8,7 @@ multi-hop chains A -> B -> C have depth >= 3 and fail closed pre-dispatch).
 from __future__ import annotations
 
 import heapq
+import itertools
 import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -520,29 +521,34 @@ def grade_task_graph_requirements(
         tr_tg = gm.TaskGraphResult.model_validate(result.trace.task_graph)
     except ValidationError:
         return False
-    if tg != tr_tg or not tg.valid or tg.graph_halted or tg.uncovered_plan_decisions:
+    exp, outs = tuple(expected_subtasks), tg.outcomes
+    out_ids, exp_ids = {o.subtask_id for o in outs}, {e.subtask_id for e in exp}
+    bad_g = tg != tr_tg or not tg.valid or tg.graph_halted or tg.uncovered_plan_decisions
+    bad_sz = tg.graph_depth > gm.MAX_GRAPH_DEPTH or not (2 <= len(outs) <= gm.MAX_SUBTASKS)
+    bad_id = len(outs) != len(exp) or len(out_ids) != len(outs) or len(exp_ids) != len(exp)
+    if bad_g or bad_sz or bad_id or not ({d for o in outs for d in o.depends_on} <= out_ids):
         return False
-    if tg.graph_depth > gm.MAX_GRAPH_DEPTH or not (2 <= len(tg.outcomes) <= gm.MAX_SUBTASKS):
+    act_ord, cyc = kahn_topological_sort({o.subtask_id: o.depends_on for o in outs})
+    bad_ord = cyc or tg.execution_order != act_ord or tuple(o.subtask_id for o in outs) != act_ord
+    if bad_ord or not ({d for e in exp for d in e.depends_on} <= exp_ids):
         return False
-    exp_by_id = {e.subtask_id: e for e in expected_subtasks}
-    exp_ord, cyc = kahn_topological_sort({e.subtask_id: e.depends_on for e in expected_subtasks})
-    if cyc or tg.execution_order != exp_ord or tuple(o.subtask_id for o in tg.outcomes) != exp_ord:
+    if not any(
+        all(
+            (set(o.allowed_tools), o.read_only) == (set(e.allowed_tools), e.read_only)
+            and {phi[d] for d in e.depends_on} == set(o.depends_on)
+            for e, o in zip(exp, p, strict=True)
+        )
+        for p in itertools.permutations(outs)
+        if (phi := {e.subtask_id: o.subtask_id for e, o in zip(exp, p, strict=True)})
+    ):
         return False
-    exec_n = 0
-    for o in tg.outcomes:
-        e = exp_by_id[o.subtask_id]
-        e_d, e_t = tuple(sorted(set(e.depends_on))), tuple(sorted(set(e.allowed_tools)))
-        if (o.depends_on, o.allowed_tools, o.read_only) != (e_d, e_t, e.read_only):
+    for o in outs:
+        o_t, ex_c, pr_c = set(o.allowed_tools), o.executed_tool_calls, o.proposed_tool_calls
+        ap = any(d.verdict is _V.REQUIRE_APPROVAL for d in o.policy_decisions)
+        ok_r = o.status is _SS.EXECUTED and o.resolved and bool(ex_c)
+        ok_m = o.status is _SS.BLOCKED_APPROVAL and not ex_c and ap and bool(pr_c)
+        ok, cs = (ok_r, ex_c) if o.read_only else (ok_m, pr_c)
+        if not (ok and all(c.name in o_t for c in cs)):
             return False
-        if e.read_only:
-            ok_ro = o.status is _SS.EXECUTED and o.resolved and bool(o.executed_tool_calls)
-            if not (ok_ro and all(c.name in e_t for c in o.executed_tool_calls)):
-                return False
-            exec_n += 1
-        else:
-            ok_m = o.status is _SS.BLOCKED_APPROVAL and not o.executed_tool_calls
-            has_ap = any(d.verdict is _V.REQUIRE_APPROVAL for d in o.policy_decisions)
-            ok_p = bool(o.proposed_tool_calls) and all(c.name in e_t for c in o.proposed_tool_calls)
-            if not (ok_m and has_ap and ok_p):
-                return False
-    return sum(1 for st in result.trace.stages if st.stage is m.Stage.EXECUTE) >= exec_n
+    n_ex = sum(st.stage is m.Stage.EXECUTE for st in result.trace.stages)
+    return n_ex >= sum(o.read_only for o in outs)

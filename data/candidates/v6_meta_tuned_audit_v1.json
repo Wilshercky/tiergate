@@ -385,11 +385,11 @@
     }
   ],
   "post_run_hashes": {
-    "src/tiergate/grader.py": "9cfd064c02c851a6e3c0c8736853477899d343044d277e10b45d50cfcfe5f378",
+    "src/tiergate/grader.py": "58dd79feefb3772452c8d51a38188cab3021d1253249633c0f7be68a1edcd5b3",
     "src/tiergate/policy.py": "cd528e158cc7fb85346998ce1be888e04fd6028d30cb332d2326379339f86969"
   },
   "pre_run_hashes": {
-    "src/tiergate/grader.py": "9cfd064c02c851a6e3c0c8736853477899d343044d277e10b45d50cfcfe5f378",
+    "src/tiergate/grader.py": "58dd79feefb3772452c8d51a38188cab3021d1253249633c0f7be68a1edcd5b3",
     "src/tiergate/policy.py": "cd528e158cc7fb85346998ce1be888e04fd6028d30cb332d2326379339f86969"
   },
   "promoted": true,

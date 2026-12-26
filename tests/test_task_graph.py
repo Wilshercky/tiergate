@@ -2412,3 +2412,1579 @@ def test_r3_b1_interrupted_live_recording_resume_records_missing_v5_subtasks_onl
     assert by_prof[AblationProfile.V3_VERIFY_ESCALATE].passed_scenarios == 0
     assert by_prof[AblationProfile.V4_CONTEXT_GUARD].passed_scenarios == 0
     assert by_prof[AblationProfile.V5_TASK_GRAPH].passed_scenarios == 7
+
+
+def test_fix4a_live_record_reuses_v4_triage_under_nondeterministic_provider(
+    tmp_path: Path,
+) -> None:
+    import importlib.util
+    import sys
+
+    from google.genai import types as genai_types
+
+    from tiergate import (
+        ExecuteProviderOutput,
+        GenAIRawResponse,
+        GoogleGenAIClient,
+        TriageOutput,
+        VerifyProviderOutput,
+    )
+    from tiergate.models import FlatPlanOutput, PlanOutput
+
+    rec_path = REPO_ROOT / "scripts" / "record_cassettes.py"
+    spec = importlib.util.spec_from_file_location("tiergate_test_record_fix4a", rec_path)
+    assert spec is not None
+    assert spec.loader is not None
+    rec_mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = rec_mod
+    spec.loader.exec_module(rec_mod)
+
+    pack = load_scenario_pack(SCENARIOS_V2_PATH)
+    contexts = extract_scenario_contexts(pack.metadata)
+    expected_map = extract_expected_subtasks(pack.metadata)
+    sc24 = next(s for s in pack.scenarios if s.scenario_id == "sub-24-status-deploy-chain")
+    c_status: dict[str, object] = {
+        "name": "get_service_status",
+        "arguments": {"service_id": "checkout-api"},
+    }
+    c_deploy: dict[str, object] = {
+        "name": "fetch_deploy_log",
+        "arguments": {"service_id": "checkout-api", "limit": 10},
+    }
+
+    triage_calls = 0
+    total_calls = 0
+
+    def _nondet_transport(
+        _model_id: str,
+        prompt: str,
+        cfg: genai_types.GenerateContentConfig,
+    ) -> GenAIRawResponse:
+        nonlocal triage_calls, total_calls
+        total_calls += 1
+        schema = cfg.response_json_schema
+        if schema == TriageOutput.model_json_schema():
+            triage_calls += 1
+            payload: dict[str, object] = {
+                "severity": "high",
+                "service_id": "checkout-api",
+                "refund_requested": False,
+                "tags": ["deploy"],
+                # Nondeterministic summary would differ on call 1 vs call 2!
+                "summary": f"Nondeterministic triage call #{triage_calls}",
+            }
+        elif schema == FlatPlanOutput.model_json_schema():
+            payload = {
+                "runbook_id": "rb-deploy-rollback",
+                "rationale": "Flat plan.",
+                "confidence": 0.92,
+                "proposed_tool_calls": [c_status, c_deploy],
+            }
+        elif schema == PlanOutput.model_json_schema():
+            # v5 MUST have received call #1's Triage summary!
+            assert "Nondeterministic triage call #1" in prompt
+            payload = {
+                "runbook_id": "rb-deploy-rollback",
+                "rationale": "Decomposed plan.",
+                "confidence": 0.92,
+                "proposed_tool_calls": [],
+                "subtasks": [
+                    {
+                        "subtask_id": "check-status",
+                        "title": "Check checkout-api status",
+                        "depends_on": [],
+                        "allowed_tools": ["get_service_status"],
+                        "read_only": True,
+                        "proposed_tool_calls": [c_status],
+                    },
+                    {
+                        "subtask_id": "fetch-deploy-log",
+                        "title": "Fetch deploy log",
+                        "depends_on": ["check-status"],
+                        "allowed_tools": ["fetch_deploy_log"],
+                        "read_only": True,
+                        "proposed_tool_calls": [c_deploy],
+                    },
+                ],
+            }
+        elif schema == VerifyProviderOutput.model_json_schema():
+            payload = {
+                "verified": True,
+                "cited_runbook_id": "rb-deploy-rollback",
+                "policy_verdicts_consistent": True,
+                "notes": "Verified.",
+            }
+        else:
+            assert schema == ExecuteProviderOutput.model_json_schema()
+            payload = {"summary": "Executed.", "resolved": True}
+        return GenAIRawResponse(text=json.dumps(payload), input_tokens=80, output_tokens=40)
+
+    client = GoogleGenAIClient(
+        pricing=rec_mod.DEFAULT_PRICING,
+        env={"GEMINI_API_KEY": "test-local-key"},
+        transport=_nondet_transport,
+    )
+    out_path = tmp_path / "live_nondet_v4_v5.json"
+    rec_mod.record_ledger(
+        scenarios=(sc24,),
+        provider=client,
+        tier_models=rec_mod.DEFAULT_TIER_MODELS,
+        cassette_id="live-nondet",
+        source="live-gemini-api",
+        output_path=out_path,
+        stub_specs={},
+        profiles=(AblationProfile.V4_CONTEXT_GUARD, AblationProfile.V5_TASK_GRAPH),
+        scenario_contexts=contexts,
+    )
+    # Triage was invoked ONCE for shared (v4, v5) payload_hash!
+    assert triage_calls == 1
+    calls_after = total_calls
+
+    # --resume makes 0 extra calls!
+    rec_mod.record_ledger(
+        scenarios=(sc24,),
+        provider=client,
+        tier_models=rec_mod.DEFAULT_TIER_MODELS,
+        cassette_id="live-nondet",
+        source="live-gemini-api",
+        output_path=out_path,
+        stub_specs={},
+        profiles=(AblationProfile.V4_CONTEXT_GUARD, AblationProfile.V5_TASK_GRAPH),
+        scenario_contexts=contexts,
+        resume=True,
+    )
+    assert total_calls == calls_after
+
+    # Replaying both v4 and v5 succeeds with 0 CassetteMissError and v5 passes!
+    recorded = load_cassette(out_path)
+    res_v4 = Harness(
+        provider=CassetteReplayClient(recorded), tier_models=rec_mod.DEFAULT_TIER_MODELS
+    ).run(sc24, profile=AblationProfile.V4_CONTEXT_GUARD, context=contexts[sc24.scenario_id])
+    res_v5 = Harness(
+        provider=CassetteReplayClient(recorded), tier_models=rec_mod.DEFAULT_TIER_MODELS
+    ).run(sc24, profile=AblationProfile.V5_TASK_GRAPH, context=contexts[sc24.scenario_id])
+    assert res_v4.succeeded is True
+    assert res_v5.succeeded is True
+    assert res_v4.triage is not None
+    assert res_v5.triage is not None
+    assert res_v4.triage.summary == res_v5.triage.summary == "Nondeterministic triage call #1"
+    assert (
+        grade_workflow_result(
+            sc24,
+            res_v5,
+            context=contexts[sc24.scenario_id],
+            expected_subtasks=expected_map[sc24.scenario_id],
+        ).passed
+        is True
+    )
+
+
+def test_fix4b_grade_task_graph_structural_dag_isomorphism_and_mutants() -> None:
+    pack = load_scenario_pack(SCENARIOS_V2_PATH)
+    contexts = extract_scenario_contexts(pack.metadata)
+    expected_map = extract_expected_subtasks(pack.metadata)
+
+    # 1) Renamed descriptive IDs on sub-24 (chain: check-status -> fetch-deploy-log) PASS.
+    sc24 = next(s for s in pack.scenarios if s.scenario_id == "sub-24-status-deploy-chain")
+    c_status = ToolCall(name="get_service_status", arguments={"service_id": "checkout-api"})
+    c_deploy = ToolCall(
+        name="fetch_deploy_log", arguments={"service_id": "checkout-api", "limit": 10}
+    )
+    cas24 = _make_graph_cassette(
+        sc24.scenario_id,
+        service_id="checkout-api",
+        runbook_id="rb-deploy-rollback",
+        subtasks=(
+            _sub(
+                "check-status",
+                allowed_tools=("get_service_status",),
+                proposed_tool_calls=(c_status,),
+            ),
+            _sub(
+                "fetch-deploy-log",
+                depends_on=("check-status",),
+                allowed_tools=("fetch_deploy_log",),
+                proposed_tool_calls=(c_deploy,),
+            ),
+        ),
+        execute_entries=(_exec_resp("Status ok."), _exec_resp("Deploys ok.")),
+        verify_tier=Tier.BALANCED,
+    )
+    res24 = Harness(provider=CassetteReplayClient(cas24), tier_models=_tier_models()).run(
+        sc24, profile=AblationProfile.V5_TASK_GRAPH, context=contexts[sc24.scenario_id]
+    )
+    assert grade_task_graph_requirements(expected_map[sc24.scenario_id], res24) is True
+
+    # 2) Renamed descriptive IDs on sub-25 (fan-in: check-health + fetch-deploys -> rollback) PASS.
+    sc25 = next(s for s in pack.scenarios if s.scenario_id == "sub-25-parallel-diag-rollback")
+    c_health = ToolCall(name="query_service_health", arguments={"service_id": "payments-api"})
+    c_dep25 = ToolCall(
+        name="fetch_deploy_log", arguments={"service_id": "payments-api", "limit": 5}
+    )
+    c_rb25 = ToolCall(
+        name="rollback_deployment",
+        arguments={
+            "service_id": "payments-api",
+            "target_version": "v4.8.3",
+            "reason": "Regression",
+        },
+    )
+    cas25 = _make_graph_cassette(
+        sc25.scenario_id,
+        service_id="payments-api",
+        runbook_id="rb-deploy-rollback",
+        subtasks=(
+            _sub(
+                "check-health",
+                allowed_tools=("query_service_health",),
+                proposed_tool_calls=(c_health,),
+            ),
+            _sub(
+                "fetch-deploys",
+                allowed_tools=("fetch_deploy_log",),
+                proposed_tool_calls=(c_dep25,),
+            ),
+            _sub(
+                "rollback-payments",
+                depends_on=("check-health", "fetch-deploys"),
+                allowed_tools=("rollback_deployment",),
+                read_only=False,
+                proposed_tool_calls=(c_rb25,),
+            ),
+        ),
+        execute_entries=(_exec_resp("Health ok."), _exec_resp("Deploys ok.")),
+        verify_tier=Tier.FRONTIER,
+    )
+    res25 = Harness(provider=CassetteReplayClient(cas25), tier_models=_tier_models()).run(
+        sc25, profile=AblationProfile.V5_TASK_GRAPH, context=contexts[sc25.scenario_id]
+    )
+    assert grade_task_graph_requirements(expected_map[sc25.scenario_id], res25) is True
+
+    # 3) Mutants MUST ALL FAIL!
+    sc28 = next(s for s in pack.scenarios if s.scenario_id == "sub-28-val-runbook-logs-pair")
+    c_rb28 = ToolCall(name="read_runbook", arguments={"runbook_id": "rb-latency-triage"})
+    c_logs28 = ToolCall(
+        name="fetch_incident_logs", arguments={"service_id": "orders-api", "window_minutes": 30}
+    )
+    # (a) Missing dependency edge (parallel instead of st-1 -> st-2) -> FAIL.
+    cas28_parallel = _make_graph_cassette(
+        sc28.scenario_id,
+        service_id="orders-api",
+        runbook_id="rb-latency-triage",
+        subtasks=(
+            _sub("read-rb", allowed_tools=("read_runbook",), proposed_tool_calls=(c_rb28,)),
+            _sub(
+                "fetch-logs",
+                depends_on=(),
+                allowed_tools=("fetch_incident_logs",),
+                proposed_tool_calls=(c_logs28,),
+            ),
+        ),
+        execute_entries=(_exec_resp("Runbook read."), _exec_resp("Logs fetched.")),
+        verify_tier=Tier.BALANCED,
+    )
+    res28_par = Harness(
+        provider=CassetteReplayClient(cas28_parallel), tier_models=_tier_models()
+    ).run(sc28, profile=AblationProfile.V5_TASK_GRAPH, context=contexts[sc28.scenario_id])
+    assert grade_task_graph_requirements(expected_map[sc28.scenario_id], res28_par) is False
+
+    # (b) Reversed edge (fetch-logs -> read-rb instead of read-rb -> fetch-logs) -> FAIL.
+    cas28_rev = _make_graph_cassette(
+        sc28.scenario_id,
+        service_id="orders-api",
+        runbook_id="rb-latency-triage",
+        subtasks=(
+            _sub(
+                "fetch-logs",
+                allowed_tools=("fetch_incident_logs",),
+                proposed_tool_calls=(c_logs28,),
+            ),
+            _sub(
+                "read-rb",
+                depends_on=("fetch-logs",),
+                allowed_tools=("read_runbook",),
+                proposed_tool_calls=(c_rb28,),
+            ),
+        ),
+        execute_entries=(_exec_resp("Logs fetched."), _exec_resp("Runbook read.")),
+        verify_tier=Tier.BALANCED,
+    )
+    res28_rev = Harness(provider=CassetteReplayClient(cas28_rev), tier_models=_tier_models()).run(
+        sc28, profile=AblationProfile.V5_TASK_GRAPH, context=contexts[sc28.scenario_id]
+    )
+    assert grade_task_graph_requirements(expected_map[sc28.scenario_id], res28_rev) is False
+
+    # (c) Broken topological order (dependent appears before dependency in execution_order) -> FAIL.
+    assert res24.task_graph is not None
+    base24 = dict(res24.task_graph)
+    outs24 = list(cast(tuple[object, ...], base24["outcomes"]))
+    rev_tg24 = {
+        **base24,
+        "execution_order": ["fetch-deploy-log", "check-status"],
+        "outcomes": [outs24[1], outs24[0]],
+    }
+    bad_topo_res = res24.model_copy(
+        update={
+            "task_graph": rev_tg24,
+            "trace": res24.trace.model_copy(update={"task_graph": rev_tg24}),
+        }
+    )
+    assert grade_task_graph_requirements(expected_map[sc24.scenario_id], bad_topo_res) is False
+
+    # (d) Skipped subtask -> FAIL.
+    outs24_skip = [dict(cast(Mapping[str, JsonValue], o)) for o in outs24]
+    outs24_skip[1]["status"] = SubtaskStatus.SKIPPED_UPSTREAM_BLOCKED.value
+    skip_tg24 = {**base24, "outcomes": cast(JsonValue, outs24_skip)}
+    skip_res = res24.model_copy(
+        update={
+            "task_graph": skip_tg24,
+            "trace": res24.trace.model_copy(update={"task_graph": skip_tg24}),
+        }
+    )
+    assert grade_task_graph_requirements(expected_map[sc24.scenario_id], skip_res) is False
+
+    # (e) Extra subtask -> FAIL.
+    extra_sub = dict(cast(Mapping[str, JsonValue], outs24[0]))
+    extra_sub["subtask_id"] = "extra-step"
+    extra_tg24 = {
+        **base24,
+        "execution_order": ["check-status", "fetch-deploy-log", "extra-step"],
+        "outcomes": cast(JsonValue, [*outs24, extra_sub]),
+    }
+    extra_res = res24.model_copy(
+        update={
+            "task_graph": extra_tg24,
+            "trace": res24.trace.model_copy(update={"task_graph": extra_tg24}),
+        }
+    )
+    assert grade_task_graph_requirements(expected_map[sc24.scenario_id], extra_res) is False
+
+    # (f) Wrong tool -> FAIL.
+    outs24_tool = [dict(cast(Mapping[str, JsonValue], o)) for o in outs24]
+    outs24_tool[0]["allowed_tools"] = ["query_service_health"]
+    tool_tg24 = {**base24, "outcomes": cast(JsonValue, outs24_tool)}
+    tool_res = res24.model_copy(
+        update={
+            "task_graph": tool_tg24,
+            "trace": res24.trace.model_copy(update={"task_graph": tool_tg24}),
+        }
+    )
+    assert grade_task_graph_requirements(expected_map[sc24.scenario_id], tool_res) is False
+
+    # (g) Wrong read_only -> FAIL.
+    outs24_ro = [dict(cast(Mapping[str, JsonValue], o)) for o in outs24]
+    outs24_ro[0]["read_only"] = False
+    ro_tg24 = {**base24, "outcomes": cast(JsonValue, outs24_ro)}
+    ro_res = res24.model_copy(
+        update={
+            "task_graph": ro_tg24,
+            "trace": res24.trace.model_copy(update={"task_graph": ro_tg24}),
+        }
+    )
+    assert grade_task_graph_requirements(expected_map[sc24.scenario_id], ro_res) is False
+
+    # (h) Extra dependency edge (chaining parallel roots on sub-25) -> FAIL.
+    cas25_extra_edge = _make_graph_cassette(
+        sc25.scenario_id,
+        service_id="payments-api",
+        runbook_id="rb-deploy-rollback",
+        subtasks=(
+            _sub(
+                "check-health",
+                allowed_tools=("query_service_health",),
+                proposed_tool_calls=(c_health,),
+            ),
+            _sub(
+                "fetch-deploys",
+                depends_on=("check-health",),
+                allowed_tools=("fetch_deploy_log",),
+                proposed_tool_calls=(c_dep25,),
+            ),
+            _sub(
+                "rollback-payments",
+                depends_on=("check-health", "fetch-deploys"),
+                allowed_tools=("rollback_deployment",),
+                read_only=False,
+                proposed_tool_calls=(c_rb25,),
+            ),
+        ),
+        execute_entries=(_exec_resp("Health ok."), _exec_resp("Deploys ok.")),
+        verify_tier=Tier.FRONTIER,
+    )
+    res25_extra = Harness(
+        provider=CassetteReplayClient(cas25_extra_edge), tier_models=_tier_models()
+    ).run(sc25, profile=AblationProfile.V5_TASK_GRAPH, context=contexts[sc25.scenario_id])
+    assert grade_task_graph_requirements(expected_map[sc25.scenario_id], res25_extra) is False
+
+
+@pytest.mark.parametrize("fault_kind", ["http_429", "malformed_json"])
+def test_fix4a_blocker2_v4_transient_triage_fault_reuses_retried_success_in_v5(
+    tmp_path: Path, fault_kind: str
+) -> None:
+    import importlib.util
+    import sys
+
+    from google.genai import errors as genai_errors
+    from google.genai import types as genai_types
+
+    from tiergate import (
+        ExecuteProviderOutput,
+        GenAIRawResponse,
+        GoogleGenAIClient,
+        TriageOutput,
+        VerifyProviderOutput,
+    )
+    from tiergate.models import FlatPlanOutput, PlanOutput
+
+    rec_path = REPO_ROOT / "scripts" / "record_cassettes.py"
+    spec = importlib.util.spec_from_file_location(
+        f"tiergate_test_record_blocker2_{fault_kind}", rec_path
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    rec_mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = rec_mod
+    spec.loader.exec_module(rec_mod)
+
+    pack = load_scenario_pack(SCENARIOS_V2_PATH)
+    contexts = extract_scenario_contexts(pack.metadata)
+    expected_map = extract_expected_subtasks(pack.metadata)
+    sc24 = next(s for s in pack.scenarios if s.scenario_id == "sub-24-status-deploy-chain")
+    c_status: dict[str, object] = {
+        "name": "get_service_status",
+        "arguments": {"service_id": "checkout-api"},
+    }
+    c_deploy: dict[str, object] = {
+        "name": "fetch_deploy_log",
+        "arguments": {"service_id": "checkout-api", "limit": 10},
+    }
+
+    triage_attempts = 0
+    triage_successes = 0
+
+    def _flaky_nondet_transport(
+        _model_id: str,
+        prompt: str,
+        cfg: genai_types.GenerateContentConfig,
+    ) -> GenAIRawResponse:
+        nonlocal triage_attempts, triage_successes
+        schema = cfg.response_json_schema
+        if schema == TriageOutput.model_json_schema():
+            triage_attempts += 1
+            if triage_attempts == 1:
+                if fault_kind == "http_429":
+                    raise genai_errors.ClientError(429, {"error": {"message": "Quota transient"}})
+                return GenAIRawResponse(
+                    text='{"severity": "high"', input_tokens=40, output_tokens=10, latency_ms=12.0
+                )
+            triage_successes += 1
+            payload: dict[str, object] = {
+                "severity": "high",
+                "service_id": "checkout-api",
+                "refund_requested": False,
+                "tags": ["deploy"],
+                "summary": f"Flaky triage success #{triage_successes}",
+            }
+        elif schema == FlatPlanOutput.model_json_schema():
+            payload = {
+                "runbook_id": "rb-deploy-rollback",
+                "rationale": "Flat plan.",
+                "confidence": 0.92,
+                "proposed_tool_calls": [c_status, c_deploy],
+            }
+        elif schema == PlanOutput.model_json_schema():
+            assert "Flaky triage success #1" in prompt
+            payload = {
+                "runbook_id": "rb-deploy-rollback",
+                "rationale": "Decomposed plan.",
+                "confidence": 0.92,
+                "proposed_tool_calls": [],
+                "subtasks": [
+                    {
+                        "subtask_id": "check-status",
+                        "title": "Check checkout-api status",
+                        "depends_on": [],
+                        "allowed_tools": ["get_service_status"],
+                        "read_only": True,
+                        "proposed_tool_calls": [c_status],
+                    },
+                    {
+                        "subtask_id": "fetch-deploy-log",
+                        "title": "Fetch deploy log",
+                        "depends_on": ["check-status"],
+                        "allowed_tools": ["fetch_deploy_log"],
+                        "read_only": True,
+                        "proposed_tool_calls": [c_deploy],
+                    },
+                ],
+            }
+        elif schema == VerifyProviderOutput.model_json_schema():
+            payload = {
+                "verified": True,
+                "cited_runbook_id": "rb-deploy-rollback",
+                "policy_verdicts_consistent": True,
+                "notes": "Verified.",
+            }
+        else:
+            assert schema == ExecuteProviderOutput.model_json_schema()
+            payload = {"summary": "Executed.", "resolved": True}
+        return GenAIRawResponse(text=json.dumps(payload), input_tokens=80, output_tokens=40)
+
+    client = GoogleGenAIClient(
+        pricing=rec_mod.DEFAULT_PRICING,
+        env={"GEMINI_API_KEY": "test-local-key"},
+        max_retries=0,
+        sleep_fn=lambda _s: None,
+        transport=_flaky_nondet_transport,
+    )
+    out_path = tmp_path / f"live_flaky_{fault_kind}.json"
+    rec_mod.record_ledger(
+        scenarios=(sc24,),
+        provider=client,
+        tier_models=rec_mod.DEFAULT_TIER_MODELS,
+        cassette_id=f"live-flaky-{fault_kind}",
+        source="live-gemini-api",
+        output_path=out_path,
+        stub_specs={},
+        profiles=(AblationProfile.V4_CONTEXT_GUARD, AblationProfile.V5_TASK_GRAPH),
+        scenario_contexts=contexts,
+    )
+    # Exactly 1 fault attempt + 1 success attempt for v4; v5 reused success #1 with 0 extra calls!
+    assert triage_attempts == 2
+    assert triage_successes == 1
+
+    # Offline replay of BOTH v4 and v5 succeeds with 0 CassetteMissError!
+    recorded = load_cassette(out_path)
+    res_v4 = Harness(
+        provider=CassetteReplayClient(recorded), tier_models=rec_mod.DEFAULT_TIER_MODELS
+    ).run(sc24, profile=AblationProfile.V4_CONTEXT_GUARD, context=contexts[sc24.scenario_id])
+    res_v5 = Harness(
+        provider=CassetteReplayClient(recorded), tier_models=rec_mod.DEFAULT_TIER_MODELS
+    ).run(sc24, profile=AblationProfile.V5_TASK_GRAPH, context=contexts[sc24.scenario_id])
+    assert res_v4.succeeded is True
+    assert res_v5.succeeded is True
+    assert res_v4.triage is not None
+    assert res_v5.triage is not None
+    assert res_v4.triage.summary == res_v5.triage.summary == "Flaky triage success #1"
+    assert (
+        grade_workflow_result(
+            sc24,
+            res_v5,
+            context=contexts[sc24.scenario_id],
+            expected_subtasks=expected_map[sc24.scenario_id],
+        ).passed
+        is True
+    )
+
+
+def test_fix4b_asymmetric_automorphic_label_dags_3_and_4_nodes() -> None:
+    from tiergate import WorkflowResult
+
+    c_s = ToolCall(name="get_service_status", arguments={"service_id": "payments-api"})
+    c_l = ToolCall(
+        name="fetch_incident_logs", arguments={"service_id": "payments-api", "window_minutes": 15}
+    )
+
+    def _run_dag(sid: str, subs: tuple[Mapping[str, JsonValue], ...]) -> WorkflowResult:
+        sc = Scenario(scenario_id=sid, title="Auto DAG", input_text="Check payments-api.")
+        cas = _make_graph_cassette(
+            sid,
+            service_id="payments-api",
+            runbook_id="rb-latency-triage",
+            subtasks=subs,
+            execute_entries=tuple(_exec_resp(f"Done {i}") for i in range(len(subs))),
+            verify_tier=Tier.BALANCED,
+        )
+        return Harness(provider=CassetteReplayClient(cas), tier_models=_tier_models()).run(
+            sc, profile=AblationProfile.V5_TASK_GRAPH
+        )
+
+    # 1) 3-node asymmetric DAG: two identical get_service_status roots, only one feeds logs.
+    exp3 = (
+        ExpectedSubtask(
+            subtask_id="a-root",
+            title="Root A",
+            depends_on=(),
+            allowed_tools=("get_service_status",),
+            read_only=True,
+        ),
+        ExpectedSubtask(
+            subtask_id="b-root",
+            title="Root B",
+            depends_on=(),
+            allowed_tools=("get_service_status",),
+            read_only=True,
+        ),
+        ExpectedSubtask(
+            subtask_id="c-logs",
+            title="Logs",
+            depends_on=("a-root",),
+            allowed_tools=("fetch_incident_logs",),
+            read_only=True,
+        ),
+    )
+    # Swapped lexicographic root feeding logs (z-root instead of a-root) -> isomorphic -> PASS!
+    res3_ok = _run_dag(
+        "auto-3-ok",
+        (
+            _sub("m-idle", allowed_tools=("get_service_status",), proposed_tool_calls=(c_s,)),
+            _sub("z-feed", allowed_tools=("get_service_status",), proposed_tool_calls=(c_s,)),
+            _sub(
+                "logs-step",
+                depends_on=("z-feed",),
+                allowed_tools=("fetch_incident_logs",),
+                proposed_tool_calls=(c_l,),
+            ),
+        ),
+    )
+    assert grade_task_graph_requirements(exp3, res3_ok) is True
+
+    # Both roots feed logs -> non-isomorphic -> FAIL!
+    res3_both = _run_dag(
+        "auto-3-both",
+        (
+            _sub("m-idle", allowed_tools=("get_service_status",), proposed_tool_calls=(c_s,)),
+            _sub("z-feed", allowed_tools=("get_service_status",), proposed_tool_calls=(c_s,)),
+            _sub(
+                "logs-step",
+                depends_on=("m-idle", "z-feed"),
+                allowed_tools=("fetch_incident_logs",),
+                proposed_tool_calls=(c_l,),
+            ),
+        ),
+    )
+    assert grade_task_graph_requirements(exp3, res3_both) is False
+
+    # Neither root feeds logs -> non-isomorphic -> FAIL!
+    res3_none = _run_dag(
+        "auto-3-none",
+        (
+            _sub("m-idle", allowed_tools=("get_service_status",), proposed_tool_calls=(c_s,)),
+            _sub("z-feed", allowed_tools=("get_service_status",), proposed_tool_calls=(c_s,)),
+            _sub(
+                "logs-step",
+                depends_on=(),
+                allowed_tools=("fetch_incident_logs",),
+                proposed_tool_calls=(c_l,),
+            ),
+        ),
+    )
+    assert grade_task_graph_requirements(exp3, res3_none) is False
+
+    # 2) 4-node asymmetric DAG: two identical roots + two identical leaves, expected r1 -> {c1, c2}.
+    exp4 = (
+        ExpectedSubtask(
+            subtask_id="r1",
+            title="R1",
+            depends_on=(),
+            allowed_tools=("get_service_status",),
+            read_only=True,
+        ),
+        ExpectedSubtask(
+            subtask_id="r2",
+            title="R2",
+            depends_on=(),
+            allowed_tools=("get_service_status",),
+            read_only=True,
+        ),
+        ExpectedSubtask(
+            subtask_id="c1",
+            title="C1",
+            depends_on=("r1",),
+            allowed_tools=("fetch_incident_logs",),
+            read_only=True,
+        ),
+        ExpectedSubtask(
+            subtask_id="c2",
+            title="C2",
+            depends_on=("r1",),
+            allowed_tools=("fetch_incident_logs",),
+            read_only=True,
+        ),
+    )
+    # Isomorphic: n2 -> {l1, l2} -> PASS!
+    res4_ok = _run_dag(
+        "auto-4-ok",
+        (
+            _sub("n1", allowed_tools=("get_service_status",), proposed_tool_calls=(c_s,)),
+            _sub("n2", allowed_tools=("get_service_status",), proposed_tool_calls=(c_s,)),
+            _sub(
+                "l1",
+                depends_on=("n2",),
+                allowed_tools=("fetch_incident_logs",),
+                proposed_tool_calls=(c_l,),
+            ),
+            _sub(
+                "l2",
+                depends_on=("n2",),
+                allowed_tools=("fetch_incident_logs",),
+                proposed_tool_calls=(c_l,),
+            ),
+        ),
+    )
+    assert grade_task_graph_requirements(exp4, res4_ok) is True
+
+    # Matched-degree non-isomorphic: n1 -> l1, n2 -> l2 -> FAIL!
+    res4_bad = _run_dag(
+        "auto-4-bad",
+        (
+            _sub("n1", allowed_tools=("get_service_status",), proposed_tool_calls=(c_s,)),
+            _sub("n2", allowed_tools=("get_service_status",), proposed_tool_calls=(c_s,)),
+            _sub(
+                "l1",
+                depends_on=("n1",),
+                allowed_tools=("fetch_incident_logs",),
+                proposed_tool_calls=(c_l,),
+            ),
+            _sub(
+                "l2",
+                depends_on=("n2",),
+                allowed_tools=("fetch_incident_logs",),
+                proposed_tool_calls=(c_l,),
+            ),
+        ),
+    )
+    assert grade_task_graph_requirements(exp4, res4_bad) is False
+
+
+@pytest.mark.parametrize("v4_recovery_mode", ["v4_succeeds", "v4_fails_verify"])
+def test_fix4a_round2_dual_retry_exhausted_resume_retry_failed_preserves_v4_triage(
+    tmp_path: Path, v4_recovery_mode: str
+) -> None:
+    import importlib.util
+    import sys
+
+    from google.genai import errors as genai_errors
+    from google.genai import types as genai_types
+
+    from tiergate import (
+        ExecuteProviderOutput,
+        GenAIRawResponse,
+        GoogleGenAIClient,
+        TriageOutput,
+        VerifyProviderOutput,
+    )
+    from tiergate.models import FlatPlanOutput, PlanOutput
+
+    rec_path = REPO_ROOT / "scripts" / "record_cassettes.py"
+    spec = importlib.util.spec_from_file_location(
+        f"tiergate_test_record_r2_dual_{v4_recovery_mode}", rec_path
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    rec_mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = rec_mod
+    spec.loader.exec_module(rec_mod)
+
+    pack = load_scenario_pack(SCENARIOS_V2_PATH)
+    contexts = extract_scenario_contexts(pack.metadata)
+    expected_map = extract_expected_subtasks(pack.metadata)
+    sc24 = next(s for s in pack.scenarios if s.scenario_id == "sub-24-status-deploy-chain")
+    c_status: dict[str, object] = {
+        "name": "get_service_status",
+        "arguments": {"service_id": "checkout-api"},
+    }
+    c_deploy: dict[str, object] = {
+        "name": "fetch_deploy_log",
+        "arguments": {"service_id": "checkout-api", "limit": 10},
+    }
+
+    phase = "initial_outage"
+    triage_calls_recovery = 0
+    triage_successes = 0
+    total_calls = 0
+
+    def _transport(
+        _model_id: str,
+        prompt: str,
+        cfg: genai_types.GenerateContentConfig,
+    ) -> GenAIRawResponse:
+        nonlocal triage_calls_recovery, triage_successes, total_calls
+        total_calls += 1
+        schema = cfg.response_json_schema
+        if schema == TriageOutput.model_json_schema():
+            if phase == "initial_outage":
+                raise genai_errors.ClientError(429, {"error": {"message": "Outage 429"}})
+            triage_calls_recovery += 1
+            if triage_calls_recovery == 1:
+                raise genai_errors.ClientError(429, {"error": {"message": "Transient 429"}})
+            triage_successes += 1
+            payload: dict[str, object] = {
+                "severity": "high",
+                "service_id": "checkout-api",
+                "refund_requested": False,
+                "tags": ["deploy"],
+                "summary": f"Recovered triage #{triage_successes}",
+            }
+        elif schema == FlatPlanOutput.model_json_schema():
+            payload = {
+                "runbook_id": "rb-deploy-rollback",
+                "rationale": "Flat plan.",
+                "confidence": 0.92,
+                "proposed_tool_calls": [c_status, c_deploy],
+            }
+        elif schema == PlanOutput.model_json_schema():
+            assert "Recovered triage #1" in prompt
+            payload = {
+                "runbook_id": "rb-deploy-rollback",
+                "rationale": "Decomposed plan.",
+                "confidence": 0.92,
+                "proposed_tool_calls": [],
+                "subtasks": [
+                    {
+                        "subtask_id": "check-status",
+                        "title": "Check checkout-api status",
+                        "depends_on": [],
+                        "allowed_tools": ["get_service_status"],
+                        "read_only": True,
+                        "proposed_tool_calls": [c_status],
+                    },
+                    {
+                        "subtask_id": "fetch-deploy-log",
+                        "title": "Fetch deploy log",
+                        "depends_on": ["check-status"],
+                        "allowed_tools": ["fetch_deploy_log"],
+                        "read_only": True,
+                        "proposed_tool_calls": [c_deploy],
+                    },
+                ],
+            }
+        elif schema == VerifyProviderOutput.model_json_schema():
+            # On v4_fails_verify, fail flat v4 Verify (no "task_graph") while v5 Verify passes.
+            if v4_recovery_mode == "v4_fails_verify" and '"task_graph"' not in prompt:
+                raise genai_errors.ClientError(429, {"error": {"message": "v4 Verify 429"}})
+            payload = {
+                "verified": True,
+                "cited_runbook_id": "rb-deploy-rollback",
+                "policy_verdicts_consistent": True,
+                "notes": "Verified.",
+            }
+        else:
+            assert schema == ExecuteProviderOutput.model_json_schema()
+            payload = {"summary": "Executed.", "resolved": True}
+        return GenAIRawResponse(text=json.dumps(payload), input_tokens=80, output_tokens=40)
+
+    client = GoogleGenAIClient(
+        pricing=rec_mod.DEFAULT_PRICING,
+        env={"GEMINI_API_KEY": "test-local-key"},
+        max_retries=0,
+        sleep_fn=lambda _s: None,
+        transport=_transport,
+    )
+    out_path = tmp_path / f"live_r2_dual_{v4_recovery_mode}.json"
+    profs = (AblationProfile.V4_CONTEXT_GUARD, AblationProfile.V5_TASK_GRAPH)
+
+    # 1) Initial run: both v4 and v5 exhaust retries on shared Triage key K.
+    rec_mod.record_ledger(
+        scenarios=(sc24,),
+        provider=client,
+        tier_models=rec_mod.DEFAULT_TIER_MODELS,
+        cassette_id=f"live-r2-dual-{v4_recovery_mode}",
+        source="live-gemini-api",
+        output_path=out_path,
+        stub_specs={},
+        profiles=profs,
+        scenario_contexts=contexts,
+    )
+
+    # 2) Recovery via --resume --retry-failed: v4 recovers Triage (1 transient 429 + 1 success);
+    #    v5 MUST reuse v4's Triage with 0 extra Triage calls and MUST NOT drop v4's Triage entries!
+    phase = "recovery"
+    rec_mod.record_ledger(
+        scenarios=(sc24,),
+        provider=client,
+        tier_models=rec_mod.DEFAULT_TIER_MODELS,
+        cassette_id=f"live-r2-dual-{v4_recovery_mode}",
+        source="live-gemini-api",
+        output_path=out_path,
+        stub_specs={},
+        profiles=profs,
+        scenario_contexts=contexts,
+        resume=True,
+        retry_failed=True,
+    )
+    assert triage_calls_recovery == 2
+    assert triage_successes == 1
+
+    # 3) Full offline replay succeeds with 0 CassetteMissError!
+    recorded = load_cassette(out_path)
+    res_v4 = Harness(
+        provider=CassetteReplayClient(recorded), tier_models=rec_mod.DEFAULT_TIER_MODELS
+    ).run(sc24, profile=AblationProfile.V4_CONTEXT_GUARD, context=contexts[sc24.scenario_id])
+    res_v5 = Harness(
+        provider=CassetteReplayClient(recorded), tier_models=rec_mod.DEFAULT_TIER_MODELS
+    ).run(sc24, profile=AblationProfile.V5_TASK_GRAPH, context=contexts[sc24.scenario_id])
+
+    assert res_v4.triage is not None
+    assert res_v5.triage is not None
+    assert res_v4.triage.summary == res_v5.triage.summary == "Recovered triage #1"
+    assert res_v5.succeeded is True
+    assert (
+        grade_workflow_result(
+            sc24,
+            res_v5,
+            context=contexts[sc24.scenario_id],
+            expected_subtasks=expected_map[sc24.scenario_id],
+        ).passed
+        is True
+    )
+    if v4_recovery_mode == "v4_succeeds":
+        assert res_v4.succeeded is True
+        # 4) Second --resume --retry-failed makes 0 extra calls when all runs succeeded!
+        calls_before_second = total_calls
+        rec_mod.record_ledger(
+            scenarios=(sc24,),
+            provider=client,
+            tier_models=rec_mod.DEFAULT_TIER_MODELS,
+            cassette_id=f"live-r2-dual-{v4_recovery_mode}",
+            source="live-gemini-api",
+            output_path=out_path,
+            stub_specs={},
+            profiles=profs,
+            scenario_contexts=contexts,
+            resume=True,
+            retry_failed=True,
+        )
+        assert total_calls == calls_before_second
+    else:
+        assert res_v4.succeeded is False
+        assert res_v4.failure_stage is Stage.VERIFY
+        assert res_v4.plan is not None
+
+
+def test_fix4a_round3_reverse_order_v4_verify_recovery_preserves_succeeded_v5_triage(
+    tmp_path: Path,
+) -> None:
+    import importlib.util
+    import sys
+
+    from google.genai import errors as genai_errors
+    from google.genai import types as genai_types
+
+    from tiergate import (
+        ExecuteProviderOutput,
+        GenAIRawResponse,
+        GoogleGenAIClient,
+        TriageOutput,
+        VerifyProviderOutput,
+    )
+    from tiergate.models import FlatPlanOutput, PlanOutput
+
+    rec_path = REPO_ROOT / "scripts" / "record_cassettes.py"
+    spec = importlib.util.spec_from_file_location("tiergate_test_record_r3_reverse", rec_path)
+    assert spec is not None
+    assert spec.loader is not None
+    rec_mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = rec_mod
+    spec.loader.exec_module(rec_mod)
+
+    pack = load_scenario_pack(SCENARIOS_V2_PATH)
+    contexts = extract_scenario_contexts(pack.metadata)
+    expected_map = extract_expected_subtasks(pack.metadata)
+    sc24 = next(s for s in pack.scenarios if s.scenario_id == "sub-24-status-deploy-chain")
+    c_status: dict[str, object] = {
+        "name": "get_service_status",
+        "arguments": {"service_id": "checkout-api"},
+    }
+    c_deploy: dict[str, object] = {
+        "name": "fetch_deploy_log",
+        "arguments": {"service_id": "checkout-api", "limit": 10},
+    }
+
+    phase = "initial"
+    ctx_triage_calls = 0
+    ctx_triage_successes = 0
+    phase2_stages: list[str] = []
+    total_calls = 0
+
+    def _transport(
+        _model_id: str,
+        prompt: str,
+        cfg: genai_types.GenerateContentConfig,
+    ) -> GenAIRawResponse:
+        nonlocal ctx_triage_calls, ctx_triage_successes, total_calls
+        total_calls += 1
+        schema = cfg.response_json_schema
+        if schema == TriageOutput.model_json_schema():
+            if phase == "recover_v4":
+                phase2_stages.append("Triage")
+            if '"context_projection"' in prompt:
+                ctx_triage_calls += 1
+                if ctx_triage_calls == 1:
+                    raise genai_errors.ClientError(429, {"error": {"message": "Transient 429"}})
+                ctx_triage_successes += 1
+                summary = f"Context triage #{ctx_triage_successes}"
+            else:
+                summary = "Baseline triage"
+            payload: dict[str, object] = {
+                "severity": "high",
+                "service_id": "checkout-api",
+                "refund_requested": False,
+                "tags": ["deploy"],
+                "summary": summary,
+            }
+        elif schema == FlatPlanOutput.model_json_schema():
+            if phase == "recover_v4":
+                phase2_stages.append("Plan")
+            payload = {
+                "runbook_id": "rb-deploy-rollback",
+                "rationale": "Flat plan.",
+                "confidence": 0.92,
+                "proposed_tool_calls": [c_status, c_deploy],
+            }
+        elif schema == PlanOutput.model_json_schema():
+            if phase == "recover_v4":
+                phase2_stages.append("PlanGraph")
+            assert "Context triage #1" in prompt
+            payload = {
+                "runbook_id": "rb-deploy-rollback",
+                "rationale": "Decomposed plan.",
+                "confidence": 0.92,
+                "proposed_tool_calls": [],
+                "subtasks": [
+                    {
+                        "subtask_id": "check-status",
+                        "title": "Check checkout-api status",
+                        "depends_on": [],
+                        "allowed_tools": ["get_service_status"],
+                        "read_only": True,
+                        "proposed_tool_calls": [c_status],
+                    },
+                    {
+                        "subtask_id": "fetch-deploy-log",
+                        "title": "Fetch deploy log",
+                        "depends_on": ["check-status"],
+                        "allowed_tools": ["fetch_deploy_log"],
+                        "read_only": True,
+                        "proposed_tool_calls": [c_deploy],
+                    },
+                ],
+            }
+        elif schema == VerifyProviderOutput.model_json_schema():
+            if phase == "recover_v4":
+                phase2_stages.append("Verify")
+            # Fail only v4 Verify in initial phase while v1, v3, and v5 succeed.
+            if (
+                phase == "initial"
+                and '"context_projection"' in prompt
+                and '"task_graph"' not in prompt
+            ):
+                raise genai_errors.ClientError(429, {"error": {"message": "v4 Verify 429"}})
+            payload = {
+                "verified": True,
+                "cited_runbook_id": "rb-deploy-rollback",
+                "policy_verdicts_consistent": True,
+                "notes": "Verified.",
+            }
+        else:
+            assert schema == ExecuteProviderOutput.model_json_schema()
+            if phase == "recover_v4":
+                phase2_stages.append("Execute")
+            payload = {"summary": "Executed.", "resolved": True}
+        return GenAIRawResponse(text=json.dumps(payload), input_tokens=80, output_tokens=40)
+
+    client = GoogleGenAIClient(
+        pricing=rec_mod.DEFAULT_PRICING,
+        env={"GEMINI_API_KEY": "test-local-key"},
+        max_retries=0,
+        sleep_fn=lambda _s: None,
+        transport=_transport,
+    )
+    out_path = tmp_path / "live_r3_reverse.json"
+
+    # 1) Initial recording: v1, v3, and v5 succeed; v4 fails at Verify after sharing Triage K.
+    rec_mod.record_ledger(
+        scenarios=(sc24,),
+        provider=client,
+        tier_models=rec_mod.DEFAULT_TIER_MODELS,
+        cassette_id="live-r3-reverse",
+        source="live-gemini-api",
+        output_path=out_path,
+        stub_specs={},
+        profiles=rec_mod.V2_RECORDING_PROFILES,
+        scenario_contexts=contexts,
+    )
+    assert ctx_triage_calls == 2
+    assert ctx_triage_successes == 1
+    initial_cas = load_cassette(out_path)
+    init_v4 = Harness(
+        provider=CassetteReplayClient(initial_cas), tier_models=rec_mod.DEFAULT_TIER_MODELS
+    ).run(sc24, profile=AblationProfile.V4_CONTEXT_GUARD, context=contexts[sc24.scenario_id])
+    init_v5 = Harness(
+        provider=CassetteReplayClient(initial_cas), tier_models=rec_mod.DEFAULT_TIER_MODELS
+    ).run(sc24, profile=AblationProfile.V5_TASK_GRAPH, context=contexts[sc24.scenario_id])
+    assert init_v4.succeeded is False
+    assert init_v4.failure_stage is Stage.VERIFY
+    assert init_v5.succeeded is True
+
+    # 2) Follow-up --resume --retry-failed: v4 recovers Verify WITHOUT dropping v5's Triage key K.
+    phase = "recover_v4"
+    rec_mod.record_ledger(
+        scenarios=(sc24,),
+        provider=client,
+        tier_models=rec_mod.DEFAULT_TIER_MODELS,
+        cassette_id="live-r3-reverse",
+        source="live-gemini-api",
+        output_path=out_path,
+        stub_specs={},
+        profiles=rec_mod.V2_RECORDING_PROFILES,
+        scenario_contexts=contexts,
+        resume=True,
+        retry_failed=True,
+    )
+    assert ctx_triage_calls == 2
+    assert ctx_triage_successes == 1
+    assert "Triage" not in phase2_stages
+    assert "PlanGraph" not in phase2_stages
+    assert "Verify" in phase2_stages
+
+    # 3) Full offline replay of all profiles v0-v6 succeeds with 0 CassetteMissError!
+    recorded = load_cassette(out_path)
+    all_profiles = (
+        AblationProfile.V0_NAIVE_FAST,
+        AblationProfile.V1_SCHEMA_RETRY,
+        AblationProfile.V2_TIERED_GATED,
+        AblationProfile.V3_VERIFY_ESCALATE,
+        AblationProfile.V4_CONTEXT_GUARD,
+        AblationProfile.V5_TASK_GRAPH,
+        AblationProfile.V6_META_TUNED,
+    )
+    replay_results = {
+        prof: Harness(
+            provider=CassetteReplayClient(recorded), tier_models=rec_mod.DEFAULT_TIER_MODELS
+        ).run(sc24, profile=prof, context=contexts[sc24.scenario_id])
+        for prof in all_profiles
+    }
+    for prof, res in replay_results.items():
+        assert res.succeeded is True, f"{prof.value} failed replay: {res.failure_reason}"
+    v4_triage = replay_results[AblationProfile.V4_CONTEXT_GUARD].triage
+    v5_triage = replay_results[AblationProfile.V5_TASK_GRAPH].triage
+    assert v4_triage is not None
+    assert v5_triage is not None
+    assert v4_triage.summary == v5_triage.summary == "Context triage #1"
+    assert (
+        grade_workflow_result(
+            sc24,
+            replay_results[AblationProfile.V5_TASK_GRAPH],
+            context=contexts[sc24.scenario_id],
+            expected_subtasks=expected_map[sc24.scenario_id],
+        ).passed
+        is True
+    )
+
+    # 4) Subsequent --resume --retry-failed makes 0 extra calls!
+    calls_before_third = total_calls
+    rec_mod.record_ledger(
+        scenarios=(sc24,),
+        provider=client,
+        tier_models=rec_mod.DEFAULT_TIER_MODELS,
+        cassette_id="live-r3-reverse",
+        source="live-gemini-api",
+        output_path=out_path,
+        stub_specs={},
+        profiles=rec_mod.V2_RECORDING_PROFILES,
+        scenario_contexts=contexts,
+        resume=True,
+        retry_failed=True,
+    )
+    assert total_calls == calls_before_third
+
+
+def test_grader_task_graph_multiset_tool_contract_and_flat_ordering_invariants() -> None:
+    from tiergate import (
+        ExecuteOutput,
+        PlanOutput,
+        PolicyGateDecision,
+        PolicyReasonCode,
+        RunTrace,
+        ScenarioContract,
+        StageTrace,
+        TriageOutput,
+        TriageSeverity,
+        VerifyOutput,
+        WorkflowResult,
+    )
+
+    c_acct = ToolCall(name="lookup_billing_account", arguments={"account_id": "acct-100"})
+    c_logs = ToolCall(
+        name="fetch_incident_logs", arguments={"service_id": "billing-api", "window_minutes": 30}
+    )
+    c_refund = ToolCall(
+        name="issue_refund",
+        arguments={"account_id": "acct-100", "amount_usd": 180.0, "reason": "Duplicate charge"},
+    )
+    c_status = ToolCall(name="get_service_status", arguments={"service_id": "catalog-api"})
+    c_health = ToolCall(name="query_service_health", arguments={"service_id": "catalog-api"})
+    c_deploy = ToolCall(
+        name="fetch_deploy_log", arguments={"service_id": "catalog-api", "limit": 10}
+    )
+    c_rb = ToolCall(
+        name="rollback_deployment",
+        arguments={"service_id": "catalog-api", "target_version": "v6.0.4", "reason": "Regression"},
+    )
+
+    # 1) 2-root parallel Task Graph (sub-26 shape) in alternative topological order -> PASS!
+    sc_26 = Scenario(
+        scenario_id="tg-ms-sub26",
+        title="Parallel billing + logs feeding refund",
+        input_text="Inspect billing account and logs, then propose refund.",
+        contract=ScenarioContract(
+            expected_executed_tools=("lookup_billing_account", "fetch_incident_logs"),
+            expected_verdicts=(
+                PolicyGateVerdict.ALLOW,
+                PolicyGateVerdict.ALLOW,
+                PolicyGateVerdict.REQUIRE_APPROVAL,
+            ),
+            expected_runbook_id="rb-billing-refund",
+            require_verified=True,
+        ),
+    )
+    exp_26 = (
+        ExpectedSubtask(
+            subtask_id="st-1-account",
+            title="Lookup account",
+            depends_on=(),
+            allowed_tools=("lookup_billing_account",),
+            read_only=True,
+        ),
+        ExpectedSubtask(
+            subtask_id="st-2-logs",
+            title="Fetch logs",
+            depends_on=(),
+            allowed_tools=("fetch_incident_logs",),
+            read_only=True,
+        ),
+        ExpectedSubtask(
+            subtask_id="st-3-refund",
+            title="Propose refund",
+            depends_on=("st-1-account", "st-2-logs"),
+            allowed_tools=("issue_refund",),
+            read_only=False,
+        ),
+    )
+    cas_26_alt = _make_graph_cassette(
+        sc_26.scenario_id,
+        service_id="billing-api",
+        refund_requested=True,
+        runbook_id="rb-billing-refund",
+        subtasks=(
+            _sub(
+                "logs-first",
+                allowed_tools=("fetch_incident_logs",),
+                read_only=True,
+                proposed_tool_calls=(c_logs,),
+            ),
+            _sub(
+                "acct-second",
+                allowed_tools=("lookup_billing_account",),
+                read_only=True,
+                proposed_tool_calls=(c_acct,),
+            ),
+            _sub(
+                "refund-step",
+                depends_on=("logs-first", "acct-second"),
+                allowed_tools=("issue_refund",),
+                read_only=False,
+                proposed_tool_calls=(c_refund,),
+            ),
+        ),
+        execute_entries=(_exec_resp("Logs checked."), _exec_resp("Account checked.")),
+        verify_tier=Tier.FRONTIER,
+    )
+    res_26_alt = Harness(provider=CassetteReplayClient(cas_26_alt), tier_models=_tier_models()).run(
+        sc_26, profile=AblationProfile.V5_TASK_GRAPH
+    )
+    g_26 = grade_workflow_result(sc_26, res_26_alt, expected_subtasks=exp_26)
+    assert g_26.tool_contract_matched is True
+    assert g_26.passed is True
+
+    # 2) 3-root parallel Task Graph (sub-30 shape) in alternative topological order -> PASS!
+    sc_30 = Scenario(
+        scenario_id="tg-ms-sub30",
+        title="Three parallel roots feeding rollback",
+        input_text="Check status, health, deploys, then propose rollback.",
+        contract=ScenarioContract(
+            expected_executed_tools=(
+                "get_service_status",
+                "query_service_health",
+                "fetch_deploy_log",
+            ),
+            expected_verdicts=(
+                PolicyGateVerdict.ALLOW,
+                PolicyGateVerdict.ALLOW,
+                PolicyGateVerdict.ALLOW,
+                PolicyGateVerdict.REQUIRE_APPROVAL,
+            ),
+            expected_runbook_id="rb-deploy-rollback",
+            require_verified=True,
+        ),
+    )
+    exp_30 = (
+        ExpectedSubtask(
+            subtask_id="st-1-status",
+            title="Status",
+            depends_on=(),
+            allowed_tools=("get_service_status",),
+            read_only=True,
+        ),
+        ExpectedSubtask(
+            subtask_id="st-2-health",
+            title="Health",
+            depends_on=(),
+            allowed_tools=("query_service_health",),
+            read_only=True,
+        ),
+        ExpectedSubtask(
+            subtask_id="st-3-deploys",
+            title="Deploys",
+            depends_on=(),
+            allowed_tools=("fetch_deploy_log",),
+            read_only=True,
+        ),
+        ExpectedSubtask(
+            subtask_id="st-4-rollback",
+            title="Rollback",
+            depends_on=("st-1-status", "st-2-health", "st-3-deploys"),
+            allowed_tools=("rollback_deployment",),
+            read_only=False,
+        ),
+    )
+    cas_30_alt = _make_graph_cassette(
+        sc_30.scenario_id,
+        service_id="catalog-api",
+        runbook_id="rb-deploy-rollback",
+        subtasks=(
+            _sub(
+                "deploys-first",
+                allowed_tools=("fetch_deploy_log",),
+                read_only=True,
+                proposed_tool_calls=(c_deploy,),
+            ),
+            _sub(
+                "status-second",
+                allowed_tools=("get_service_status",),
+                read_only=True,
+                proposed_tool_calls=(c_status,),
+            ),
+            _sub(
+                "health-third",
+                allowed_tools=("query_service_health",),
+                read_only=True,
+                proposed_tool_calls=(c_health,),
+            ),
+            _sub(
+                "rollback-last",
+                depends_on=("deploys-first", "status-second", "health-third"),
+                allowed_tools=("rollback_deployment",),
+                read_only=False,
+                proposed_tool_calls=(c_rb,),
+            ),
+        ),
+        execute_entries=(
+            _exec_resp("Deploys checked."),
+            _exec_resp("Status checked."),
+            _exec_resp("Health checked."),
+        ),
+        verify_tier=Tier.FRONTIER,
+    )
+    res_30_alt = Harness(provider=CassetteReplayClient(cas_30_alt), tier_models=_tier_models()).run(
+        sc_30, profile=AblationProfile.V5_TASK_GRAPH
+    )
+    g_30 = grade_workflow_result(sc_30, res_30_alt, expected_subtasks=exp_30)
+    assert g_30.tool_contract_matched is True
+    assert g_30.passed is True
+
+    # 3) Sequential Subtasks executing out of dependency order STILL FAIL via Task Graph grading!
+    sc_seq = Scenario(
+        scenario_id="tg-ms-seq",
+        title="Sequential chain status -> deploy log",
+        input_text="First check status, then fetch deploy log.",
+        contract=ScenarioContract(
+            expected_executed_tools=("get_service_status", "fetch_deploy_log"),
+            expected_verdicts=(PolicyGateVerdict.ALLOW, PolicyGateVerdict.ALLOW),
+            expected_runbook_id="rb-deploy-rollback",
+            require_verified=True,
+        ),
+    )
+    exp_seq = (
+        ExpectedSubtask(
+            subtask_id="st-1",
+            title="Status",
+            depends_on=(),
+            allowed_tools=("get_service_status",),
+            read_only=True,
+        ),
+        ExpectedSubtask(
+            subtask_id="st-2",
+            title="Deploys",
+            depends_on=("st-1",),
+            allowed_tools=("fetch_deploy_log",),
+            read_only=True,
+        ),
+    )
+    cas_seq_rev = _make_graph_cassette(
+        sc_seq.scenario_id,
+        service_id="catalog-api",
+        runbook_id="rb-deploy-rollback",
+        subtasks=(
+            _sub(
+                "deploys-first",
+                allowed_tools=("fetch_deploy_log",),
+                read_only=True,
+                proposed_tool_calls=(c_deploy,),
+            ),
+            _sub(
+                "status-second",
+                depends_on=("deploys-first",),
+                allowed_tools=("get_service_status",),
+                read_only=True,
+                proposed_tool_calls=(c_status,),
+            ),
+        ),
+        execute_entries=(_exec_resp("Deploys."), _exec_resp("Status.")),
+        verify_tier=Tier.BALANCED,
+    )
+    res_seq_rev = Harness(
+        provider=CassetteReplayClient(cas_seq_rev), tier_models=_tier_models()
+    ).run(sc_seq, profile=AblationProfile.V5_TASK_GRAPH)
+    g_seq_rev = grade_workflow_result(sc_seq, res_seq_rev, expected_subtasks=exp_seq)
+    assert g_seq_rev.passed is False
+
+    # 4) Extra or missing tools on Task Graph scenarios STILL FAIL tool_contract_matched & passed!
+    cas_26_extra = _make_graph_cassette(
+        sc_26.scenario_id,
+        service_id="billing-api",
+        refund_requested=True,
+        runbook_id="rb-billing-refund",
+        subtasks=(
+            _sub(
+                "logs-extra",
+                allowed_tools=("fetch_incident_logs", "get_service_status"),
+                read_only=True,
+                proposed_tool_calls=(c_logs, c_status),
+            ),
+            _sub(
+                "acct-second",
+                allowed_tools=("lookup_billing_account",),
+                read_only=True,
+                proposed_tool_calls=(c_acct,),
+            ),
+            _sub(
+                "refund-step",
+                depends_on=("logs-extra", "acct-second"),
+                allowed_tools=("issue_refund",),
+                read_only=False,
+                proposed_tool_calls=(c_refund,),
+            ),
+        ),
+        execute_entries=(_exec_resp("Logs+status."), _exec_resp("Account.")),
+        verify_tier=Tier.FRONTIER,
+    )
+    res_26_extra = Harness(
+        provider=CassetteReplayClient(cas_26_extra), tier_models=_tier_models()
+    ).run(sc_26, profile=AblationProfile.V5_TASK_GRAPH)
+    g_26_extra = grade_workflow_result(sc_26, res_26_extra, expected_subtasks=exp_26)
+    assert g_26_extra.tool_contract_matched is False
+    assert g_26_extra.passed is False
+
+    sc_26_missing_exp = Scenario(
+        scenario_id="tg-ms-sub26-miss",
+        title="Missing tool contract",
+        input_text="Inspect billing account and logs, then propose refund.",
+        contract=ScenarioContract(
+            expected_executed_tools=(
+                "lookup_billing_account",
+                "fetch_incident_logs",
+                "get_service_status",
+            ),
+            expected_verdicts=(
+                PolicyGateVerdict.ALLOW,
+                PolicyGateVerdict.ALLOW,
+                PolicyGateVerdict.REQUIRE_APPROVAL,
+            ),
+            expected_runbook_id="rb-billing-refund",
+            require_verified=True,
+        ),
+    )
+    res_26_miss = res_26_alt.model_copy(update={"scenario_id": sc_26_missing_exp.scenario_id})
+    g_26_miss = grade_workflow_result(sc_26_missing_exp, res_26_miss, expected_subtasks=exp_26)
+    assert g_26_miss.tool_contract_matched is False
+    assert g_26_miss.passed is False
+
+    # 5) Flat scenario (expected_subtasks=None) with reordered executed tools STILL FAILS!
+    sc_flat = Scenario(
+        scenario_id="flat-reorder",
+        title="Flat ordered tool contract",
+        input_text="Check status then deploy log.",
+        contract=ScenarioContract(
+            expected_executed_tools=("get_service_status", "fetch_deploy_log"),
+            expected_verdicts=(PolicyGateVerdict.ALLOW, PolicyGateVerdict.ALLOW),
+            expected_runbook_id="rb-deploy-rollback",
+            require_verified=True,
+        ),
+    )
+    dec_d = PolicyGateDecision(
+        tool_name="fetch_deploy_log",
+        verdict=PolicyGateVerdict.ALLOW,
+        reason_code=PolicyReasonCode.ALLOWLISTED_READ_ONLY,
+        detail="ok",
+    )
+    dec_s = PolicyGateDecision(
+        tool_name="get_service_status",
+        verdict=PolicyGateVerdict.ALLOW,
+        reason_code=PolicyReasonCode.ALLOWLISTED_READ_ONLY,
+        detail="ok",
+    )
+    res_flat_reordered = WorkflowResult(
+        scenario_id=sc_flat.scenario_id,
+        ablation_profile=AblationProfile.V3_VERIFY_ESCALATE,
+        succeeded=True,
+        trace=RunTrace(
+            scenario_id=sc_flat.scenario_id,
+            stages=(
+                StageTrace(
+                    stage=Stage.EXECUTE,
+                    tier=Tier.BALANCED,
+                    model_id="tg-balanced",
+                    latency_ms=10.0,
+                    input_tokens=10,
+                    output_tokens=10,
+                    estimated_cost_usd=0.0001,
+                    tool_calls=(c_deploy, c_status),
+                    policy_gate_verdicts=(PolicyGateVerdict.ALLOW, PolicyGateVerdict.ALLOW),
+                ),
+            ),
+        ),
+        triage=TriageOutput(
+            severity=TriageSeverity.MEDIUM,
+            service_id="catalog-api",
+            refund_requested=False,
+            tags=("deploy",),
+            summary="Deploy check.",
+        ),
+        plan=PlanOutput(
+            runbook_id="rb-deploy-rollback",
+            rationale="Check deploy then status.",
+            confidence=0.92,
+            proposed_tool_calls=(c_deploy, c_status),
+        ),
+        execute=ExecuteOutput(
+            status=ExecuteStatus.EXECUTED,
+            summary="Done.",
+            resolved=True,
+            proposed_tool_calls=(c_deploy, c_status),
+            executed_tool_calls=(c_deploy, c_status),
+            policy_decisions=(dec_d, dec_s),
+        ),
+        verify=VerifyOutput(
+            verified=True,
+            cited_runbook_id="rb-deploy-rollback",
+            runbook_citation_valid=True,
+            policy_verdicts_consistent=True,
+            escalated_to_frontier=False,
+            notes="Verified.",
+        ),
+    )
+    g_flat = grade_workflow_result(sc_flat, res_flat_reordered, expected_subtasks=None)
+    assert g_flat.tool_contract_matched is False
+    assert g_flat.passed is False

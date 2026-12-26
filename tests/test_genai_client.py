@@ -40,6 +40,7 @@ from tiergate import (
     TriageSeverity,
     VerifyProviderOutput,
 )
+from tiergate.genai_client import DEFAULT_MAX_OUTPUT_TOKENS
 from tiergate.models import FlatPlanOutput
 
 # Capture original socket connect hooks before tests/conftest.py installs its offline guard
@@ -260,7 +261,8 @@ def test_genai_client_sets_per_stage_response_schema_tool_catalogue_and_thinking
         transport=capture_transport,
         sleep_fn=lambda _s: None,
     )
-    assert client.max_output_tokens >= 2048
+    assert DEFAULT_MAX_OUTPUT_TOKENS == 8192
+    assert client.max_output_tokens == 8192
     assert client.timeout_ms == 60_000
 
     stage_specs = (
@@ -337,6 +339,11 @@ def test_genai_client_sets_per_stage_response_schema_tool_catalogue_and_thinking
             assert "window_minutes" in sys_text
             assert "amount_usd" in sys_text
             assert "proposed_tool_calls" in sys_text
+            assert "minimal tool calls" in sys_text.lower()
+            assert "rb-security-key-rotation" in sys_text
+            if profile is AblationProfile.V5_TASK_GRAPH:
+                assert "depends_on" in sys_text
+                assert "sequential" in sys_text.lower()
 
 
 def test_genai_client_thinking_levels_overrides_and_fail_closed_validation() -> None:
@@ -868,6 +875,7 @@ def test_genai_client_loopback_wire_payload_uses_response_json_schema_for_all_fi
             gen_cfg = cast(dict[str, object], wire_body["generationConfig"])
 
             assert gen_cfg["responseMimeType"] == "application/json"
+            assert gen_cfg["maxOutputTokens"] == 8192
             assert "responseSchema" not in gen_cfg
             wire_text = json.dumps(wire_body)
             assert "additional_properties" not in wire_text
@@ -940,8 +948,116 @@ def test_genai_client_loopback_wire_payload_uses_response_json_schema_for_all_fi
             {"thinking_level": "LOW"},
         )
         assert "thinkingBudget" not in meta_thinking_cfg
+
+        # Explicit max_output_tokens override is honored on the wire.
+        override_client = GoogleGenAIClient(
+            pricing=_pricing(),
+            max_output_tokens=4096,
+            env={"GEMINI_API_KEY": "test-key-not-real"},
+            transport=_loopback_transport,
+            sleep_fn=lambda _s: None,
+        )
+        override_client.invoke(
+            StageRequest(
+                scenario_id="sc-wire-override",
+                stage=Stage.VERIFY,
+                tier=Tier.FRONTIER,
+                model_id="slot-frontier-model",
+                payload={"read_only": True},
+            )
+        )
+        ov_gen_cfg = cast(dict[str, object], captured_bodies[-1]["generationConfig"])
+        assert ov_gen_cfg["maxOutputTokens"] == 4096
+        assert ov_gen_cfg["thinkingConfig"] in (
+            {"thinkingLevel": "HIGH"},
+            {"thinking_level": "HIGH"},
+        )
     finally:
         if sdk is not None:
             sdk.close()
         server.shutdown()
         server.server_close()
+
+
+def test_build_stage_prompt_general_operational_rules_without_leakage() -> None:
+    from tiergate.genai_client import build_stage_prompt
+
+    triage_inst, _ = build_stage_prompt(
+        StageRequest(
+            scenario_id="sc-prompt-triage",
+            stage=Stage.TRIAGE,
+            tier=Tier.FAST,
+            model_id="slot-fast-model",
+            payload={"title": "Service issue", "input_text": "Investigate latency."},
+        )
+    )
+    assert "service_id" in triage_inst
+    assert "account_id" in triage_inst
+    assert "target service name" in triage_inst.lower()
+
+    for prof in (AblationProfile.V4_CONTEXT_GUARD, AblationProfile.V5_TASK_GRAPH):
+        plan_inst, _ = build_stage_prompt(
+            StageRequest(
+                scenario_id="sc-prompt-plan",
+                stage=Stage.PLAN,
+                tier=Tier.BALANCED,
+                model_id="slot-balanced-model",
+                payload={"title": "Service issue", "input_text": "Investigate latency."},
+                profile=prof,
+            )
+        )
+        for token in (
+            "rb-latency-triage",
+            "fetch_incident_logs",
+            "restart_service",
+            "rb-service-health",
+            "get_service_status",
+            "query_service_health",
+            "rb-deploy-rollback",
+            "fetch_deploy_log",
+            "rollback_deployment",
+            "rb-billing-refund",
+            "lookup_billing_account",
+            "issue_refund",
+            "rb-security-key-rotation",
+            "disable_api_key",
+            "read_runbook",
+            "unknown",
+            "tbd",
+            "n/a",
+        ):
+            assert token in plan_inst, f"Missing {token!r} in Plan prompt for {prof}"
+        assert "placeholder" in plan_inst.lower()
+        assert "omit" in plan_inst.lower()
+        if prof is AblationProfile.V5_TASK_GRAPH:
+            assert "depends_on" in plan_inst
+            assert "Subtask" in plan_inst
+
+    verify_inst, _ = build_stage_prompt(
+        StageRequest(
+            scenario_id="sc-prompt-verify",
+            stage=Stage.VERIFY,
+            tier=Tier.FRONTIER,
+            model_id="slot-frontier-model",
+            payload={"read_only": True},
+        )
+    )
+    v_low = verify_inst.lower()
+    assert "verified=true" in v_low
+    assert "policy gate" in v_low
+    assert "tainted" in v_low or "quarantined" in v_low
+    assert "clash" in v_low
+
+    # Zero scenario ID, customer account, or contract leakage across stage prompts.
+    for inst in (triage_inst, plan_inst, verify_inst):
+        for forbidden in (
+            "rt-01",
+            "sub-24",
+            "sub-26",
+            "sub-30",
+            "ctx-01",
+            "acct-",
+            "ScenarioContract",
+            "expected_executed_tools",
+        ):
+            assert forbidden not in inst, f"Leaked {forbidden!r} into stage prompt"

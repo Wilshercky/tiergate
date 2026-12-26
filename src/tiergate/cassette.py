@@ -95,12 +95,15 @@ class CassetteReplayClient:
         self._cid = cassette.cassette_id
         self._hashed: dict[HashedCassetteKey, deque[_EntryItem]] = {}
         self._hashed_bases: set[CassetteKey] = set()
+        self._profiled_bases: set[tuple[CassetteKey, str]] = set()
         self._legacy: dict[CassetteKey, deque[_EntryItem]] = {}
         for e in cassette.entries:
             base: CassetteKey = (e.scenario_id, e.stage, e.tier, e.model_id)
             item: _EntryItem = e.response or e.fault  # type: ignore[assignment]
             if e.payload_hash is not None:
                 self._hashed_bases.add(base)
+                if e.profile is not None:
+                    self._profiled_bases.add((base, e.profile))
                 self._hashed.setdefault((*base, e.payload_hash, e.profile), deque()).append(item)
             else:
                 self._legacy.setdefault(base, deque()).append(item)
@@ -110,8 +113,8 @@ class CassetteReplayClient:
         base: CassetteKey = (sc, st, tr, md)
         target = f"scenario={sc!r}, stage={st.value!r}, tier={tr.value!r}, model_id={md!r}"
         req_hash, prof = compute_payload_hash(request.payload), cassette_entry_profile(request)
-        p_key: HashedCassetteKey = (*base, req_hash, prof)
-        key = p_key if (prof is not None and p_key in self._hashed) else (*base, req_hash, None)
+        has_prof = prof is not None and (base, prof) in self._profiled_bases
+        key: HashedCassetteKey = (*base, req_hash, prof) if has_prof else (*base, req_hash, None)
         if key in self._hashed:
             queue = self._hashed[key]
         elif base in self._hashed_bases:

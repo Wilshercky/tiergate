@@ -15,20 +15,26 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Literal, cast
 
+from pydantic import BaseModel, ValidationError
+
 from tiergate import (
     MAX_RECORDING_SPEND_CAP_USD,
     STAGE_MAX_RETRIES,
     AblationProfile,
     Cassette,
+    CassetteFault,
     CassetteMissError,
     CassetteRecorder,
     CassetteReplayClient,
     CassetteReplayError,
+    ExecuteProviderOutput,
+    FaultKind,
     GenAIConfigError,
     GoogleGenAIClient,
     Harness,
     JsonValue,
     ModelPricing,
+    PlanOutput,
     ProviderClient,
     ProviderMalformedJsonError,
     ProviderRateLimitError,
@@ -39,6 +45,8 @@ from tiergate import (
     Tier,
     TierModelMap,
     ToolCall,
+    TriageOutput,
+    VerifyProviderOutput,
     compute_payload_hash,
     load_cassette,
     load_scenario_pack,
@@ -327,10 +335,21 @@ def estimate_dry_run(
     max_retry_calls = 0
     max_retry_usd = 0.0
     stub = OfflineStubProvider(pricing, stub_specs)
+    seen_ok: dict[_EntryKey, ProviderResponse] = {}
 
     class _CountingProvider:
         def invoke(self, request: StageRequest) -> ProviderResponse:
             nonlocal baseline_calls, baseline_usd, max_retry_calls, max_retry_usd
+            key: _EntryKey = (
+                request.scenario_id,
+                request.stage,
+                request.tier,
+                request.model_id,
+                compute_payload_hash(request.payload),
+                cassette_entry_profile(request),
+            )
+            if key in seen_ok:
+                return seen_ok[key]
             call_worst = estimate_worst_case_cost_usd(
                 request=request, pricing=pricing, max_output_tokens=max_output_tokens
             )
@@ -339,7 +358,9 @@ def estimate_dry_run(
             baseline_usd = round(baseline_usd + call_worst, 10)
             max_retry_calls += attempts_max
             max_retry_usd = round(max_retry_usd + (call_worst * attempts_max), 10)
-            return stub.invoke(request)
+            resp = stub.invoke(request)
+            seen_ok[key] = resp
+            return resp
 
     harness = Harness(
         provider=DeterministicFaultInjector(_CountingProvider(), stub_specs),
@@ -360,7 +381,25 @@ def estimate_dry_run(
 
 
 type _EntryKey = tuple[str, Stage, Tier, str, str, str | None]
+type _EntrySeqItem = ProviderResponse | CassetteFault
 type _RecordedStatus = Literal["missing", "succeeded", "failed"]
+
+_STAGE_OUTPUT_MODELS: Mapping[Stage, type[BaseModel]] = MappingProxyType(
+    {
+        Stage.TRIAGE: TriageOutput,
+        Stage.PLAN: PlanOutput,
+        Stage.EXECUTE: ExecuteProviderOutput,
+        Stage.VERIFY: VerifyProviderOutput,
+    }
+)
+
+
+def _is_valid_stage_response(stage: Stage, response: ProviderResponse) -> bool:
+    try:
+        _STAGE_OUTPUT_MODELS[stage].model_validate(response.output)
+    except ValidationError:
+        return False
+    return True
 
 
 def _probe_recorded_run(
@@ -460,15 +499,101 @@ def record_ledger(
         active_secrets=active_secrets,
         initial_entries=existing.entries if existing is not None else (),
     )
-    harness = Harness(provider=recorder, tier_models=tier_models)
+    reusable: dict[_EntryKey, tuple[_EntrySeqItem, ...]] = {}
+    if existing is not None:
+        preload: dict[_EntryKey, list[_EntrySeqItem]] = {}
+        for e in existing.entries:
+            ek: _EntryKey = (
+                e.scenario_id,
+                e.stage,
+                e.tier,
+                e.model_id,
+                e.payload_hash or "",
+                e.profile,
+            )
+            if ek in reusable:
+                continue
+            item: _EntrySeqItem | None = e.response if e.response is not None else e.fault
+            if item is None:
+                continue
+            seq = preload.setdefault(ek, [])
+            seq.append(item)
+            if isinstance(item, ProviderResponse) and _is_valid_stage_response(e.stage, item):
+                reusable[ek] = tuple(seq)
+
+    run_cursors: dict[_EntryKey, int] = {}
+    pending_seqs: dict[_EntryKey, list[_EntrySeqItem]] = {}
+
+    class _ReusingRecorder:
+        def invoke(self, request: StageRequest) -> ProviderResponse:
+            key: _EntryKey = (
+                request.scenario_id,
+                request.stage,
+                request.tier,
+                request.model_id,
+                compute_payload_hash(request.payload),
+                cassette_entry_profile(request),
+            )
+            if key in reusable:
+                seq = reusable[key]
+                idx = run_cursors.get(key, 0)
+                if idx < len(seq):
+                    run_cursors[key] = idx + 1
+                    cached = seq[idx]
+                    if isinstance(cached, CassetteFault):
+                        if cached.kind is FaultKind.HTTP_429:
+                            raise ProviderRateLimitError(
+                                cached.message, latency_ms=cached.latency_ms
+                            )
+                        retry = True if cached.retryable is None else cached.retryable
+                        raise ProviderMalformedJsonError(
+                            cached.message,
+                            raw_text=cached.raw_text,
+                            latency_ms=cached.latency_ms,
+                            retryable=retry,
+                        )
+                    return cached
+            try:
+                resp = recorder.invoke(request)
+            except (ProviderRateLimitError, ProviderMalformedJsonError) as exc:
+                is_429 = isinstance(exc, ProviderRateLimitError)
+                kind = FaultKind.HTTP_429 if is_429 else FaultKind.MALFORMED_JSON
+                raw_text = "" if is_429 else exc.raw_text
+                no_retry = (not is_429) and (exc.retryable is False)
+                pending_seqs.setdefault(key, []).append(
+                    CassetteFault(
+                        kind=kind,
+                        message=str(exc) or kind.value,
+                        raw_text=raw_text,
+                        latency_ms=exc.latency_ms,
+                        retryable=False if no_retry else None,
+                    )
+                )
+                raise
+            seq_live = pending_seqs.setdefault(key, [])
+            seq_live.append(resp)
+            if _is_valid_stage_response(request.stage, resp):
+                reusable[key] = tuple(seq_live)
+                run_cursors[key] = len(seq_live)
+            return resp
+
+    harness = Harness(provider=_ReusingRecorder(), tier_models=tier_models)
     ctxs = scenario_contexts or {}
     skipped_ok, skipped_failed = 0, 0
+    probed: dict[tuple[AblationProfile, str], tuple[_RecordedStatus, frozenset[_EntryKey]]] = {
+        (profile, scenario.scenario_id): _probe_recorded_run(
+            existing, scenario, profile, tier_models, ctxs.get(scenario.scenario_id)
+        )
+        for profile in profiles
+        for scenario in scenarios
+    }
+    succeeded_keys: set[_EntryKey] = {
+        k for st, ks in probed.values() if st == "succeeded" for k in ks
+    }
     for profile in profiles:
         for scenario in scenarios:
             ctx = ctxs.get(scenario.scenario_id)
-            status, consumed_keys = _probe_recorded_run(
-                existing, scenario, profile, tier_models, ctx
-            )
+            status, consumed_keys = probed[(profile, scenario.scenario_id)]
             if status == "succeeded":
                 skipped_ok += 1
                 continue
@@ -476,8 +601,9 @@ def record_ledger(
                 if not retry_failed:
                     skipped_failed += 1
                     continue
+                keys_to_drop = consumed_keys - succeeded_keys
                 recorder.drop_entries(
-                    lambda e, keys=consumed_keys: (
+                    lambda e, keys=keys_to_drop: (
                         (
                             e.scenario_id,
                             e.stage,
@@ -489,7 +615,14 @@ def record_ledger(
                         in keys
                     )
                 )
-            harness.run(scenario, profile=profile, context=ctx)
+                for dk in keys_to_drop:
+                    reusable.pop(dk, None)
+            run_cursors.clear()
+            pending_seqs.clear()
+            res = harness.run(scenario, profile=profile, context=ctx)
+            succeeded_keys.update(k for k in run_cursors if k in reusable)
+            if res.succeeded:
+                succeeded_keys.update(run_cursors)
             recorder.write_cassette(output_path)
     cassette = recorder.write_cassette(output_path)
     if skipped_ok or skipped_failed:
@@ -801,9 +934,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         print(f"Target ledger:        {output_path}")
         print(f"Live record command:  {live_cmd}")
-        if est.max_retry_usd > args.spend_cap:
-            print("Error: max-retry worst-case spend exceeds --spend-cap.", file=sys.stderr)
+        if est.baseline_usd > args.spend_cap:
+            print("Error: baseline worst-case spend exceeds --spend-cap.", file=sys.stderr)
             return 1
+        if est.max_retry_usd > args.spend_cap:
+            print(
+                "Note: max-retry theoretical worst-case exceeds --spend-cap; "
+                "GoogleGenAIClient enforces the hard --spend-cap before every live call.",
+                file=sys.stderr,
+            )
         return 0
 
     if args.offline_stub:

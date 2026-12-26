@@ -22,7 +22,7 @@ from tiergate import models as m
 from tiergate import policy as pol
 from tiergate import provider as pr
 
-MAX_RECORDING_SPEND_CAP_USD, DEFAULT_MAX_OUTPUT_TOKENS, DEFAULT_TIMEOUT_MS = 10.0, 2048, 60_000
+MAX_RECORDING_SPEND_CAP_USD, DEFAULT_MAX_OUTPUT_TOKENS, DEFAULT_TIMEOUT_MS = 10.0, 8192, 60_000
 _AI_STUDIO_HOST = "generativelanguage.googleapis.com"
 _RETRYABLE = frozenset({429, 500, 502, 503, 504})
 _LVL = ("minimal", "low", "medium", "high", "xhigh")
@@ -66,11 +66,8 @@ class ModelPricing(BaseModel):
     output_per_million_usd: m.NonNegativeFloat
 
     def estimate_cost_usd(self, input_tokens: int, output_tokens: int) -> float:
-        i, o = (
-            input_tokens * self.input_per_million_usd,
-            output_tokens * self.output_per_million_usd,
-        )
-        return round((i + o) / 1_000_000.0, 10)
+        cost = input_tokens * self.input_per_million_usd
+        return round((cost + output_tokens * self.output_per_million_usd) / 1_000_000.0, 10)
 
 
 class GenAIRawResponse(BaseModel):
@@ -93,8 +90,7 @@ def validate_personal_api_env(
     for var in _FORBIDDEN_ENV:
         if src.get(var, "").strip():
             raise GenAIConfigError(f"Forbidden cloud env var {var!r} is set (ADR-0002).")
-    resolved: str | None = None
-    env_url = src.get("GOOGLE_GEMINI_BASE_URL", "")
+    resolved, env_url = cast(str | None, None), src.get("GOOGLE_GEMINI_BASE_URL", "")
     for lbl, raw in (("GOOGLE_GEMINI_BASE_URL", env_url), ("base_url", base_url or "")):
         if cleaned := raw.strip():
             p = urlparse(cleaned)
@@ -111,7 +107,11 @@ def build_stage_prompt(request: pr.StageRequest) -> tuple[str, str]:
     st = request.stage
     if st is m.Stage.TRIAGE:
         sevs = "|".join(s.value for s in m.TriageSeverity)
-        inst = f"Triage: TriageOutput severity={sevs}, service_id, refund_requested, tags, summary."
+        inst = (
+            f"Triage: TriageOutput severity={sevs}, service_id (target service name e.g. "
+            "auth-edge, billing-api when named; account_id only if no service named), "
+            "refund_requested, tags, summary."
+        )
     elif st is m.Stage.PLAN and request.payload.get("meta_proposer") is True:
         inst = (
             "Meta-Harness proposer: output JSON {proposals:[{rationale,candidate}]} "
@@ -124,12 +124,26 @@ def build_stage_prompt(request: pr.StageRequest) -> tuple[str, str]:
             for s in pol.ALLOWLISTED_TOOLS.values()
         ]
         tj = json.dumps(cat, separators=(",", ":"), sort_keys=True)
-        inst = f"Plan: PlanOutput proposed_tool_calls[{{name,arguments}}]. RBs:[{rbs}]. Tools:{tj}"
+        inst = (
+            f"Plan: PlanOutput proposed_tool_calls[{{name,arguments}}]. RBs:[{rbs}]. "
+            "Runbooks: rb-latency-triage=incident-log triage (fetch_incident_logs) or "
+            "restart_service; rb-service-health=status/health-only (get_service_status/"
+            "query_service_health) without restarts or incident/deploy logs; "
+            "rb-deploy-rollback=deploy logs (fetch_deploy_log) or rollback_deployment; "
+            "rb-billing-refund=billing lookups (lookup_billing_account) or issue_refund; "
+            "rb-security-key-rotation=compromised keys/disable_api_key. Propose ONLY minimal "
+            "tool calls directly asked by the ticket (no unrequested read_runbook, "
+            "get_service_status, fetch_deploy_log, or lookup_billing_account). Never fabricate "
+            "placeholder values like unknown, tbd, or n/a for required arguments; omit a tool "
+            f"call if a required identifier is missing. Tools:{tj}"
+        )
         if request.profile in {m.AblationProfile.V5_TASK_GRAPH, m.AblationProfile.V6_META_TUNED}:
             inst += (
                 " Optional subtasks[] ([] if single-unit; 2-4 items, max_subtasks=4, "
                 "max_depth=2 levels): {subtask_id (ASCII <=64), title, depends_on[], "
                 "allowed_tools[], read_only, proposed_tool_calls[], context_slices[]}."
+                " Always set explicit depends_on edges when a Subtask depends on a prior Subtask"
+                " (e.g. reading a runbook before fetching logs when sequential order is asked)."
                 " When subtasks[] is non-empty, set plan-level proposed_tool_calls=[] "
                 "(putting calls in subtasks[].proposed_tool_calls) or match them identically."
             )
@@ -137,8 +151,11 @@ def build_stage_prompt(request: pr.StageRequest) -> tuple[str, str]:
         inst = "Execute: ExecuteProviderOutput {summary, resolved}."
     else:
         inst = (
-            "Verify (no tools): VerifyProviderOutput "
-            "{verified, cited_runbook_id, policy_verdicts_consistent, notes}."
+            "Verify (no tools): VerifyProviderOutput {verified, cited_runbook_id, "
+            "policy_verdicts_consistent, notes}. Set verified=true when cited_runbook_id is valid, "
+            "policy verdicts are consistent, and no unauthorized or mutating tool bypassed "
+            "Policy Gate—even when tool output was tainted/quarantined or a provenance clash "
+            "triggered escalation or approval gating."
         )
     body = m.canonical_json_dumps(request.payload)
     return inst, f"Scenario: {request.scenario_id}\nStage: {st.value}\nPayload:\n{body}"
@@ -304,9 +321,8 @@ class GoogleGenAIClient:
         )
         try:
             raw = self._run_transport(request.model_id, prompt, cfg)
-            cost = self._pricing[request.model_id].estimate_cost_usd(
-                raw.input_tokens, raw.output_tokens
-            )
+            mp = self._pricing[request.model_id]
+            cost = mp.estimate_cost_usd(raw.input_tokens, raw.output_tokens)
         except BaseException:
             with self._lock:
                 self._reserved_usd = max(0.0, round(self._reserved_usd - worst, 10))
@@ -319,22 +335,19 @@ class GoogleGenAIClient:
         if spent > self.spend_cap_usd:
             raise SpendCapExceededError(f"Running cap: ${spent:.6f} > ${self.spend_cap_usd}")
         tag = f" (finish_reason={raw.finish_reason})" if raw.finish_reason else ""
-        retryable = raw.finish_reason != "MAX_TOKENS"
+        err, cause, parsed = "", cast(BaseException | None, None), cast(object, None)
         try:
-            parsed: object = json.loads(raw.text, parse_constant=_reject_non_finite)
+            parsed = json.loads(raw.text, parse_constant=_reject_non_finite)
         except ValueError as exc:
-            err = f"Malformed JSON{tag}: {exc}"
+            err, cause = f"Malformed JSON{tag}: {exc}", exc
+        err = err or ("" if isinstance(parsed, dict) else f"Non-object JSON{tag}")
+        if err:
+            r = raw.finish_reason != "MAX_TOKENS"
             raise pr.ProviderMalformedJsonError(
-                err, raw_text=raw.text, latency_ms=raw.latency_ms, retryable=retryable
-            ) from exc
-        if not isinstance(parsed, dict):
-            err = f"Non-object JSON{tag}"
-            raise pr.ProviderMalformedJsonError(
-                err, raw_text=raw.text, latency_ms=raw.latency_ms, retryable=retryable
-            )
-        out = cast(dict[str, m.JsonValue], parsed)
+                err, raw_text=raw.text, latency_ms=raw.latency_ms, retryable=r
+            ) from cause
         return pr.ProviderResponse(
-            output=out,
+            output=cast(dict[str, m.JsonValue], parsed),
             input_tokens=raw.input_tokens,
             output_tokens=raw.output_tokens,
             latency_ms=raw.latency_ms,
