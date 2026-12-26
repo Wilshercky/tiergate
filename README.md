@@ -1,16 +1,21 @@
 # tiergate
 
-Clean-room multi-`Stage` LLM routing, fail-closed `Policy Gate`, user-defined `Tool Policy`, `Context Guard`, deterministic sequential `Task Graph`, and offline `Meta-Harness` evaluation workbench (`v0.3.1`) for proving measurable reliability, safety, latency, and cost improvements across model `Tier` slots.
+Clean-room multi-`Stage` LLM routing, fail-closed `Policy Gate`, user-defined `Tool Policy`, `Context Guard`, deterministic sequential `Task Graph`, and offline `Meta-Harness` evaluation workbench (`v0.3.2`) for proving measurable reliability, safety, latency, and cost improvements across model `Tier` slots.
+
+![tiergate Billing Ops Policy Gate, HITL, and quarantine demo](https://raw.githubusercontent.com/Wilshercky/tiergate/main/docs/assets/tiergate-hero-demo.svg)
 
 ## Using TierGate as a Google ADK Plugin
 
 Drop `TiergateAdkPlugin` into any Google ADK `App` to enforce a closed-world `Tool Policy`, fail-closed `Policy Gate` verdicts, interactive `user_content` quarantine, opt-in `Context Guard` tool-output quarantine (`enable_context_guard=True` or `enable_tool_output_quarantine=True`, default `False`, with runtime-gated `ChainedToolResult` propagation), opt-in server-bound native ADK HITL confirmation, and per-invocation `Run Trace` telemetry with zero ADK session-state writes.
 
-Install from source with the optional `[adk]` extra (`google-adk>=1.14.0` stays outside core dependencies and core `uv.lock`):
+Install from PyPI (`v0.3.2+`) with the optional `[adk]` extra (`google-adk>=1.14.0` stays outside core dependencies and core `uv.lock`):
 
 ```bash
-# Install from source (git URL, optionally pinned e.g. @v0.3.1, or local `pip install -e ".[adk]"`)
-pip install "tiergate[adk] @ git+https://github.com/Wilshercky/tiergate.git@v0.3.1"
+# Install from PyPI (v0.3.2+)
+pip install "tiergate[adk]"
+
+# Pinned source install (or local `pip install -e ".[adk]"`)
+pip install "tiergate[adk] @ git+https://github.com/Wilshercky/tiergate.git@v0.3.2"
 
 # Repo contributors (keeps tracked uv.lock free of google-adk)
 uv sync --frozen && uv pip install -e ".[adk]"
@@ -90,7 +95,7 @@ Key runtime guarantees of `TiergateAdkPlugin`:
 - **Zero session state writes**: All per-invocation quarantine state, `Policy Gate` decisions, and `Run Trace` telemetry stay inside adapter memory keyed by `invocation_id` rather than mutating ADK `session.state`.
 - **Offline parity**: Run `env -u GEMINI_API_KEY uv run --frozen pytest -m adk` to verify `Policy Gate`, `Tool Policy`, `Context Guard`, HITL, and `Run Trace` parity against the standalone `Harness`.
 
-## Architecture (`v0.3.1`)
+## Architecture (`v0.3.2`)
 
 `tiergate` keeps routing, fail-closed `Policy Gate` enforcement, and deterministic grading in a dependency-light standalone core (`src/tiergate/*.py`, 2,500 LOC) alongside four focused zero-ADK packages — `Context Guard` (`src/tiergate/context/`, 585 LOC), sequential `Task Graph` (`src/tiergate/graph/`, 597 LOC), bounded offline `Meta-Harness` (`src/tiergate/meta/`, 686 LOC), and standalone `Tool Policy` (`src/tiergate/policies/`, 537 LOC) — all behind a narrow `ProviderClient` protocol (`ADR-0001`, `ADR-0003`, `ADR-0004`, `ADR-0005`). Concrete model IDs are supplied via `TierModelMap` (`fast`, `balanced`, `frontier`) rather than hardcoded in `Stage` logic. Optional Google ADK integration is split into focused submodules under `src/tiergate/adapters/adk/` (`plugin.py`, `quarantine.py`, `context_guard.py`, `hitl.py`, `telemetry.py`) under the `[adk]` extra with zero `google-adk` entries in core `uv.lock`.
 

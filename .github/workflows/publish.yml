@@ -1,0 +1,148 @@
+name: Publish to PyPI
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      UV_PYTHON: "3.12"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Verify release tag matches pyproject.toml version
+        run: |
+          uv run --no-project python - <<'PY'
+          import os
+          import sys
+          import tomllib
+          from pathlib import Path
+
+          version = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+          expected = f"v{version}"
+          actual = os.environ.get("GITHUB_REF_NAME", "")
+          if actual != expected:
+              sys.exit(f"Release tag mismatch: GITHUB_REF_NAME={actual!r} != expected {expected!r}")
+          print(f"Verified release tag matches pyproject.toml: {actual}")
+          PY
+
+      - name: Sync dependencies
+        run: make sync
+
+      - name: Run full check suite
+        run: make check
+
+      - name: Run deterministic regression gate
+        run: make gate
+
+      - name: Build wheel and sdist
+        run: uv build
+
+      - name: Inspect built wheel metadata and contents
+        run: |
+          uv run --no-project python - <<'PY'
+          import email.parser
+          import tomllib
+          import zipfile
+          from pathlib import Path
+
+          expected_version = tomllib.loads(
+              Path("pyproject.toml").read_text(encoding="utf-8")
+          )["project"]["version"]
+          wheels = sorted(Path("dist").glob("*.whl"))
+          sdists = sorted(Path("dist").glob("*.tar.gz"))
+          assert len(wheels) == 1, f"Expected 1 wheel in dist/, found {wheels}"
+          assert len(sdists) == 1, f"Expected 1 sdist in dist/, found {sdists}"
+
+          with zipfile.ZipFile(wheels[0]) as zf:
+              names = zf.namelist()
+              metadata_files = [n for n in names if n.endswith(".dist-info/METADATA")]
+              license_files = [
+                  n for n in names if ".dist-info/" in n and Path(n).name == "LICENSE"
+              ]
+              assert len(metadata_files) == 1, f"Missing METADATA in wheel: {names}"
+              assert "tiergate/py.typed" in names, "Missing tiergate/py.typed in wheel"
+              assert license_files, f"Missing LICENSE in wheel dist-info: {names}"
+
+              raw_meta = zf.read(metadata_files[0]).decode("utf-8")
+              msg = email.parser.Parser().parsestr(raw_meta)
+              assert msg.get("Version") == expected_version, (
+                  f"Wheel Version={msg.get('Version')!r} != {expected_version!r}"
+              )
+              for req in msg.get_all("Requires-Dist", []):
+                  if "google-adk" in req.lower():
+                      assert "extra ==" in req and "adk" in req, (
+                          f"google-adk must only appear as an optional extra, got: {req!r}"
+                      )
+          print(f"Verified wheel {wheels[0].name} (METADATA, py.typed, LICENSE, zero required ADK)")
+          PY
+
+      - name: Smoke-install built wheel into clean venv
+        run: |
+          SMOKE_DIR="$(mktemp -d)"
+          trap 'rm -rf "$SMOKE_DIR"' EXIT
+          uv venv "$SMOKE_DIR/venv" --python 3.12
+          uv pip install --python "$SMOKE_DIR/venv/bin/python" dist/*.whl
+          "$SMOKE_DIR/venv/bin/python" - <<'PY'
+          import importlib.metadata
+          import sys
+          import tomllib
+          from pathlib import Path
+
+          import tiergate
+          import tiergate.adapters.adk
+          import tiergate.policies
+
+          expected_version = tomllib.loads(
+              Path("pyproject.toml").read_text(encoding="utf-8")
+          )["project"]["version"]
+          assert tiergate.__version__ == expected_version, (
+              tiergate.__version__,
+              expected_version,
+          )
+          assert importlib.metadata.version("tiergate") == expected_version
+          assert "google.adk" not in sys.modules
+          try:
+              importlib.metadata.version("google-adk")
+          except importlib.metadata.PackageNotFoundError:
+              pass
+          else:
+              raise AssertionError("google-adk must not be installed in core wheel smoke venv")
+          assert hasattr(tiergate.policies, "ToolPolicy")
+          assert hasattr(tiergate.adapters.adk, "TiergateAdkPlugin")
+          print(f"Smoke-installed tiergate {tiergate.__version__} cleanly with zero google-adk")
+          PY
+
+      - name: Upload distribution artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-dists
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/tiergate
+    permissions:
+      id-token: write
+    steps:
+      - name: Download distribution artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-dists
+          path: dist/
+
+      - name: Publish distributions to PyPI via OIDC Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@release/v1
