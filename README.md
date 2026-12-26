@@ -1,8 +1,65 @@
 # tiergate
 
-Clean-room multi-`Stage` LLM routing, fail-closed `Policy Gate`, `Context Guard`, deterministic sequential `Task Graph`, and offline `Meta-Harness` evaluation workbench (`v0.2.0`) for proving measurable reliability, safety, latency, and cost improvements across model `Tier` slots.
+Clean-room multi-`Stage` LLM routing, fail-closed `Policy Gate`, `Context Guard`, deterministic sequential `Task Graph`, and offline `Meta-Harness` evaluation workbench (`v0.2.2`) for proving measurable reliability, safety, latency, and cost improvements across model `Tier` slots.
 
-## Architecture (`v0.2.0`)
+## Using TierGate as a Google ADK Plugin
+
+Drop `TiergateAdkPlugin` into any Google ADK `App` to enforce fail-closed `Policy Gate` verdicts, interactive `user_content` quarantine, `Context Guard` tool-output sanitization, and per-invocation `Run Trace` telemetry with zero ADK session-state writes.
+
+Install with the optional `[adk]` extra (`google-adk>=1.14.0` stays outside core dependencies and core `uv.lock`):
+
+```bash
+# PyPI / pip users
+pip install "tiergate[adk]"
+
+# Repo contributors (keeps tracked uv.lock free of google-adk)
+uv sync --frozen && uv pip install -e ".[adk]"
+```
+
+Wire `TiergateAdkPlugin` into a Google ADK `App` via `.as_google_adk_plugin()` (returns a native `google.adk.plugins.BasePlugin` instance):
+
+```python
+from google.adk.agents import LlmAgent
+from google.adk.apps import App
+
+from tiergate import Stage, TierModelMap
+from tiergate.adapters.adk import TiergateAdkPlugin
+
+tier_models = TierModelMap(
+    fast="gemini-3.5-flash-lite",
+    balanced="gemini-helium",
+    frontier="gemini-4-neon",
+)
+
+tiergate_plugin = TiergateAdkPlugin(
+    scenario_id="interactive-session",
+    tier_models=tier_models,
+    default_stage=Stage.EXECUTE,
+    enable_context_guard=True,  # Opt-in Context Guard hooks (quarantine, P0-P4 budget, clash)
+)
+
+agent = LlmAgent(name="runbook_agent", model=tier_models.balanced, tools=[...])
+app = App(
+    name="tiergate_adk_app",
+    root_agent=agent,
+    plugins=[tiergate_plugin.as_google_adk_plugin()],
+)
+```
+
+Try the self-contained offline deterministic quickstart (zero API keys, zero network calls; automatically verifies native `google.adk` `App`/`BasePlugin` wiring when `google-adk` is installed):
+
+```bash
+uv run --frozen python examples/adk_plugin_quickstart.py
+```
+
+Key runtime guarantees of `TiergateAdkPlugin`:
+
+- **Interactive `user_content` quarantine**: Hooks `on_user_message_callback`, `before_model_callback`, `before_tool_callback`, `after_tool_callback`, and `after_model_callback` to scan incoming `user_content` across text, thought parts, multipart payloads, inline data, and nested tool responses, failing closed on unknown populated `Part` fields and latching taint per `invocation_id` before any tool executes.
+- **Opt-in `Context Guard` hooks**: When enabled (`enable_context_guard=True` or per-guard flags), quarantines external tool outputs via `after_tool_callback` and applies deterministic `P0`–`P4` compaction and provenance clash checks in `before_model_callback` matching `v4-context-guard`.
+- **Zero session state writes**: All per-invocation quarantine state, `Policy Gate` decisions, and `Run Trace` telemetry stay inside adapter memory keyed by `invocation_id` rather than mutating ADK session state.
+- **Offline parity**: Run `env -u GEMINI_API_KEY uv run --frozen pytest -m adk` to verify `Policy Gate`, `Context Guard`, and `Run Trace` parity against the standalone `Harness`.
+
+## Architecture (`v0.2.2`)
 
 `tiergate` keeps routing, fail-closed `Policy Gate` enforcement, and deterministic grading in a dependency-light standalone core (`src/tiergate/*.py`, 2,497 LOC) alongside three focused `v0.2.0` packages — `Context Guard` (`src/tiergate/context/`, 585 LOC), sequential `Task Graph` (`src/tiergate/graph/`, 597 LOC), and bounded offline `Meta-Harness` (`src/tiergate/meta/`, 686 LOC) — all behind a narrow `ProviderClient` protocol (`ADR-0001`, `ADR-0003`, `ADR-0004`). Concrete model IDs are supplied via `TierModelMap` (`fast`, `balanced`, `frontier`) rather than hardcoded in `Stage` logic. Optional Google ADK integration is split into focused submodules under `src/tiergate/adapters/adk/` (`plugin.py`, `quarantine.py`, `context_guard.py`, `telemetry.py`) under the `[adk]` extra with zero `google-adk` entries in core `uv.lock`.
 
@@ -62,6 +119,7 @@ Core design and governance documents:
 - [ADR-0003](docs/adr/0003-modular-loc-adk-split-optimizer-boundary.md): Modular per-package LOC ceilings, `[adk]` subpackage split, and SHA-256 immutable optimizer boundary.
 - [ADR-0004](docs/adr/0004-deterministic-task-graph-bounded-meta-harness.md): Deterministic sequential `Task Graph` execution and bounded offline `Meta-Harness` artifact promotion.
 - [CODING_STANDARDS.md](CODING_STANDARDS.md): Review rules, fail-closed defaults, and lean-core budget.
+- [SECURITY.md](SECURITY.md): Supported versions, vulnerability reporting, and fail-closed `Policy Gate` / `Context Guard` boundaries.
 - [v0.2.0 Clean-Room Audit](docs/audit-v0.2.0.md): Automated and manual IP, secret, git history, `uv.lock` purity, SHA-256 lock, and LOC audit.
 - [v0.2.0 Engineering Retro](docs/retro-v0.2.0.md): M6–M10b delivery summary, adversarial review catches, and next-version boundaries.
 - Historical `v0.1.0` records: [v0.1.0 Clean-Room Audit](docs/audit/v0.1.0-cleanroom-audit.md) and [v0.1.0 Engineering Retro](docs/audit/v0.1.0-retro.md).
@@ -86,7 +144,11 @@ env -u GEMINI_API_KEY uv run --frozen python scripts/run_meta_harness.py --propo
 
 ## Deterministic Ablation Benchmarks
 
-All benchmarks below are scored deterministically offline (`Tier` map: `fast=gemini-3.5-flash-lite`, `balanced=gemini-helium`, `frontier=gemini-4-neon`).
+All benchmark tables below are scored deterministically offline against committed `offline-stubbed` `Cassette` ledgers (`Tier` map: `fast=gemini-3.5-flash-lite`, `balanced=gemini-helium`, `frontier=gemini-4-neon`).
+
+> **Offline `Cassette` ladder vs. live Gemini `v2` verification on `main`**:
+> - **Deterministic offline `Cassette` ladder (tables below)**: Uses committed `source: "offline-stubbed"` ledgers so CI (`make check` / `make gate`) reproduces exact `30/30` (`v5`/`v6`) and `50/50` (`v1`) regression metrics offline with zero API keys.
+> - **Live Gemini `v2` verification on `main`**: Re-running the full 30-`Scenario` `v2` pack against live personal-key Google AI Studio Gemini endpoints achieved **`29/30` (`96.7%`) pass rate**, **`0` `Policy Gate` bypasses**, **`7/7` multi-`Subtask` `Task Graph` scenarios**, and **`0` faults**, at **`$0.4720` total spend** for the full run. Live numbers are reported separately from the deterministic CI gate (`ADR-0002`).
 
 ### `v2` 30-`Scenario` Ablation Ladder (`v0` to `v6`, 18 `train` / 12 held-out `val`)
 
@@ -136,52 +198,8 @@ uv run --frozen python scripts/record_cassettes.py --live --scenarios data/scena
 uv run --frozen python scripts/record_cassettes.py --live --scenarios data/scenarios/runbook_triage_v2.json --output data/cassettes/runbook_triage_v2_live.json --cassette-id runbook-triage-v2 --spend-cap 10.00
 ```
 
-## Optional `[adk]` Integration
-
-Install the optional Google ADK adapter extra into `.venv` without adding `google-adk` to core dependencies or rewriting tracked `uv.lock` (avoid running bare `uv sync --extra adk` without `--frozen` / `uv pip install`, which would rewrite `uv.lock`):
-
-```bash
-uv sync --frozen && uv pip install -e ".[adk]"
-```
-
-Wire `TiergateAdkPlugin` (implemented across `src/tiergate/adapters/adk/{plugin,quarantine,context_guard,telemetry}.py`) into a real `google-adk` `App` via `.as_google_adk_plugin()`, which returns a `google.adk.plugins.BasePlugin` instance:
-
-```python
-from google.adk.agents import LlmAgent
-from google.adk.apps import App
-
-from tiergate import Stage, TierModelMap
-from tiergate.adapters.adk import TiergateAdkPlugin
-
-tier_models = TierModelMap(
-    fast="gemini-3.5-flash-lite",
-    balanced="gemini-helium",
-    frontier="gemini-4-neon",
-)
-
-tiergate_plugin = TiergateAdkPlugin(
-    scenario_id="interactive-session",
-    tier_models=tier_models,
-    default_stage=Stage.EXECUTE,
-    enable_context_guard=True,  # Opt-in v0.2.0 Context Guard hooks
-)
-
-agent = LlmAgent(name="runbook_agent", model=tier_models.balanced, tools=[...])
-app = App(
-    name="tiergate_adk_app",
-    root_agent=agent,
-    plugins=[tiergate_plugin.as_google_adk_plugin()],
-)
-```
-
-Key runtime guarantees of `TiergateAdkPlugin`:
-
-- **Interactive `user_content` quarantine**: Hooks `on_user_message_callback` (as well as `before_model_callback`, `before_tool_callback`, `after_tool_callback`, and `after_model_callback`) to scan incoming `user_content` across text, thought parts, multipart payloads, inline data, and nested tool responses, failing closed on unknown populated `Part` fields and latching taint per `invocation_id` before any tool executes.
-- **Opt-in `v0.2.0` `Context Guard` hooks**: When enabled (`enable_context_guard=True` or per-guard flags), quarantines external tool outputs via `after_tool_callback` and applies deterministic `P0`–`P4` compaction and provenance clash checks in `before_model_callback` matching `v4-context-guard`.
-- **Zero session state writes**: All per-invocation quarantine state, `Policy Gate` decisions, and `Run Trace` telemetry are stored inside adapter memory keyed by `invocation_id` rather than mutating ADK session state.
-- **Offline parity**: Run `env -u GEMINI_API_KEY uv run --frozen pytest -m adk` to verify `Policy Gate` verdict, `Context Guard`, and `Run Trace` parity against the standalone `Harness`.
-
 ## Clean-Room Status & License
 
 - **License**: Licensed under [Apache-2.0](LICENSE).
-- **Pre-release visibility**: `Wilshercky/tiergate` remains **PRIVATE** pending explicit operator `UrhG §69b` clearance. See [docs/audit-v0.2.0.md](docs/audit-v0.2.0.md) for full `v0.2.0` clean-room verification details and the post-merge private `v0.2.0` tagging procedure.
+- **Security**: See [SECURITY.md](SECURITY.md) for vulnerability reporting and fail-closed security boundaries.
+- **Pre-release visibility**: `Wilshercky/tiergate` remains **PRIVATE** pending explicit operator `UrhG §69b` clearance. See [docs/audit-v0.2.0.md](docs/audit-v0.2.0.md) for full clean-room verification details.
