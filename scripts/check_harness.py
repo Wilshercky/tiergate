@@ -215,7 +215,7 @@ class _OtelImportVisitor(ast.NodeVisitor):
     def __init__(self, rel: Path) -> None:
         self.rel = rel
         self.findings: list[str] = []
-        self._func_stack: list[tuple[str, bool]] = []
+        self._scope_stack: list[tuple[str, str]] = []
         self._scopes: list[tuple[set[str], set[str], set[str], set[str]]] = [
             (set(), set(), set(), {"__import__"})
         ]
@@ -230,19 +230,21 @@ class _OtelImportVisitor(ast.NodeVisitor):
         self,
         node: ast.FunctionDef | ast.AsyncFunctionDef,
         *,
-        is_async: bool,
+        scope_kind: str,
     ) -> None:
         for dec in node.decorator_list:
             self.visit(dec)
+        for tp in node.type_params:
+            self.visit(tp)
         self.visit(node.args)
         if node.returns is not None:
             self.visit(node.returns)
-        self._func_stack.append((node.name, is_async))
+        self._scope_stack.append((scope_kind, node.name))
         self._push_scope(node.body)
         for stmt in node.body:
             self.visit(stmt)
         self._scopes.pop()
-        self._func_stack.pop()
+        self._scope_stack.pop()
 
     def visit_Module(self, node: ast.Module) -> None:
         _collect_scope_import_aliases(node.body, *self._scopes[-1])
@@ -250,22 +252,39 @@ class _OtelImportVisitor(ast.NodeVisitor):
             self.visit(stmt)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_function(node, is_async=False)
+        self._visit_function(node, scope_kind="func")
 
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._visit_function(node, is_async=True)
+        self._visit_function(node, scope_kind="async_func")
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         for dec in node.decorator_list:
             self.visit(dec)
+        for tp in node.type_params:
+            self.visit(tp)
         for base in node.bases:
             self.visit(base)
         for kw in node.keywords:
             self.visit(kw)
+        self._scope_stack.append(("class", node.name))
         self._push_scope(node.body)
         for stmt in node.body:
             self.visit(stmt)
         self._scopes.pop()
+        self._scope_stack.pop()
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        self._scope_stack.append(("lambda", "<lambda>"))
+        self.visit(node.args)
+        self.visit(node.body)
+        self._scope_stack.pop()
+
+    def visit_TypeAlias(self, node: ast.TypeAlias) -> None:
+        self._scope_stack.append(("type_alias", node.name.id))
+        for tp in node.type_params:
+            self.visit(tp)
+        self.visit(node.value)
+        self._scope_stack.pop()
 
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
@@ -320,8 +339,7 @@ class _OtelImportVisitor(ast.NodeVisitor):
                 is_allowed_loader = (
                     is_import_module
                     and self.rel.parts == _OTEL_LOADER_PATH
-                    and len(self._func_stack) == 1
-                    and self._func_stack[0] == (_OTEL_LOADER_FUNC, False)
+                    and self._scope_stack == [("func", _OTEL_LOADER_FUNC)]
                     and target == _OTEL_ALLOWED_MODULE
                     and package is None
                 )
