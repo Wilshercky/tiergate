@@ -134,7 +134,7 @@ Measured by `scripts/check_harness.py` (non-empty, non-comment code lines):
 
 ## Domain Vocabulary & Project Docs
 
-`tiergate` uses 14 canonical domain terms locked in [GLOSSARY.md](GLOSSARY.md):
+`tiergate` uses 15 canonical domain terms locked in [GLOSSARY.md](GLOSSARY.md):
 
 - **`Stage`**: One bounded logical phase of a workflow (`Triage`, `Plan`, `Execute`, or `Verify`).
 - **`Tier`**: A named capability and cost slot (`fast`, `balanced`, or `frontier`) mapped by configuration to a concrete model for a given `Stage`.
@@ -150,16 +150,19 @@ Measured by `scripts/check_harness.py` (non-empty, non-comment code lines):
 - **`Meta-Harness`**: An offline, trace-driven optimization loop that generates and scores `Harness Candidate` changes from failed `Run Trace`s against a held-out `Scenario` split while keeping `Policy Gate` and grading rules immutable.
 - **`Harness Candidate`**: A bounded, versioned set of tunable routing, context-budget, escalation, and decomposition parameters evaluated by the `Meta-Harness` without modifying `Policy Gate` or grading rules.
 - **`Tool Policy`**: A user-defined, closed-world declaration of permitted tools, strict input expectations, and verdict rules (`allow`, `require_approval`, or `deny`) evaluated by the `Policy Gate` independently of the built-in Runbook Triage workflow and separate from context-level prompt-injection defenses.
+- **`Audit Event`**: One immutable, secret-safe per-decision record emitted when a `Policy Gate`, human-approval lifecycle, output quarantine, context-budget guard, or model-tier routing step acts, supporting dispute review and distributed tracing separately from per-`Stage` `Run Trace` telemetry.
 
 Core design and governance documents:
 
-- [GLOSSARY.md](GLOSSARY.md): 14 canonical domain terms.
+- [GLOSSARY.md](GLOSSARY.md): 15 canonical domain terms.
 - [ADR-0001](docs/adr/0001-standalone-core-gemini-adk.md): Standalone core, narrow `ProviderClient` protocol, and optional `[adk]` adapter isolation.
 - [ADR-0002](docs/adr/0002-deterministic-eval-cassette-replay.md): Deterministic-first CI grading, offline `Cassette` `Replay`, and personal-key recording cap.
 - [ADR-0003](docs/adr/0003-modular-loc-adk-split-optimizer-boundary.md): Modular per-package LOC ceilings, `[adk]` subpackage split, and SHA-256 immutable optimizer boundary.
 - [ADR-0004](docs/adr/0004-deterministic-task-graph-bounded-meta-harness.md): Deterministic sequential `Task Graph` execution and bounded offline `Meta-Harness` artifact promotion.
 - [ADR-0005](docs/adr/0005-custom-tool-policy-chained-adk-hitl.md): Custom `Tool Policy` subpackage, runtime-gated `ChainedToolResult` propagation, and server-bound ADK HITL confirmation (`v0.3.0`).
 - [v0.3.0 Spec](docs/specs/v0.3.0-adk-tool-policy-hitl.md): Engineering specification for custom `Tool Policy`, chained ADK tool results, opt-in HITL confirmation, and milestones `M11`–`M14`.
+- [ADR-0006](docs/adr/0006-hitl-ttl-audit-events-model-routing.md): Standalone zero-ADK/zero-OTel `Audit Event` package, HITL confirmation TTL & read-back, opt-in ADK model-tier routing, and `v0.4.0` LOC caps (planned `v0.4.0`).
+- [v0.4.0 Spec](docs/specs/v0.4.0-hitl-audit-routing.md): Planned `v0.4.0` engineering specification for HITL confirmation TTL, canonical read-back hints, unified `Audit Event` sinks, opt-in ADK `before_model_callback` model-tier routing, and milestones `M15`–`M18`.
 - [CODING_STANDARDS.md](CODING_STANDARDS.md): Review rules, fail-closed defaults, and lean-core budget.
 - [SECURITY.md](SECURITY.md): Supported versions, vulnerability reporting, and fail-closed `Policy Gate`, `Tool Policy`, `Context Guard`, and HITL boundaries.
 - [v0.3.0 Custom Tool Policy Quickstart](examples/adk_custom_policy_quickstart.py): Offline deterministic custom `Tool Policy`, threshold `predicate`, `ChainedToolResult`, and server-bound ADK HITL quickstart (alongside the built-in Runbook Triage quickstart in [examples/adk_plugin_quickstart.py](examples/adk_plugin_quickstart.py)).

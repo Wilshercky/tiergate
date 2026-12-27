@@ -59,3 +59,7 @@ _Avoid_: Hyperparameters, config, preset
 **Tool Policy**:
 A user-defined, closed-world declaration of permitted tools, strict input expectations, and verdict rules (`allow`, `require_approval`, or `deny`) evaluated by the `Policy Gate` independently of the built-in Runbook Triage workflow and separate from context-level prompt-injection defenses.
 _Avoid_: Policy profile, policy pack, rule set, allowlist config
+
+**Audit Event**:
+One immutable, secret-safe per-decision record emitted when a `Policy Gate`, human-approval lifecycle, output quarantine, context-budget guard, or model-tier routing step acts, supporting dispute review and distributed tracing separately from per-Stage `Run Trace` telemetry.
+_Avoid_: Audit log, telemetry event, trace line
