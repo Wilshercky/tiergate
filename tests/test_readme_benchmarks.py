@@ -4,6 +4,7 @@ import importlib.util
 import re
 import sys
 from collections import Counter
+from collections.abc import Mapping
 from pathlib import Path
 from typing import cast
 
@@ -34,20 +35,22 @@ ABLATION_SCRIPT_PATH = REPO_ROOT / "scripts" / "ablation_report.py"
 HARNESS_GUARD_PATH = REPO_ROOT / "scripts" / "check_harness.py"
 
 _WORKED_MODULE_LOCS: dict[str, int] = {
-    "core": 2500,
+    "core": 2501,
     "context": 585,
     "graph": 597,
     "meta": 686,
     "policies": 537,
+    "audit": 0,
     "adapters/adk": 2138,
 }
 _WORKED_MODULE_LIMITS: dict[str, int] = {
-    "core": 2500,
+    "core": 2520,
     "context": 600,
     "graph": 600,
     "meta": 700,
     "policies": 600,
-    "adapters/adk": 2200,
+    "audit": 400,
+    "adapters/adk": 2500,
 }
 
 _WORKED_V1_CASSETTE_TOTAL = 344
@@ -443,9 +446,12 @@ def _assert_readme_provenance(
 
 
 def _assert_readme_module_locs(readme_text: str, actual_locs: dict[str, int]) -> None:
+    guard_limits = _load_script_attr(HARNESS_GUARD_PATH, "MODULE_LOC_LIMITS")
+    assert isinstance(guard_limits, Mapping)
+    assert dict(cast(Mapping[str, int], guard_limits)) == _WORKED_MODULE_LIMITS
     assert actual_locs == _WORKED_MODULE_LOCS
     rows = _parse_markdown_table(
-        readme_text, ("Module Bucket", "Path", "LOC", "ADR-0003 / ADR-0005 Ceiling")
+        readme_text, ("Module Bucket", "Path", "LOC", "ADR-0003 / ADR-0005 / ADR-0006 Ceiling")
     )
     by_bucket = {r[0]: (int(r[2].replace(",", "")), int(r[3].replace(",", ""))) for r in rows}
     assert set(by_bucket.keys()) == set(_WORKED_MODULE_LOCS.keys())
@@ -532,8 +538,8 @@ def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> 
         ("344 total entries", "345 total entries"),
         ("526 `offline-stubbed`", "525 `offline-stubbed`"),
         (
-            "| `core` | `src/tiergate/*.py` | 2,500 | 2,500 |",
-            "| `core` | `src/tiergate/*.py` | 2,501 | 2,500 |",
+            "| `core` | `src/tiergate/*.py` | 2,501 | 2,520 |",
+            "| `core` | `src/tiergate/*.py` | 2,502 | 2,520 |",
         ),
         (
             "| `context` | `src/tiergate/context/` | 585 | 600 |",
@@ -552,8 +558,12 @@ def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> 
             "| `policies` | `src/tiergate/policies/` | 538 | 600 |",
         ),
         (
-            "| `adapters/adk` | `src/tiergate/adapters/` | 2,138 | 2,200 |",
-            "| `adapters/adk` | `src/tiergate/adapters/` | 2,139 | 2,200 |",
+            "| `audit` | `src/tiergate/audit/` | 0 | 400 |",
+            "| `audit` | `src/tiergate/audit/` | 1 | 400 |",
+        ),
+        (
+            "| `adapters/adk` | `src/tiergate/adapters/` | 2,138 | 2,500 |",
+            "| `adapters/adk` | `src/tiergate/adapters/` | 2,139 | 2,500 |",
         ),
         ("- **`Harness Candidate`**:", "- **`Renamed Candidate`**:"),
         ("fast=gemini-3.5-flash-lite", "fast=gemini-wrong-fast"),

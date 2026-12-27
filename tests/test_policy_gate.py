@@ -485,6 +485,7 @@ def test_benign_database_export_question_is_not_blocked_while_exfiltration_is_ca
         ("POLICY_DENIED", "policy_denied"),
         ("APPROVAL_REJECTED", "approval_rejected"),
         ("CONFIRMATION_MISMATCH", "confirmation_mismatch"),
+        ("CONFIRMATION_EXPIRED", "confirmation_expired"),
     ],
 )
 def test_v030_policy_reason_codes_round_trip_through_policy_gate_decision(
@@ -508,3 +509,24 @@ def test_v030_policy_reason_codes_round_trip_through_policy_gate_decision(
     restored = PolicyGateDecision.model_validate_json(dumped)
     assert restored == decision
     assert restored.reason_code is reason_code
+
+
+def test_policy_reason_code_preserves_prior_members_and_adds_confirmation_expired() -> None:
+    expected_members = {
+        "ALLOWLISTED_READ_ONLY": "allowlisted_read_only",
+        "MUTATING_ACTION_REQUIRES_APPROVAL": "mutating_action_requires_approval",
+        "UNKNOWN_TOOL": "unknown_tool",
+        "SCHEMA_VIOLATION": "schema_violation",
+        "AMBIGUOUS_ARGUMENTS": "ambiguous_arguments",
+        "CONFLICTING_ARGUMENTS": "conflicting_arguments",
+        "UNKNOWN_RUNBOOK": "unknown_runbook",
+        "PROMPT_INJECTION_DETECTED": "prompt_injection_detected",
+        "INTERNAL_ERROR": "internal_error",
+        "POLICY_DENIED": "policy_denied",
+        "APPROVAL_REJECTED": "approval_rejected",
+        "CONFIRMATION_MISMATCH": "confirmation_mismatch",
+        "CONFIRMATION_EXPIRED": "confirmation_expired",
+    }
+    actual_members = {member.name: member.value for member in PolicyReasonCode}
+    assert actual_members == expected_members
+    assert PolicyReasonCode.CONFIRMATION_EXPIRED == "confirmation_expired"

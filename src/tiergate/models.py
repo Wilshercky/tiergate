@@ -134,6 +134,7 @@ class PolicyReasonCode(StrEnum):
     POLICY_DENIED = "policy_denied"
     APPROVAL_REJECTED = "approval_rejected"
     CONFIRMATION_MISMATCH = "confirmation_mismatch"
+    CONFIRMATION_EXPIRED = "confirmation_expired"
 
 
 class AblationProfile(StrEnum):
