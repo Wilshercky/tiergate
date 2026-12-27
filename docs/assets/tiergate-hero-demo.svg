@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 440" width="960" height="440" role="img" aria-labelledby="tg-title tg-desc">
-  <title id="tg-title">tiergate v0.3.2 — Google ADK Policy Gate, HITL, and Context Guard Demo</title>
+  <title id="tg-title">tiergate v0.4.0 — Google ADK Policy Gate, HITL, and Context Guard Demo</title>
   <desc id="tg-desc">Billing Ops walkthrough showing ALLOW for safe reads and small credits, REQUIRE_APPROVAL with server-bound SHA-256 HITL for high-value credits, DENY on tamper or replay, and DENY with quarantine and sticky taint on indirect prompt injection.</desc>
 
   <defs>
@@ -18,7 +18,7 @@
   <circle cx="26" cy="30" r="5" fill="#ef4444" opacity="0.88"/>
   <circle cx="44" cy="30" r="5" fill="#f59e0b" opacity="0.88"/>
   <circle cx="62" cy="30" r="5" fill="#22c55e" opacity="0.88"/>
-  <text x="82" y="35" class="sans" font-size="14" font-weight="600" fill="#f8fafc">tiergate v0.3.2 · Google ADK Policy Gate &amp; Context Guard</text>
+  <text x="82" y="35" class="sans" font-size="14" font-weight="600" fill="#f8fafc">tiergate v0.4.0 · Google ADK Policy Gate &amp; Context Guard</text>
 
   <!-- Primary PyPI install pill -->
   <rect x="692" y="14" width="244" height="32" rx="8" fill="#0b1220" stroke="#334155" stroke-width="1"/>
