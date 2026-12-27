@@ -21,10 +21,12 @@ from tiergate import (
     scan_for_secrets,
 )
 from tiergate.adapters.adk import DEFAULT_TIER_MODELS as ADK_DEFAULT_TIER_MODELS
+from tiergate.audit import SENSITIVE_KEY_SUBSTRINGS
 from tiergate.context import extract_scenario_contexts
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 README_PATH = REPO_ROOT / "README.md"
+SECURITY_PATH = REPO_ROOT / "SECURITY.md"
 GLOSSARY_PATH = REPO_ROOT / "GLOSSARY.md"
 SCENARIOS_V1_PATH = REPO_ROOT / "data" / "scenarios" / "runbook_triage_v1.json"
 CASSETTE_V1_PATH = REPO_ROOT / "data" / "cassettes" / "runbook_triage_v1.json"
@@ -478,10 +480,9 @@ def _assert_readme_tier_models(readme_text: str, expected: TierModelMap) -> None
     assert "from tiergate.adapters.adk import DEFAULT_TIER_MODELS, TiergateAdkPlugin" in readme_text
     assert "model=DEFAULT_TIER_MODELS.balanced" in readme_text
     assert 'pip install "tiergate[adk]"' in readme_text
-    assert (
-        'pip install "tiergate[adk] @ git+https://github.com/Wilshercky/tiergate.git@v0.4.0"'
-        in readme_text
-    )
+    assert "uv sync --frozen --dev" in readme_text
+    assert 'uv pip install -e ".[adk]"' in readme_text
+    assert "tiergate.git@v0.4.0" not in readme_text
 
 
 def _assert_readme_metadata(
@@ -697,3 +698,58 @@ def test_readme_hero_svg_embed_and_asset_hygiene() -> None:
     assert root.tag == "{http://www.w3.org/2000/svg}svg"
     assert "v0.4.0" in svg_text
     assert 'pip install "tiergate[adk]"' in svg_text
+
+
+def _assert_security_md_parity(security_text: str) -> None:
+    # 1. All 9 secret redaction substrings from src/tiergate/audit/redaction.py
+    assert len(SENSITIVE_KEY_SUBSTRINGS) == 9
+    for sub in SENSITIVE_KEY_SUBSTRINGS:
+        assert f"`{sub}`" in security_text, f"Missing redaction substring {sub!r} in SECURITY.md"
+    assert "`120`-char" in security_text or "`120` chars" in security_text
+    assert "`512` chars" in security_text
+    assert "REASON_CODE_DEFAULT_DETAILS" in security_text
+
+    # 2. JsonlAuditSink 0o600 creation, trailing-\n precondition, and per-instance lock
+    assert "0o600" in security_text
+    assert "trailing newline (`\\n` / LF)" in security_text
+    assert "threading.Lock" in security_text
+    assert "pre-existing" in security_text
+
+    # 3. Adapter-emitted static detail vs standalone AuditEvent + OTel exclusion
+    assert "TiergateAdkPlugin" in security_text
+    assert "standalone `AuditEvent(...)` construction accepts caller-provided" in security_text
+    assert "to_otel_attributes()` excludes both `readback_summary` and `detail`" in security_text
+
+    # 4. Same-call audit_sink.emit() vs event-clock failure distinction & tool-call latch scope
+    assert "Same-call `audit_sink.emit()` failure" in security_text
+    assert "Event-clock (`clock()`) failure" in security_text
+    assert "subsequent **tool** decisions" in security_text
+    assert "inv.audit_failed_error" in security_text
+
+    # 5. Model routing writable .model slot wording & planned 0.4.x release window
+    assert "non-`None` `llm_request` with a writable `.model` attribute" in security_text
+    assert "initially `None` writable `.model` slot" in security_text
+    assert "`0.4.x` (`0.4.0`, planned release)" in security_text
+
+
+def test_security_md_matches_v040_audit_redaction_and_routing_contracts() -> None:
+    assert SECURITY_PATH.is_file(), "SECURITY.md must exist at repository root"
+    _assert_security_md_parity(SECURITY_PATH.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(
+    ("target", "replacement"),
+    [
+        ("`private_key`", "`removed_key`"),
+        ("trailing newline (`\\n` / LF)", "any byte ending"),
+        ("Same-call `audit_sink.emit()` failure", "Any audit failure"),
+        ("Event-clock (`clock()`) failure", "Timer failure"),
+        ("initially `None` writable `.model` slot", "non-None string `.model`"),
+    ],
+)
+def test_security_md_parity_rejects_mutations(target: str, replacement: str) -> None:
+    security_text = SECURITY_PATH.read_text(encoding="utf-8")
+    assert target in security_text, f"Expected literal {target!r} not found in SECURITY.md"
+    mutated = security_text.replace(target, replacement, 1)
+    with pytest.raises(AssertionError):
+        _assert_security_md_parity(mutated)

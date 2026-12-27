@@ -9,7 +9,7 @@ Every tracked file in the working tree and every commit, tree, and blob reachabl
 
 1. **`scripts/check_cleanroom.py`** (secret patterns, non-placeholder `GEMINI_API_KEY` assignments, merge conflict markers, and forbidden corporate cloud/auth terms) — **0 findings**.
 2. **`scripts/check_harness.py`** (AST-based `ADR-0001` / `ADR-0003` / `ADR-0005` / `ADR-0006` ADK-isolation covering `core`, `context/`, `graph/`, `meta/`, `policies/`, and `audit/`; scope-aware `[otel-isolation]` across all `src/tiergate/` packages permitting only module-level `def _load_otel_trace()` in `src/tiergate/audit/sinks.py`; per-module LOC ceilings; frozen Pydantic models; anti-stub; anti-skip; and SHA-256 immutable target digest check) — **0 errors**.
-3. **Full git-history commit, tree, and blob scan** across **112 commits**, **469 trees**, and **536 unique blobs** (pre-M18) plus all M18 additions (**120 tracked files** post-M18):
+3. **Full git-history commit, tree, and blob scan** across **112 commits**, **469 trees**, and **536 unique blobs** on `origin/main` (pre-M18) plus M18 branch commits (`113+` commits at PR head, **120 tracked files** post-M18):
    - Real secrets (`AIza...`, private keys, GitHub tokens, non-placeholder `GEMINI_API_KEY`): **0 findings**.
    - Local workstation home directory paths: **0 findings** across commit metadata, commit messages, and file blobs.
    - Binary blobs (NUL-byte scan across all 536 blobs and M18 files): **0 binary blobs**.
@@ -65,14 +65,14 @@ Verified via `UV_PYTHON=3.12 uv run --frozen python scripts/check_harness.py --p
 ### Offline Deterministic Verification (`UV_PYTHON=3.12`, `GEMINI_API_KEY` unset)
 
 - **`UV_PYTHON=3.12 make sync`**: `PASS` (`44` core+dev packages installed from frozen `uv.lock`).
-- **`UV_PYTHON=3.12 make check`**: `PASS` (`ruff check`, `ruff format --check`, `scripts/check_cleanroom.py`, `scripts/check_harness.py`, strict `pyright` `0` errors, offline `pytest` **`853 passed`**, including **`213` ADK-marked tests**).
+- **`UV_PYTHON=3.12 make check`**: `PASS` (`ruff check`, `ruff format --check`, `scripts/check_cleanroom.py`, `scripts/check_harness.py`, strict `pyright` `0` errors, offline `pytest` **`862 passed`**, including **`216` ADK-marked tests**).
 - **`UV_PYTHON=3.12 make gate`**: `PASS` (`v1` `50/50` + `v2` `v6-meta-tuned` `30/30`, `0` gated bypasses across `v2`–`v6`, `$0.029590`).
 - **`v1` + `v2` `Run Trace` hash parity vs `origin/main`**: **460 / 460** identical `Run Trace` hashes (`250` frozen `v1` traces across `v0`–`v3` + `v6`, plus `210` `v2` traces across `v0`–`v6`).
 - **`UV_PYTHON=3.12 make demo` x2 byte-identity**: Both runs produce identical `artifacts/ablation-report.html` with SHA-256 `622dd5c4830b72892394038845eb6224220b9010f9e13a8d6d809d7044a5cb77`, `v0.4.0` title/heading/CLI chrome, and **0** stale `v0.3.2` / `v0.3.1` / `v0.3.0` / `v0.2.x` strings.
 - **`UV_PYTHON=3.12 UV_FROZEN=1 uv run pre-commit run --all-files`**: `PASS` (**5/5** hooks).
-- **`uv build` + `twine check --strict`**:
-  - `dist/tiergate-0.4.0-py3-none-any.whl` (`126 KB`): `PASSED`
-  - `dist/tiergate-0.4.0.tar.gz` (`600 KB`): `PASSED`
+- **`uv build` + `twine check --strict` & Archive Contents (Wheel vs. Sdist)**:
+  - **Wheel (`dist/tiergate-0.4.0-py3-none-any.whl`)**: `PASSED` (`39` archive members: `35` package files under `tiergate/` + `4` `dist-info/` metadata files; **`0` `data/` files**).
+  - **Source distribution (`dist/tiergate-0.4.0.tar.gz`)**: `PASSED` (`121` files: all `120` tracked repository files + `PKG-INFO`). The sdist **intentionally includes** the `9` public tracked offline reproducibility inputs under `data/` (`2` candidates, `3` `offline-stubbed` cassettes, `2` fixtures, `2` scenarios — all scanned clean by `scan_for_secrets` with `0` secrets and `0` live ledgers) so downstream users can run `pytest` and `make gate` completely offline from the PyPI source tarball.
 
 ### Dual Disposable-Venv Wheel-Install `google-adk` Matrix (`Python 3.12`, `GEMINI_API_KEY` unset)
 
@@ -80,8 +80,8 @@ Both disposable virtual environments installed the freshly built `tiergate-0.4.0
 
 | Disposable Venv | Installed `google-adk` | `pytest tests/test_adk*.py` | Verified End-to-End Runtime Behaviors |
 | --- | --- | --- | --- |
-| **Env A (PyPI)** | `google-adk==2.17.1` | `192 passed` | 1. `examples/adk_hitl_audit_quickstart.py` (human + `--json`) exits `0`, **`0`-byte stderr**: `after_tool_chaining_mode=plain_dict_fallback`, real `InMemoryRunner` + `App` model routing (`gemini-helium` -> `gemini-4-neon`), HITL Turn-1 redacted read-back + `[expires in 120s]` -> Turn-2 approve within TTL executes once, Turn-2 past TTL rejects (`confirmation_expired`), `0o600` JSONL + `10` OTel `tiergate.audit` events verified, `session.state == {}`.<br>2. `examples/adk_custom_policy_quickstart.py` (human + `--json`) exits `0`, **`0`-byte stderr**, `session.state == {}`. |
-| **Env B (`#8972`)** | `Wilshercky/adk-python` @ `0addaa72693c19e7586cd5cebde651f6cb0bf981` | `192 passed` | 1. `examples/adk_hitl_audit_quickstart.py` (human + `--json`) exits `0`, **`0`-byte stderr**: `after_tool_chaining_mode=chained_tool_result`, full native `InMemoryRunner` HITL TTL approve/expire, `0o600` JSONL + `10` OTel events, model routing, `session.state == {}`.<br>2. `examples/adk_custom_policy_quickstart.py` (human + `--json`) exits `0`, **`0`-byte stderr**, `chained_tool_result` propagation through `LoggingPlugin` + agent callback verified, `session.state == {}`. |
+| **Env A (PyPI)** | `google-adk==2.17.1` | `195 passed` | 1. `examples/adk_hitl_audit_quickstart.py` (human + `--json`) exits `0`, **`0`-byte stderr**: `google_adk_bridge_status="native_verified"`, `google_adk_native_verified=True`, `after_tool_chaining_mode="plain_dict_fallback"`, real `InMemoryRunner` + `App` model routing (`gemini-helium` -> `gemini-4-neon`), native Turn-1 redacted read-back (`native_turn1_hint_redacted=True`, `[expires in 120s]`), Turn-2 approve within TTL executes once (`native_executed_settlement_bookings=["bk-native-ok"]`), Turn-2 past TTL rejects (`confirmation_expired`, `0` executions for `bk-native-exp`), `0o600` JSONL (`native_audit_jsonl_valid=True`) + `10` OTel `tiergate.audit` events (`native_otel_allowed_keys_only=True`, `native_otel_zero_raw_args_or_secrets=True`), `session.state == {}`.<br>2. `examples/adk_custom_policy_quickstart.py` (human + `--json`) exits `0`, **`0`-byte stderr**, `session.state == {}`. |
+| **Env B (`#8972`)** | `Wilshercky/adk-python` @ `0addaa72693c19e7586cd5cebde651f6cb0bf981` | `195 passed` | 1. `examples/adk_hitl_audit_quickstart.py` (human + `--json`) exits `0`, **`0`-byte stderr**: `google_adk_bridge_status="native_verified"`, `google_adk_native_verified=True`, `after_tool_chaining_mode="chained_tool_result"`, full native `InMemoryRunner` HITL TTL approve/expire (`["bk-native-ok"]` / `confirmation_expired`), `native_turn1_hint_redacted=True`, `0o600` JSONL + `10` OTel events (`native_otel_allowed_keys_only=True`, `native_otel_zero_raw_args_or_secrets=True`), model routing, `session.state == {}`.<br>2. `examples/adk_custom_policy_quickstart.py` (human + `--json`) exits `0`, **`0`-byte stderr**, `chained_tool_result` propagation through `LoggingPlugin` + agent callback verified, `session.state == {}`. |
 
 ## 6. Exact Per-Module `ADR-0006` LOC Breakdown
 
