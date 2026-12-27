@@ -412,7 +412,7 @@ def _extract_glossary_terms(glossary_text: str) -> list[str]:
 
 def _assert_readme_glossary(readme_text: str) -> None:
     terms = _extract_glossary_terms(GLOSSARY_PATH.read_text(encoding="utf-8"))
-    assert len(terms) == 14, f"Expected 14 canonical terms in GLOSSARY.md, got {len(terms)}"
+    assert len(terms) == 15, f"Expected 15 canonical terms in GLOSSARY.md, got {len(terms)}"
     for term in terms:
         pattern = re.compile(rf"^\-\s+\*\*`{re.escape(term)}`\*\*:", flags=re.MULTILINE)
         assert pattern.search(readme_text) is not None, (
@@ -615,7 +615,7 @@ def test_readme_benchmark_tables_reject_cell_mutations(
 
 
 def test_readme_adr_links_resolve_to_markdown_files() -> None:
-    """Every ADR, v0.3.0 spec/audit/retro, and quickstart link in README.md resolves on disk."""
+    """Every ADR, spec, audit, retro, and quickstart link in README.md resolves on disk."""
     readme_text = README_PATH.read_text(encoding="utf-8")
     for label in (
         "ADR-0001",
@@ -623,7 +623,9 @@ def test_readme_adr_links_resolve_to_markdown_files() -> None:
         "ADR-0003",
         "ADR-0004",
         "ADR-0005",
+        "ADR-0006",
         "v0.3.0 Spec",
+        "v0.4.0 Spec",
         "v0.3.0 Clean-Room Audit",
         "v0.3.0 Engineering Retro",
         "v0.2.0 Clean-Room Audit",
@@ -643,6 +645,8 @@ def test_readme_adr_links_resolve_to_markdown_files() -> None:
     ):
         assert example_rel in readme_text
         assert (REPO_ROOT / example_rel).is_file()
+    assert "docs/adr/0006-hitl-ttl-audit-events-model-routing.md" in readme_text
+    assert "docs/specs/v0.4.0-hitl-audit-routing.md" in readme_text
     assert "docs/specs/v0.3.0-adk-tool-policy-hitl.md" in readme_text
     assert "docs/audit-v0.3.0.md" in readme_text
     assert "docs/retro-v0.3.0.md" in readme_text
