@@ -479,7 +479,7 @@ def _assert_readme_tier_models(readme_text: str, expected: TierModelMap) -> None
     assert "model=DEFAULT_TIER_MODELS.balanced" in readme_text
     assert 'pip install "tiergate[adk]"' in readme_text
     assert (
-        'pip install "tiergate[adk] @ git+https://github.com/Wilshercky/tiergate.git@v0.3.2"'
+        'pip install "tiergate[adk] @ git+https://github.com/Wilshercky/tiergate.git@v0.4.0"'
         in readme_text
     )
 
@@ -636,6 +636,8 @@ def test_readme_adr_links_resolve_to_markdown_files() -> None:
         "ADR-0006",
         "v0.3.0 Spec",
         "v0.4.0 Spec",
+        "v0.4.0 Clean-Room Audit",
+        "v0.4.0 Engineering Retro",
         "v0.3.0 Clean-Room Audit",
         "v0.3.0 Engineering Retro",
         "v0.2.0 Clean-Room Audit",
@@ -650,6 +652,7 @@ def test_readme_adr_links_resolve_to_markdown_files() -> None:
         target_path = REPO_ROOT / target_rel
         assert target_path.is_file(), f"{label} link target does not exist: {target_path}"
     for example_rel in (
+        "examples/adk_hitl_audit_quickstart.py",
         "examples/adk_custom_policy_quickstart.py",
         "examples/adk_plugin_quickstart.py",
     ):
@@ -658,6 +661,8 @@ def test_readme_adr_links_resolve_to_markdown_files() -> None:
     assert "docs/adr/0006-hitl-ttl-audit-events-model-routing.md" in readme_text
     assert "docs/specs/v0.4.0-hitl-audit-routing.md" in readme_text
     assert "docs/specs/v0.3.0-adk-tool-policy-hitl.md" in readme_text
+    assert "docs/audit-v0.4.0.md" in readme_text
+    assert "docs/retro-v0.4.0.md" in readme_text
     assert "docs/audit-v0.3.0.md" in readme_text
     assert "docs/retro-v0.3.0.md" in readme_text
 
@@ -690,5 +695,5 @@ def test_readme_hero_svg_embed_and_asset_hygiene() -> None:
 
     root = ET.fromstring(svg_text)  # noqa: S314
     assert root.tag == "{http://www.w3.org/2000/svg}svg"
-    assert "v0.3.2" in svg_text
+    assert "v0.4.0" in svg_text
     assert 'pip install "tiergate[adk]"' in svg_text
