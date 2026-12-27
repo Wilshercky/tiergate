@@ -572,6 +572,7 @@ class TiergateAdkPlugin:
     ) -> object | None:
         """Record start timestamp, latch taint, run Context Guard, and optionally route model."""
         inv = self._inv(callback_context)
+        inv.routed_stage, inv.routed_tier = None, None
         inv.model_start_ts = time.monotonic()
         _latch_ctx(inv, callback_context)
         if not self._cg.any_enabled and not self._enable_model_routing:
@@ -624,7 +625,6 @@ class TiergateAdkPlugin:
                         notes="Verify aborted: P0+P1 context budget overflow",
                     )
                     inv.verify_completed = True
-                inv.routed_stage, inv.routed_tier = None, None
                 kw = {"stage": stage, "taint_signals": self._taint_signals(inv)}
                 self._emit_non_tool(
                     inv, audit.AuditEventKind.CONTEXT_OVERFLOW, audit.DETAIL_CONTEXT_OVERFLOW, kw

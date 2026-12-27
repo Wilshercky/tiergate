@@ -1548,3 +1548,105 @@ def test_m17_model_routing_escalation_runbook_and_custom_policy() -> None:
         else:
             assert req_ap.model == "balanced-m"
             assert p_ap.audit_events[-1].escalation_reasons == ()
+
+
+@pytest.mark.adk
+def test_m17_interrupted_stream_and_unfinished_attempt_cleared_on_failed_before_model() -> None:
+    pricing = {Tier.FAST: (1.0, 2.0), Tier.BALANCED: (9.0, 9.0)}
+    plan_output: dict[str, object] = {
+        "runbook_id": "rb-service-health",
+        "rationale": "test",
+        "confidence": 0.9,
+        "proposed_tool_calls": [],
+    }
+    end_resp = _FakeLlmResponse(
+        output=plan_output,
+        input_tokens=1_000_000,
+        output_tokens=1_000_000,
+        latency_ms=1.0,
+        partial=False,
+    )
+
+    # 1. Interrupted stream (partial=True retains route) followed by failed before_model(None)
+    p_stream = TiergateAdkPlugin(
+        tier_models=_tier_models(),
+        enable_model_routing=True,
+        stage_tier_map={Stage.PLAN: Tier.FAST},
+        pricing_per_million_tokens=pricing,
+    )
+    ctx = _FakeCtx(state={"stage": Stage.PLAN}, invocation_id="inv-int")
+    p_stream.before_model_callback(ctx, _FakeLlmRequest())
+    p_stream.after_model_callback(ctx, _FakeLlmResponse(partial=True, text="{"))
+    inv_s = p_stream._invs["inv-int"]  # pyright: ignore[reportPrivateUsage]
+    assert (inv_s.routed_stage, inv_s.routed_tier) == (Stage.PLAN, Tier.FAST)
+
+    with pytest.raises(AdkCallbackError):
+        p_stream.before_model_callback(ctx, None)
+    assert (inv_s.routed_stage, inv_s.routed_tier) == (None, None)
+    assert len(p_stream.audit_events) == 1
+
+    p_stream.after_model_callback(ctx, end_resp)
+    trace_s = p_stream.stage_traces[-1]
+    assert trace_s.tier is Tier.BALANCED
+    assert trace_s.estimated_cost_usd == pytest.approx(18.0)
+
+    # 2. Unfinished non-partial attempt followed by failed new before_model_callback
+    #    (a) read-only llm_request, (b) unresolved stage, (c) strict overflow audit failure
+    for mode in ("readonly_req", "unresolved_stage", "overflow_strict_audit"):
+        flaky = _FlakySink(fail=False)
+        p_unf = TiergateAdkPlugin(
+            tier_models=_tier_models(),
+            enable_model_routing=True,
+            enable_context_budget=(mode == "overflow_strict_audit"),
+            stage_char_budgets=StageCharBudgets(triage=10, plan=2000, execute=10, verify=10)
+            if mode == "overflow_strict_audit"
+            else None,
+            stage_tier_map={Stage.PLAN: Tier.FAST},
+            pricing_per_million_tokens=pricing,
+            audit_sink=flaky if mode == "overflow_strict_audit" else None,
+            audit_fail_closed=True,
+        )
+        c_ok = _FakeCtx(state={"stage": Stage.PLAN}, invocation_id="inv-unf")
+        p_unf.before_model_callback(c_ok, _FakeLlmRequest(contents=["ok"]))
+        inv_u = p_unf._invs["inv-unf"]  # pyright: ignore[reportPrivateUsage]
+        assert (inv_u.routed_stage, inv_u.routed_tier) == (Stage.PLAN, Tier.FAST)
+
+        if mode == "readonly_req":
+            with pytest.raises(AdkCallbackError):
+                p_unf.before_model_callback(c_ok, _FrozenLlmRequest())
+        elif mode == "unresolved_stage":
+            c_bad = _FakeCtx(state={}, agent_name="mystery_agent", invocation_id="inv-unf")
+            with pytest.raises(AdkCallbackError):
+                p_unf.before_model_callback(c_bad, _FakeLlmRequest())
+        else:
+            flaky.fail = True
+            c_ovf = _FakeCtx(state={"stage": Stage.EXECUTE}, invocation_id="inv-unf")
+            ovf = p_unf.before_model_callback(c_ovf, _FakeLlmRequest(contents=["hello"]))
+            assert ovf is not None
+            assert inv_u.audit_failed_error == DETAIL_AUDIT_SINK_FAILED
+
+        assert (inv_u.routed_stage, inv_u.routed_tier) == (None, None)
+        p_unf.after_model_callback(c_ok, end_resp)
+        trace_u = p_unf.stage_traces[-1]
+        assert trace_u.tier is Tier.BALANCED
+        assert trace_u.estimated_cost_usd == pytest.approx(18.0)
+
+
+@pytest.mark.adk
+def test_m17_model_routing_writable_none_model_slot_pinned() -> None:
+    plugin = TiergateAdkPlugin(
+        tier_models=_tier_models(),
+        enable_model_routing=True,
+        stage_tier_map={Stage.PLAN: Tier.FAST},
+    )
+    ctx = _FakeCtx(state={"stage": Stage.PLAN}, invocation_id="inv-none-model")
+    req = _FakeLlmRequest(model=None)
+    assert req.model is None
+    assert plugin.before_model_callback(ctx, req) is None
+    assert req.model == "fast-m"
+    assert len(plugin.audit_events) == 1
+    assert plugin.audit_events[0].kind is AuditEventKind.MODEL_ROUTE
+    assert plugin.audit_events[0].model_id == "fast-m"
+    inv = plugin._invs["inv-none-model"]  # pyright: ignore[reportPrivateUsage]
+    assert inv.malformed_input_error is None
+    assert (inv.routed_stage, inv.routed_tier) == (Stage.PLAN, Tier.FAST)
