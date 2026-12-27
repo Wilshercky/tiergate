@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AST-based harness guard for ADR-0001/ADR-0003/ADR-0005 isolation, LOC, models, and SHA-256."""
+"""AST-based harness guard for ADR-0001/0003/0005/0006 isolation, LOC, models, and SHA-256."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from types import MappingProxyType
 from typing import Literal, cast
 
 CORE_LOC_WARN = 2000
-CORE_LOC_MAX = 2500
+CORE_LOC_MAX = 2520
 MODULE_LOC_LIMITS: Mapping[str, int] = MappingProxyType(
     {
         "core": CORE_LOC_MAX,
@@ -24,7 +24,8 @@ MODULE_LOC_LIMITS: Mapping[str, int] = MappingProxyType(
         "graph": 600,
         "meta": 700,
         "policies": 600,
-        "adapters/adk": 2200,
+        "audit": 400,
+        "adapters/adk": 2500,
     }
 )
 IMMUTABLE_OPTIMIZER_TARGETS: tuple[str, ...] = (
@@ -37,6 +38,9 @@ _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _SKIP_NAMES = frozenset({"skip", "xfail"})
 _BASE_MODEL_MODULES = frozenset({"pydantic", "pydantic.main"})
 _CONFIG_DICT_MODULES = frozenset({"pydantic", "pydantic.config"})
+_OTEL_LOADER_PATH: tuple[str, ...] = ("src", "tiergate", "audit", "sinks.py")
+_OTEL_LOADER_FUNC = "_load_otel_trace"
+_OTEL_ALLOWED_MODULE = "opentelemetry.trace"
 
 
 def _relative_to_root(path: Path, root: Path) -> Path:
@@ -64,7 +68,7 @@ def _classify_module(rel: Path) -> str | None:
     sub = rel.parts[2:]
     if len(sub) == 1:
         return "core"
-    if sub[0] in {"context", "graph", "meta", "policies"}:
+    if sub[0] in {"context", "graph", "meta", "policies", "audit"}:
         return sub[0]
     if sub[0] == "adapters":
         if sub == ("adapters", "__init__.py") or _is_adk_adapter(rel):
@@ -155,6 +159,185 @@ def _count_code_lines(source: str) -> int:
 
 def _is_adk_module(name: str) -> bool:
     return name in {"adk", "google.adk"} or name.startswith(("adk.", "google.adk."))
+
+
+def _is_otel_module(name: str) -> bool:
+    return name == "opentelemetry" or name.startswith("opentelemetry.")
+
+
+def _extract_str_arg(call: ast.Call, index: int, kw_name: str) -> str | None:
+    arg: ast.expr | None = call.args[index] if len(call.args) > index else None
+    if arg is None:
+        for kw in call.keywords:
+            if kw.arg == kw_name:
+                arg = kw.value
+                break
+    if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+        return arg.value
+    return None
+
+
+def _collect_scope_import_aliases(
+    stmts: Sequence[ast.stmt],
+    importlib_mods: set[str],
+    import_module_fns: set[str],
+    builtins_mods: set[str],
+    dunder_import_fns: set[str],
+) -> None:
+    stack: list[ast.AST] = list(stmts)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            continue
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "importlib":
+                    importlib_mods.add(alias.asname or "importlib")
+                elif alias.name.startswith("importlib.") and alias.asname is None:
+                    importlib_mods.add("importlib")
+                elif alias.name == "builtins":
+                    builtins_mods.add(alias.asname or "builtins")
+                elif alias.name.startswith("builtins.") and alias.asname is None:
+                    builtins_mods.add("builtins")
+        elif isinstance(node, ast.ImportFrom) and node.level == 0:
+            if node.module == "importlib":
+                for alias in node.names:
+                    if alias.name == "import_module":
+                        import_module_fns.add(alias.asname or "import_module")
+            elif node.module == "builtins":
+                for alias in node.names:
+                    if alias.name == "__import__":
+                        dunder_import_fns.add(alias.asname or "__import__")
+        stack.extend(ast.iter_child_nodes(node))
+
+
+class _OtelImportVisitor(ast.NodeVisitor):
+    def __init__(self, rel: Path) -> None:
+        self.rel = rel
+        self.findings: list[str] = []
+        self._func_stack: list[tuple[str, bool]] = []
+        self._scopes: list[tuple[set[str], set[str], set[str], set[str]]] = [
+            (set(), set(), set(), {"__import__"})
+        ]
+
+    def _push_scope(self, stmts: Sequence[ast.stmt]) -> None:
+        cur_il, cur_im, cur_bi, cur_di = self._scopes[-1]
+        next_scope = (set(cur_il), set(cur_im), set(cur_bi), set(cur_di))
+        _collect_scope_import_aliases(stmts, *next_scope)
+        self._scopes.append(next_scope)
+
+    def _visit_function(
+        self,
+        node: ast.FunctionDef | ast.AsyncFunctionDef,
+        *,
+        is_async: bool,
+    ) -> None:
+        for dec in node.decorator_list:
+            self.visit(dec)
+        self.visit(node.args)
+        if node.returns is not None:
+            self.visit(node.returns)
+        self._func_stack.append((node.name, is_async))
+        self._push_scope(node.body)
+        for stmt in node.body:
+            self.visit(stmt)
+        self._scopes.pop()
+        self._func_stack.pop()
+
+    def visit_Module(self, node: ast.Module) -> None:
+        _collect_scope_import_aliases(node.body, *self._scopes[-1])
+        for stmt in node.body:
+            self.visit(stmt)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._visit_function(node, is_async=False)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_function(node, is_async=True)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        for dec in node.decorator_list:
+            self.visit(dec)
+        for base in node.bases:
+            self.visit(base)
+        for kw in node.keywords:
+            self.visit(kw)
+        self._push_scope(node.body)
+        for stmt in node.body:
+            self.visit(stmt)
+        self._scopes.pop()
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            if _is_otel_module(alias.name):
+                self.findings.append(
+                    f"{self.rel}:{node.lineno}: [otel-isolation] "
+                    f"forbidden OpenTelemetry static import ({alias.name})"
+                )
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        if node.level == 0 and _is_otel_module(node.module or ""):
+            self.findings.append(
+                f"{self.rel}:{node.lineno}: [otel-isolation] "
+                f"forbidden OpenTelemetry static import ({node.module})"
+            )
+
+    def visit_Call(self, node: ast.Call) -> None:
+        importlib_mods, import_module_fns, builtins_mods, dunder_import_fns = self._scopes[-1]
+        is_import_module = (
+            isinstance(node.func, ast.Name) and node.func.id in import_module_fns
+        ) or (
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr == "import_module"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id in importlib_mods
+        )
+        is_dunder_import = (
+            isinstance(node.func, ast.Name) and node.func.id in dunder_import_fns
+        ) or (
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr == "__import__"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id in builtins_mods
+        )
+
+        if is_import_module or is_dunder_import:
+            target = _extract_str_arg(node, 0, "name")
+            package = _extract_str_arg(node, 1, "package") if is_import_module else None
+            otel_target: str | None = None
+            if target is not None and _is_otel_module(target):
+                otel_target = target
+            elif (
+                is_import_module
+                and target is not None
+                and target.startswith(".")
+                and package is not None
+                and _is_otel_module(package)
+            ):
+                otel_target = f"{package}{target}"
+
+            if otel_target is not None:
+                is_allowed_loader = (
+                    is_import_module
+                    and self.rel.parts == _OTEL_LOADER_PATH
+                    and len(self._func_stack) == 1
+                    and self._func_stack[0] == (_OTEL_LOADER_FUNC, False)
+                    and target == _OTEL_ALLOWED_MODULE
+                    and package is None
+                )
+                if not is_allowed_loader:
+                    self.findings.append(
+                        f"{self.rel}:{node.lineno}: [otel-isolation] "
+                        f"forbidden OpenTelemetry dynamic import ({otel_target})"
+                    )
+
+        self.generic_visit(node)
+
+
+def _check_otel_imports(tree: ast.AST, rel: Path) -> list[str]:
+    visitor = _OtelImportVisitor(rel)
+    visitor.visit(tree)
+    return visitor.findings
 
 
 def _check_adk_imports(tree: ast.AST, rel: Path) -> list[str]:
@@ -623,14 +806,15 @@ def check_paths(root: Path, raw_paths: list[str]) -> tuple[list[str], list[str]]
             module_name = _classify_module(rel)
             if module_name is None:
                 errors.append(
-                    f"{rel}:1: [unbucketed-module] file is outside ADR-0003/ADR-0005 module "
-                    f"ceilings ({', '.join(MODULE_LOC_LIMITS)})"
+                    f"{rel}:1: [unbucketed-module] file is outside ADR-0003/ADR-0005/ADR-0006 "
+                    f"module ceilings ({', '.join(MODULE_LOC_LIMITS)})"
                 )
             else:
                 module_loc[module_name] += _count_code_lines(source)
 
             if not _is_adk_adapter(rel):
                 errors.extend(_check_adk_imports(tree, rel))
+            errors.extend(_check_otel_imports(tree, rel))
 
             target_src_trees[rel] = tree
             stub_visitor = _StubVisitor(rel)

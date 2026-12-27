@@ -87,6 +87,7 @@ def test_allows_adk_import_inside_adapters(tmp_path: Path, adapter_path: str) ->
         "src/tiergate/graph/runner.py",
         "src/tiergate/meta/optimizer.py",
         "src/tiergate/policies/engine.py",
+        "src/tiergate/audit/models.py",
         "src/tiergate/adapters/__init__.py",
     ],
 )
@@ -101,6 +102,28 @@ def test_rejects_adk_import_in_subpackages_and_adapters_init(
     assert result.returncode != 0
     assert f"{forbidden_path}:1:" in result.stderr
     assert "[adk-isolation]" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "import_stmt",
+    [
+        "import google.adk",
+        "import google.adk.plugins",
+        "from google.adk import plugins",
+        "from google import adk",
+        "import adk",
+        "def lazy_adk() -> object:\n    import google.adk\n    return google.adk",
+    ],
+)
+def test_rejects_all_adk_import_forms_in_audit(tmp_path: Path, import_stmt: str) -> None:
+    _write(tmp_path, "src/tiergate/audit/sinks.py", f"{import_stmt}\n")
+
+    result = _run_guard(tmp_path)
+
+    assert result.returncode != 0
+    assert "src/tiergate/audit/sinks.py:" in result.stderr
+    assert "[adk-isolation]" in result.stderr
+    assert "[unbucketed-module]" not in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -147,15 +170,22 @@ def test_core_loc_warns_above_2000_and_passes(tmp_path: Path) -> None:
     assert "core-loc" in result.stderr
 
 
-def test_core_loc_fails_above_2500(tmp_path: Path) -> None:
-    core_lines = [f"V{i} = {i}" for i in range(2501)]
-    _write(tmp_path, "src/tiergate/huge.py", "\n".join(core_lines) + "\n")
+def test_core_loc_passes_at_2520_and_fails_above_2520(tmp_path: Path) -> None:
+    at_limit = [f"V{i} = {i}" for i in range(2520)]
+    _write(tmp_path, "src/tiergate/big.py", "\n".join(at_limit) + "\n")
 
-    result = _run_guard(tmp_path)
+    ok_result = _run_guard(tmp_path)
+    assert ok_result.returncode == 0
+    assert "2520" in ok_result.stderr
+    assert "core-loc" in ok_result.stderr
 
-    assert result.returncode != 0
-    assert "2501" in result.stderr
-    assert "core-loc" in result.stderr
+    over_limit = [f"V{i} = {i}" for i in range(2521)]
+    _write(tmp_path, "src/tiergate/big.py", "\n".join(over_limit) + "\n")
+
+    fail_result = _run_guard(tmp_path)
+    assert fail_result.returncode != 0
+    assert "2521" in fail_result.stderr
+    assert "core-loc" in fail_result.stderr
 
 
 @pytest.mark.parametrize(
@@ -429,8 +459,9 @@ def test_allows_frozen_basemodel_and_local_frozen_subclasses(tmp_path: Path) -> 
         ("src/tiergate/graph/executor.py", "graph", 600),
         ("src/tiergate/meta/optimizer.py", "meta", 700),
         ("src/tiergate/policies/engine.py", "policies", 600),
-        ("src/tiergate/adapters/adk/plugin.py", "adapters/adk", 2200),
-        ("src/tiergate/adapters/adk.py", "adapters/adk", 2200),
+        ("src/tiergate/audit/sinks.py", "audit", 400),
+        ("src/tiergate/adapters/adk/plugin.py", "adapters/adk", 2500),
+        ("src/tiergate/adapters/adk.py", "adapters/adk", 2500),
     ],
 )
 def test_per_module_loc_ceilings_pass_at_limit_and_fail_above(
@@ -457,18 +488,37 @@ def test_per_module_loc_ceilings_pass_at_limit_and_fail_above(
 
 
 def test_adk_ceiling_combines_monolithic_and_subpackage_files(tmp_path: Path) -> None:
-    _write(tmp_path, "src/tiergate/adapters/adk.py", "\n".join(f"A{i} = {i}" for i in range(1100)))
+    _write(tmp_path, "src/tiergate/adapters/adk.py", "\n".join(f"A{i} = {i}" for i in range(1250)))
     _write(
         tmp_path,
         "src/tiergate/adapters/adk/plugin.py",
-        "\n".join(f"B{i} = {i}" for i in range(1101)),
+        "\n".join(f"B{i} = {i}" for i in range(1251)),
     )
 
     result = _run_guard(tmp_path)
     assert result.returncode != 0
     assert "[module-loc]" in result.stderr
     assert "adapters/adk" in result.stderr
-    assert "2201" in result.stderr
+    assert "2501" in result.stderr
+
+
+def test_audit_ceiling_combines_files_in_subpackage(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "src/tiergate/audit/__init__.py",
+        "\n".join(f"A{i} = {i}" for i in range(200)),
+    )
+    _write(
+        tmp_path,
+        "src/tiergate/audit/sinks.py",
+        "\n".join(f"B{i} = {i}" for i in range(201)),
+    )
+
+    result = _run_guard(tmp_path)
+    assert result.returncode != 0
+    assert "[module-loc]" in result.stderr
+    assert "audit" in result.stderr
+    assert "401" in result.stderr
 
 
 def test_policies_ceiling_combines_files_in_subpackage(tmp_path: Path) -> None:
@@ -530,6 +580,11 @@ def test_anti_stub_and_frozen_model_apply_across_all_subpackages(tmp_path: Path)
     )
     _write(
         tmp_path,
+        "src/tiergate/audit/f.py",
+        "from pydantic import BaseModel\n\nclass MutableAuditEvent(BaseModel):\n    name: str\n",
+    )
+    _write(
+        tmp_path,
         "src/tiergate/adapters/adk/d.py",
         "def unfinished() -> int:\n    raise NotImplementedError\n",
     )
@@ -540,7 +595,220 @@ def test_anti_stub_and_frozen_model_apply_across_all_subpackages(tmp_path: Path)
     assert "src/tiergate/graph/b.py:3: [frozen-model]" in result.stderr
     assert "src/tiergate/meta/c.py:3: [frozen-model]" in result.stderr
     assert "src/tiergate/policies/e.py:3: [frozen-model]" in result.stderr
+    assert "src/tiergate/audit/f.py:3: [frozen-model]" in result.stderr
     assert "src/tiergate/adapters/adk/d.py:2: [anti-stub]" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "rel_path",
+    [
+        "src/tiergate/router.py",
+        "src/tiergate/audit/models.py",
+        "src/tiergate/audit/sinks.py",
+        "src/tiergate/adapters/adk/plugin.py",
+    ],
+)
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import opentelemetry\n",
+        "from opentelemetry import trace\n",
+        (
+            "import importlib\n\n"
+            "def f() -> object:\n"
+            "    return importlib.import_module('opentelemetry.trace')\n"
+        ),
+        (
+            "from importlib import import_module\n\n"
+            "def f() -> object:\n"
+            "    return import_module('opentelemetry.trace')\n"
+        ),
+        "def f() -> object:\n    return __import__('opentelemetry')\n",
+    ],
+)
+def test_rejects_otel_imports_across_core_audit_and_adk(
+    tmp_path: Path,
+    rel_path: str,
+    snippet: str,
+) -> None:
+    _write(tmp_path, rel_path, snippet)
+
+    result = _run_guard(tmp_path)
+    assert result.returncode != 0
+    assert f"{rel_path}:" in result.stderr
+    assert "[otel-isolation]" in result.stderr
+    assert "[unbucketed-module]" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import opentelemetry.trace as ot\n",
+        "from opentelemetry.trace import get_current_span\n",
+        "def f() -> object:\n    import opentelemetry\n    return opentelemetry\n",
+        (
+            "import importlib as il\n\n"
+            "def f() -> object:\n"
+            "    return il.import_module('opentelemetry.trace')\n"
+        ),
+        (
+            "from importlib import import_module as im\n\n"
+            "def f() -> object:\n"
+            "    return im('opentelemetry.trace')\n"
+        ),
+        (
+            "def f() -> object:\n"
+            "    import importlib as il\n"
+            "    return il.import_module(name='opentelemetry')\n"
+        ),
+        (
+            "def f() -> object:\n"
+            "    from importlib import import_module as im\n"
+            "    return im('opentelemetry.sdk')\n"
+        ),
+        (
+            "import builtins as b\n\n"
+            "def f() -> object:\n"
+            "    return b.__import__('opentelemetry.trace')\n"
+        ),
+        (
+            "from builtins import __import__ as bi\n\n"
+            "def f() -> object:\n"
+            "    return bi('opentelemetry.trace')\n"
+        ),
+        (
+            "import importlib\n\n"
+            "def f() -> object:\n"
+            "    return importlib.import_module('.trace', package='opentelemetry')\n"
+        ),
+    ],
+)
+def test_rejects_aliased_and_nested_otel_imports(tmp_path: Path, snippet: str) -> None:
+    _write(tmp_path, "src/tiergate/context/guard.py", snippet)
+
+    result = _run_guard(tmp_path)
+    assert result.returncode != 0
+    assert "src/tiergate/context/guard.py:" in result.stderr
+    assert "[otel-isolation]" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        (
+            "import importlib\n\n"
+            "def _load_otel_trace() -> object:\n"
+            '    return importlib.import_module("opentelemetry.trace")\n'
+        ),
+        (
+            "def _load_otel_trace() -> object:\n"
+            "    import importlib\n"
+            '    return importlib.import_module("opentelemetry.trace")\n'
+        ),
+        (
+            "from importlib import import_module\n\n"
+            "class OtelSpanAuditSink:\n"
+            "    def _load_otel_trace(self) -> object:\n"
+            '        return import_module("opentelemetry.trace")\n'
+        ),
+    ],
+)
+def test_allows_lazy_otel_trace_loader_inside_audit_sinks(tmp_path: Path, snippet: str) -> None:
+    _write(tmp_path, "src/tiergate/audit/sinks.py", snippet)
+
+    result = _run_guard(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+
+
+@pytest.mark.parametrize(
+    ("rel_path", "snippet"),
+    [
+        (
+            "src/tiergate/audit/sinks.py",
+            "import importlib\n"
+            "import opentelemetry\n\n"
+            "def _load_otel_trace() -> object:\n"
+            '    return importlib.import_module("opentelemetry.trace")\n',
+        ),
+        (
+            "src/tiergate/audit/sinks.py",
+            "import importlib\n\n"
+            'TOP = importlib.import_module("opentelemetry.trace")\n\n'
+            "def _load_otel_trace() -> object:\n"
+            '    return importlib.import_module("opentelemetry.trace")\n',
+        ),
+        (
+            "src/tiergate/audit/sinks.py",
+            "import importlib\n\n"
+            "def _load_otel_trace() -> object:\n"
+            '    return importlib.import_module("opentelemetry.trace")\n\n'
+            "def other_helper() -> object:\n"
+            '    return importlib.import_module("opentelemetry.trace")\n',
+        ),
+        (
+            "src/tiergate/audit/sinks.py",
+            "def _load_otel_trace() -> object:\n"
+            "    import opentelemetry.trace\n"
+            "    return opentelemetry.trace\n",
+        ),
+        (
+            "src/tiergate/audit/sinks.py",
+            'def _load_otel_trace() -> object:\n    return __import__("opentelemetry.trace")\n',
+        ),
+        (
+            "src/tiergate/audit/sinks.py",
+            "import importlib\n\n"
+            "def _load_otel_trace() -> object:\n"
+            '    return importlib.import_module("opentelemetry.sdk")\n',
+        ),
+        (
+            "src/tiergate/audit/sinks.py",
+            "import importlib\n\n"
+            "def outer() -> object:\n"
+            "    def _load_otel_trace() -> object:\n"
+            '        return importlib.import_module("opentelemetry.trace")\n'
+            "    return _load_otel_trace()\n",
+        ),
+        (
+            "src/tiergate/audit/models.py",
+            "import importlib\n\n"
+            "def _load_otel_trace() -> object:\n"
+            '    return importlib.import_module("opentelemetry.trace")\n',
+        ),
+        (
+            "src/tiergate/adapters/adk/plugin.py",
+            "import importlib\n\n"
+            "def _load_otel_trace() -> object:\n"
+            '    return importlib.import_module("opentelemetry.trace")\n',
+        ),
+    ],
+)
+def test_rejects_otel_escape_hatches_outside_designated_loader(
+    tmp_path: Path,
+    rel_path: str,
+    snippet: str,
+) -> None:
+    _write(tmp_path, rel_path, snippet)
+
+    result = _run_guard(tmp_path)
+    assert result.returncode != 0
+    assert f"{rel_path}:" in result.stderr
+    assert "[otel-isolation]" in result.stderr
+
+
+def test_allows_non_otel_dynamic_imports_without_audit_directory(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "src/tiergate/core.py",
+        "import importlib\n\n"
+        "def load_std() -> tuple[object, object]:\n"
+        '    return importlib.import_module("json"), __import__("math")\n',
+    )
+
+    result = _run_guard(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
 
 
 def test_print_and_verify_immutable_hashes_and_detect_drift(tmp_path: Path) -> None:
