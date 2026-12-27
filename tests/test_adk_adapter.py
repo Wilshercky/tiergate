@@ -810,7 +810,8 @@ def test_stale_balanced_tier_verify_escalation_and_post_verify_tool_invalidation
     assert plugin.stage_traces[-1].tier is Tier.FRONTIER
     assert plugin.stage_traces[-1].model_id == "adk-frontier-slot"
 
-    # A tool call proposed AFTER Verify must be denied AND invalidate verified=True
+    # A tool call proposed AFTER Verify must be denied, invalidate verified=True, and stay out of
+    # inv.pending so after_run() preserves [Stage.PLAN, Stage.VERIFY] without a trailing EXECUTE
     post_verify = plugin.before_tool_callback(
         "get_service_status",
         {"service_id": "checkout-api"},
@@ -820,6 +821,7 @@ def test_stale_balanced_tier_verify_escalation_and_post_verify_tool_invalidation
     assert post_verify["verdict"] == "deny"
 
     summary = plugin.after_run()
+    assert [s.stage for s in summary.trace.stages] == [Stage.PLAN, Stage.VERIFY]
     assert summary.verify is not None
     assert summary.verify.verified is False
     assert summary.verify.escalated_to_frontier is True

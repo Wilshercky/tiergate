@@ -11,7 +11,7 @@ import types
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from pydantic import BaseModel, ConfigDict
@@ -34,6 +34,8 @@ from tiergate.adapters.adk import (
     TiergateAdkPlugin,
     before_tool_callback,
 )
+from tiergate.adapters.adk.hitl import PendingConfirmation
+from tiergate.audit import parse_strict_utc_iso
 from tiergate.context import (
     ContextFact,
     ContextSource,
@@ -425,8 +427,12 @@ def test_custom_mode_context_guard_clash_and_overflow_gate_before_hitl() -> None
     # REQUIRE_APPROVAL all fail closed to DENY + CONFLICTING_ARGUMENTS BEFORE Turn-2 HITL,
     # even when a genuine Turn-1 pending SHA-256 digest exists for fc_id.
     credit_args = {"account_id": "acct-1", "amount": "10.00"}
-    clash_plugin._pending_confirmations["fc-clash-1"] = _expected_sha(  # pyright: ignore[reportPrivateUsage]
-        "issue_credit", {"account_id": "acct-1", "amount": "10.00", "note": "standard"}
+    clash_plugin._pending_confirmations["fc-clash-1"] = PendingConfirmation(  # pyright: ignore[reportPrivateUsage]
+        call_sha256=_expected_sha(
+            "issue_credit", {"account_id": "acct-1", "amount": "10.00", "note": "standard"}
+        ),
+        issued_at_us=1_700_000_000_000_000,
+        issued_at_utc="2023-11-14T22:13:20.000000+00:00",
     )
     for tname, targs in (
         ("issue_credit", credit_args),
@@ -445,8 +451,12 @@ def test_custom_mode_context_guard_clash_and_overflow_gate_before_hitl() -> None
         enable_context_budget=True,
         stage_char_budgets=StageCharBudgets(triage=10, plan=10, execute=10, verify=10),
     )
-    ovf_plugin._pending_confirmations["fc-ovf-1"] = _expected_sha(  # pyright: ignore[reportPrivateUsage]
-        "issue_credit", {"account_id": "acct-1", "amount": "10.00", "note": "standard"}
+    ovf_plugin._pending_confirmations["fc-ovf-1"] = PendingConfirmation(  # pyright: ignore[reportPrivateUsage]
+        call_sha256=_expected_sha(
+            "issue_credit", {"account_id": "acct-1", "amount": "10.00", "note": "standard"}
+        ),
+        issued_at_us=1_700_000_000_000_000,
+        issued_at_utc="2023-11-14T22:13:20.000000+00:00",
     )
     octx = _FakeToolContext(
         state={},
@@ -686,18 +696,26 @@ def test_hitl_turn1_pause_degradation_and_exception_fail_closed() -> None:
     assert res_err["reason_code"] == "internal_error"
     assert "fc-err" not in plugin._pending_confirmations  # pyright: ignore[reportPrivateUsage]
 
-    # 3. Successful Turn-1 request stores SHA-256 and returns approval_required
+    # 3. Successful Turn-1 request stores PendingConfirmation and returns approval_required
     ok_ctx = _FakeToolContext(function_call_id="fc-ok-1", invocation_id="inv-t1")
     res_ok = plugin.before_tool_callback("issue_credit", args, tool_context=ok_ctx)
     assert res_ok is not None
     assert res_ok["status"] == "approval_required"
     assert len(ok_ctx.requests) == 1
-    assert ok_ctx.requests[0][1] == {"tiergate_call_sha256": exp_sha}
-    assert plugin._pending_confirmations["fc-ok-1"] == exp_sha  # pyright: ignore[reportPrivateUsage]
+    req_payload = ok_ctx.requests[0][1]
+    assert isinstance(req_payload, Mapping)
+    req_map = cast(Mapping[object, object], req_payload)
+    assert set(req_map.keys()) == {"tiergate_call_sha256", "tiergate_issued_at_utc"}
+    assert req_map["tiergate_call_sha256"] == exp_sha
+    assert parse_strict_utc_iso(req_map["tiergate_issued_at_utc"]) is not None
+    pend = plugin._pending_confirmations["fc-ok-1"]  # pyright: ignore[reportPrivateUsage]
+    assert isinstance(pend, PendingConfirmation)
+    assert pend.call_sha256 == exp_sha
+    assert pend.issued_at_utc == req_map["tiergate_issued_at_utc"]
 
     # after_run retains _pending_confirmations for Turn-2 resume
     plugin.after_run(ok_ctx)
-    assert plugin._pending_confirmations["fc-ok-1"] == exp_sha  # pyright: ignore[reportPrivateUsage]
+    assert plugin._pending_confirmations["fc-ok-1"] == pend  # pyright: ignore[reportPrivateUsage]
 
 
 @pytest.mark.adk

@@ -41,7 +41,7 @@ _WORKED_MODULE_LOCS: dict[str, int] = {
     "meta": 686,
     "policies": 537,
     "audit": 397,
-    "adapters/adk": 2138,
+    "adapters/adk": 2498,
 }
 _WORKED_MODULE_LIMITS: dict[str, int] = {
     "core": 2520,
@@ -562,8 +562,8 @@ def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> 
             "| `audit` | `src/tiergate/audit/` | 398 | 400 |",
         ),
         (
-            "| `adapters/adk` | `src/tiergate/adapters/` | 2,138 | 2,500 |",
-            "| `adapters/adk` | `src/tiergate/adapters/` | 2,139 | 2,500 |",
+            "| `adapters/adk` | `src/tiergate/adapters/` | 2,498 | 2,500 |",
+            "| `adapters/adk` | `src/tiergate/adapters/` | 2,499 | 2,500 |",
         ),
         ("- **`Harness Candidate`**:", "- **`Renamed Candidate`**:"),
         ("fast=gemini-3.5-flash-lite", "fast=gemini-wrong-fast"),
