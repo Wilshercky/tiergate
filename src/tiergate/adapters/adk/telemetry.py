@@ -6,12 +6,14 @@ import json
 import math
 import time
 from collections.abc import Mapping, Sequence
+from datetime import timedelta
 from types import MappingProxyType
 from typing import Any, cast
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from tiergate import models as m
+from tiergate.audit import AuditEvent
 from tiergate.context import models as cm
 
 UNSET = object()
@@ -52,6 +54,7 @@ class AdkRunSummary(BaseModel):
     executed_tool_calls: tuple[m.ToolCall, ...] = ()
     verify: VerifySummary | None = None
     context_guard: cm.ContextGuardResult | None = None
+    audit_events: tuple[AuditEvent, ...] = ()
 
     def canonical_json(self) -> str:
         return self.trace.canonical_json()
@@ -293,6 +296,35 @@ def normalize_stage_defaults(
     return default_stage, MappingProxyType(norm)
 
 
+def normalize_stage_tier_map(stm: Mapping[m.Stage, m.Tier] | None) -> Mapping[m.Stage, m.Tier]:
+    if stm is None:
+        return MappingProxyType({})
+    if not isinstance(stm, Mapping):  # pyright: ignore[reportUnnecessaryIsInstance]
+        raise AdkCallbackError(f"stage_tier_map must be Mapping, got {type(stm)}")
+    if not all(
+        isinstance(k, m.Stage) and isinstance(v, m.Tier)
+        for k, v in cast(Mapping[object, object], stm).items()
+    ):
+        raise AdkCallbackError("stage_tier_map keys must be Stage and values must be Tier")
+    return MappingProxyType(dict(stm))
+
+
+def normalize_hitl_ttl(raw: object) -> tuple[float | None, int | None]:
+    if raw is None:
+        return None, None
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise AdkCallbackError("hitl_confirmation_ttl_seconds must be a finite positive number")
+    try:
+        val = float(raw)
+        if not math.isfinite(val) or val <= 0.0:
+            raise ValueError("must be finite and > 0")
+        ttl_us = round(val * 1_000_000)
+        timedelta(microseconds=ttl_us)
+    except (OverflowError, TypeError, ValueError) as exc:
+        raise AdkCallbackError("hitl_confirmation_ttl_seconds out of range") from exc
+    return val, ttl_us
+
+
 def _parse_stage(raw: object) -> m.Stage | None:
     if isinstance(raw, m.Stage):
         return raw
@@ -307,6 +339,7 @@ def resolve_stage_and_tier(
     default_stage: m.Stage | None = None,
     agent_stage_map: Mapping[str, m.Stage] | None = None,
     fallback_stage: m.Stage | None = None,
+    stage_tier_map: Mapping[m.Stage, m.Tier] | None = None,
 ) -> tuple[m.Stage, m.Tier]:
     rs = st.get("stage") if st.contains("stage") else get_opt(ctx, "stage")
     if st.contains("stage") or rs is not None:
@@ -324,7 +357,12 @@ def resolve_stage_and_tier(
             raise AdkCallbackError(f"Cannot resolve valid Stage ({rs!r})")
     rt = st.get("tier") if st.contains("tier") else get_opt(ctx, "tier")
     if rt is None or isinstance(rt, m.Tier):
-        t = _TIERS.get(stage, m.Tier.BALANCED) if rt is None else rt
+        default_t = (
+            stage_tier_map[stage]
+            if stage_tier_map and stage in stage_tier_map
+            else _TIERS.get(stage, m.Tier.BALANCED)
+        )
+        t = default_t if rt is None else rt
     elif isinstance(rt, str):
         try:
             t = m.Tier(rt.strip().lower())
