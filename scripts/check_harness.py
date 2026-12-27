@@ -216,6 +216,7 @@ class _OtelImportVisitor(ast.NodeVisitor):
         self.rel = rel
         self.findings: list[str] = []
         self._scope_stack: list[tuple[str, str]] = []
+        self._allowed_loader_calls = 0
         self._scopes: list[tuple[set[str], set[str], set[str], set[str]]] = [
             (set(), set(), set(), {"__import__"})
         ]
@@ -226,12 +227,26 @@ class _OtelImportVisitor(ast.NodeVisitor):
         _collect_scope_import_aliases(stmts, *next_scope)
         self._scopes.append(next_scope)
 
+    def _is_designated_loader(self, node: ast.FunctionDef) -> bool:
+        a = node.args
+        has_params = any((a.posonlyargs, a.args, a.vararg, a.kwonlyargs, a.kwarg))
+        return (
+            self.rel.parts == _OTEL_LOADER_PATH
+            and not self._scope_stack
+            and node.name == _OTEL_LOADER_FUNC
+            and not has_params
+            and not node.type_params
+        )
+
     def _visit_function(
         self,
         node: ast.FunctionDef | ast.AsyncFunctionDef,
         *,
         scope_kind: str,
     ) -> None:
+        is_loader = isinstance(node, ast.FunctionDef) and self._is_designated_loader(node)
+        if not is_loader:
+            self._scope_stack.append((scope_kind, node.name))
         for dec in node.decorator_list:
             self.visit(dec)
         for tp in node.type_params:
@@ -239,7 +254,8 @@ class _OtelImportVisitor(ast.NodeVisitor):
         self.visit(node.args)
         if node.returns is not None:
             self.visit(node.returns)
-        self._scope_stack.append((scope_kind, node.name))
+        if is_loader:
+            self._scope_stack.append(("loader", node.name))
         self._push_scope(node.body)
         for stmt in node.body:
             self.visit(stmt)
@@ -258,6 +274,7 @@ class _OtelImportVisitor(ast.NodeVisitor):
         self._visit_function(node, scope_kind="async_func")
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._scope_stack.append(("class", node.name))
         for dec in node.decorator_list:
             self.visit(dec)
         for tp in node.type_params:
@@ -266,25 +283,34 @@ class _OtelImportVisitor(ast.NodeVisitor):
             self.visit(base)
         for kw in node.keywords:
             self.visit(kw)
-        self._scope_stack.append(("class", node.name))
         self._push_scope(node.body)
         for stmt in node.body:
             self.visit(stmt)
         self._scopes.pop()
         self._scope_stack.pop()
 
-    def visit_Lambda(self, node: ast.Lambda) -> None:
-        self._scope_stack.append(("lambda", "<lambda>"))
-        self.visit(node.args)
-        self.visit(node.body)
+    def _visit_nested_expr_scope(self, node: ast.AST, kind: str, name: str) -> None:
+        self._scope_stack.append((kind, name))
+        self.generic_visit(node)
         self._scope_stack.pop()
 
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        self._visit_nested_expr_scope(node, "lambda", "<lambda>")
+
     def visit_TypeAlias(self, node: ast.TypeAlias) -> None:
-        self._scope_stack.append(("type_alias", node.name.id))
-        for tp in node.type_params:
-            self.visit(tp)
-        self.visit(node.value)
-        self._scope_stack.pop()
+        self._visit_nested_expr_scope(node, "type_alias", node.name.id)
+
+    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
+        self._visit_nested_expr_scope(node, "genexp", "<genexp>")
+
+    def visit_ListComp(self, node: ast.ListComp) -> None:
+        self._visit_nested_expr_scope(node, "listcomp", "<listcomp>")
+
+    def visit_SetComp(self, node: ast.SetComp) -> None:
+        self._visit_nested_expr_scope(node, "setcomp", "<setcomp>")
+
+    def visit_DictComp(self, node: ast.DictComp) -> None:
+        self._visit_nested_expr_scope(node, "dictcomp", "<dictcomp>")
 
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
@@ -339,11 +365,18 @@ class _OtelImportVisitor(ast.NodeVisitor):
                 is_allowed_loader = (
                     is_import_module
                     and self.rel.parts == _OTEL_LOADER_PATH
-                    and self._scope_stack == [("func", _OTEL_LOADER_FUNC)]
+                    and self._scope_stack == [("loader", _OTEL_LOADER_FUNC)]
                     and target == _OTEL_ALLOWED_MODULE
                     and package is None
                 )
-                if not is_allowed_loader:
+                if is_allowed_loader:
+                    self._allowed_loader_calls += 1
+                    if self._allowed_loader_calls > 1:
+                        self.findings.append(
+                            f"{self.rel}:{node.lineno}: [otel-isolation] "
+                            f"duplicate OpenTelemetry dynamic import ({otel_target})"
+                        )
+                else:
                     self.findings.append(
                         f"{self.rel}:{node.lineno}: [otel-isolation] "
                         f"forbidden OpenTelemetry dynamic import ({otel_target})"

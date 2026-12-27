@@ -11,6 +11,7 @@ from typing import cast
 from tiergate.audit.models import REASON_CODE_DEFAULT_DETAILS
 from tiergate.models import JsonValue, PolicyReasonCode
 
+MAX_JSON_DEPTH = 64
 SENSITIVE_KEY_SUBSTRINGS: tuple[str, ...] = (
     "password",
     "secret",
@@ -30,54 +31,56 @@ def _truncate(text: str, max_chars: int) -> str:
     return text if len(text) <= max_chars else f"{text[: max_chars - 3]}..."
 
 
-def freeze_json_value(value: object) -> JsonValue:
-    """Recursively freeze a JSON-mode value into immutable containers."""
-    if value is None or isinstance(value, (bool, str, int)):
+def _walk(value: object, limit: int | None, depth: int, seen: set[int]) -> JsonValue:
+    if value is None or isinstance(value, (bool, int)):
         return value
+    if isinstance(value, str):
+        return _truncate(value, limit) if limit is not None else value
     if isinstance(value, float):
         if math.isfinite(value):
             return value
         raise ValueError("Non-finite float values (NaN, inf, -inf) are not allowed")
-    if isinstance(value, Mapping):
-        return freeze_json_mapping(cast(Mapping[str, object], value))
-    if isinstance(value, (list, tuple)):
-        return tuple(freeze_json_value(x) for x in cast(list[object] | tuple[object, ...], value))
-    raise ValueError(f"Unsupported JSON value type: {type(value).__name__}")
+    if not isinstance(value, (Mapping, list, tuple)):
+        raise ValueError(f"Unsupported JSON value type: {type(value).__name__}")
+    if depth > MAX_JSON_DEPTH:
+        raise ValueError(f"JSON nesting depth exceeds maximum ({MAX_JSON_DEPTH})")
+    oid = id(cast(object, value))
+    if oid in seen:
+        raise ValueError("Cyclic JSON container detected")
+    seen.add(oid)
+    try:
+        if isinstance(value, Mapping):
+            out: dict[str, JsonValue] = {}
+            for k, v in cast(Mapping[object, object], value).items():
+                if not isinstance(k, str):
+                    raise ValueError(f"JSON object keys must be str, got {type(k).__name__}")
+                mask = limit is not None and any(s in k.lower() for s in SENSITIVE_KEY_SUBSTRINGS)
+                out[k] = "[REDACTED]" if mask else _walk(v, limit, depth + 1, seen)
+            return MappingProxyType(out)
+        return tuple(
+            _walk(x, limit, depth + 1, seen) for x in cast(list[object] | tuple[object, ...], value)
+        )
+    finally:
+        seen.remove(oid)
+
+
+def freeze_json_value(value: object) -> JsonValue:
+    """Recursively freeze a JSON-mode value into immutable containers."""
+    return _walk(value, None, 0, set())
 
 
 def freeze_json_mapping(value: Mapping[str, object]) -> Mapping[str, JsonValue]:
     """Recursively freeze a JSON object mapping into read-only MappingProxyType."""
-    raw = cast(object, value)
-    if not isinstance(raw, Mapping):
-        raise ValueError(f"Expected a JSON object mapping, got {type(raw).__name__}")
-    out: dict[str, JsonValue] = {}
-    for k, v in cast(Mapping[object, object], raw).items():
-        if not isinstance(k, str):
-            raise ValueError(f"JSON object keys must be str, got {type(k).__name__}")
-        out[k] = freeze_json_value(v)
-    return MappingProxyType(out)
-
-
-def _redact_entry(key: str, val: JsonValue, limit: int) -> JsonValue:
-    low = key.lower()
-    if any(sub in low for sub in SENSITIVE_KEY_SUBSTRINGS):
-        return "[REDACTED]"
-    return redact_json_value(val, max_str_len=limit)
+    if not isinstance(cast(object, value), Mapping):
+        raise ValueError(f"Expected a JSON object mapping, got {type(value).__name__}")
+    return cast(Mapping[str, JsonValue], _walk(value, None, 0, set()))
 
 
 def redact_json_value(value: JsonValue, *, max_str_len: int = 120) -> JsonValue:
     """Recursively mask sensitive mapping keys and cap individual string values."""
     if max_str_len < 4:
         raise ValueError("max_str_len must be at least 4")
-    if isinstance(value, str):
-        return _truncate(value, max_str_len)
-    if isinstance(value, Mapping):
-        return MappingProxyType({k: _redact_entry(k, v, max_str_len) for k, v in value.items()})
-    if isinstance(value, (list, tuple)):
-        return tuple(redact_json_value(x, max_str_len=max_str_len) for x in value)
-    if isinstance(value, float) and not math.isfinite(value):
-        raise ValueError("Non-finite float values (NaN, inf, -inf) are not allowed")
-    return value
+    return _walk(value, max_str_len, 0, set())
 
 
 def _thaw(value: JsonValue) -> object:
@@ -91,6 +94,8 @@ def _dump(value: JsonValue) -> str:
 
 
 def _format_sig(tool_name: str, args: Mapping[str, JsonValue]) -> str:
+    if not isinstance(cast(object, args), Mapping):
+        raise ValueError(f"Expected a JSON object mapping, got {type(args).__name__}")
     red = cast(Mapping[str, JsonValue], redact_json_value(args))
     return f"{tool_name}({', '.join(f'{k}={_dump(red[k])}' for k in sorted(red))})"
 
@@ -110,10 +115,10 @@ def _format_ttl_suffix(ttl_seconds: float | None) -> str:
         raise ValueError("ttl_seconds must be a positive finite number or None")
     try:
         ttl = float(raw)
+        if not math.isfinite(ttl) or ttl <= 0.0:
+            raise ValueError("ttl_seconds must be a positive finite number")
     except OverflowError as exc:
         raise ValueError("ttl_seconds out of float range") from exc
-    if not math.isfinite(ttl) or ttl <= 0.0:
-        raise ValueError("ttl_seconds must be a positive finite number")
     return f" [expires in {int(ttl)}s]" if ttl.is_integer() else f" [expires in {ttl:g}s]"
 
 

@@ -10,7 +10,7 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
-from types import MappingProxyType, SimpleNamespace
+from types import MappingProxyType
 from typing import cast
 
 import pytest
@@ -27,6 +27,7 @@ from tiergate.audit import (
     DETAIL_MODEL_ROUTE_ESCALATED,
     DETAIL_TOOL_QUARANTINE,
     FALLBACK_TIMESTAMP_UTC,
+    MAX_JSON_DEPTH,
     REASON_CODE_DEFAULT_DETAILS,
     SENSITIVE_KEY_SUBSTRINGS,
     AuditEvent,
@@ -45,7 +46,6 @@ from tiergate.audit import (
     redact_json_value,
     validate_audit_sink,
 )
-from tiergate.audit import sinks as audit_sinks
 from tiergate.models import JsonValue, PolicyGateVerdict, PolicyReasonCode, Stage, Tier
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -432,6 +432,51 @@ def test_readback_summary_hitl_hint_formatting_and_deep_freeze() -> None:
         freeze_json_mapping({1: "v"})  # type: ignore[dict-item]
 
 
+def test_redaction_and_freezing_bound_depth_cycles_shared_dags_and_keys() -> None:
+    assert MAX_JSON_DEPTH == 64
+
+    deep: dict[str, object] = {"n": 0}
+    for _ in range(600):
+        deep = {"n": [deep]}
+
+    cycle_dict: dict[str, object] = {}
+    cycle_dict["self"] = cycle_dict
+
+    cycle_list: list[object] = []
+    cycle_list.append(cycle_list)
+    cycle_list_map: dict[str, object] = {"items": cycle_list}
+
+    for payload in (deep, cycle_dict, cycle_list_map):
+        with pytest.raises(ValueError, match=r"depth|Cyclic"):
+            freeze_json_mapping(payload)
+        with pytest.raises(ValueError, match=r"depth|Cyclic"):
+            redact_json_value(cast(JsonValue, payload))
+        with pytest.raises(ValueError, match=r"depth|Cyclic"):
+            format_readback_summary("op", cast(dict[str, JsonValue], payload))
+
+    with pytest.raises(ValueError, match="Cyclic"):
+        redact_json_value(cast(JsonValue, cycle_list))
+
+    bad_key: dict[object, object] = {1: "x"}
+    with pytest.raises(ValueError, match="JSON object keys must be str"):
+        freeze_json_mapping(cast(dict[str, object], bad_key))
+    with pytest.raises(ValueError, match="JSON object keys must be str"):
+        redact_json_value(cast(JsonValue, bad_key))
+    with pytest.raises(ValueError, match="JSON object keys must be str"):
+        format_readback_summary("op", cast(dict[str, JsonValue], bad_key))
+
+    shared: dict[str, object] = {"api_key": "demo-val", "label": "ok"}
+    dag: dict[str, object] = {"a": shared, "b": shared, "items": [shared, shared]}
+    frozen_dag = freeze_json_mapping(dag)
+    assert frozen_dag["a"] == frozen_dag["b"]
+    redacted_dag = cast(MappingProxyType[str, JsonValue], redact_json_value(frozen_dag))
+    assert cast(MappingProxyType[str, JsonValue], redacted_dag["a"])["api_key"] == "[REDACTED]"
+    assert cast(MappingProxyType[str, JsonValue], redacted_dag["b"])["label"] == "ok"
+    summary = format_readback_summary("op", frozen_dag)
+    assert 'api_key":"[REDACTED]"' in summary
+    assert 'label":"ok"' in summary
+
+
 def test_in_memory_sink_and_validate_audit_sink() -> None:
     sink = InMemoryAuditSink()
     assert isinstance(sink, AuditSink)
@@ -495,6 +540,19 @@ def test_jsonl_audit_sink_perms_append_close_textio_and_threads(tmp_path: Path) 
     with pytest.raises(TypeError):
         JsonlAuditSink(123)  # type: ignore[arg-type]
 
+    class _ShortWriteStream(io.StringIO):
+        def write(self, s: str) -> int:
+            return super().write(s[:4])
+
+    class _ZeroWriteStream(io.StringIO):
+        def write(self, s: str) -> int:
+            return 0
+
+    with pytest.raises(OSError, match="Incomplete write"):
+        JsonlAuditSink(_ShortWriteStream()).emit(e1)
+    with pytest.raises(OSError, match="Incomplete write"):
+        JsonlAuditSink(_ZeroWriteStream()).emit(e1)
+
     threaded_file = tmp_path / "threaded.jsonl"
     errors: list[Exception] = []
     with JsonlAuditSink(threaded_file) as shared_sink:
@@ -520,7 +578,7 @@ def test_jsonl_audit_sink_perms_append_close_textio_and_threads(tmp_path: Path) 
     assert all(isinstance(json.loads(line), dict) for line in parsed_lines)
 
 
-def test_otel_span_audit_sink_and_harness_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_otel_span_audit_sink_and_harness_guard(tmp_path: Path) -> None:
     recorded: list[tuple[str, dict[str, object]]] = []
 
     class _RecordingSpan:
@@ -551,21 +609,26 @@ def test_otel_span_audit_sink_and_harness_guard(monkeypatch: pytest.MonkeyPatch)
         verdict=None,
         reason_code=None,
     )
+    expected_attrs: dict[str, object] = {
+        "tiergate.event.kind": "model_route",
+        "tiergate.event.sequence": 3,
+        "tiergate.scenario_id": "adk-session",
+        "tiergate.invocation_id": "inv-001",
+        "tiergate.stage": "Plan",
+        "tiergate.tier": "balanced",
+        "tiergate.model_id": "gemini-helium",
+        "gen_ai.request.model": "gemini-helium",
+    }
 
     OtelSpanAuditSink(span_provider=lambda: _RecordingSpan()).emit(event)
-    assert recorded == [("tiergate.audit", event.to_otel_attributes())]
+    assert recorded == [("tiergate.audit", expected_attrs)]
 
     OtelSpanAuditSink(span_provider=lambda: _MinimalSpan(), event_name="custom.audit").emit(event)
-    assert recorded[-1] == ("custom.audit", event.to_otel_attributes())
+    assert recorded[-1] == ("custom.audit", expected_attrs)
 
     OtelSpanAuditSink(span_provider=lambda: _NonRecordingSpan()).emit(event)
     OtelSpanAuditSink(span_provider=lambda: None).emit(event)
     OtelSpanAuditSink().emit(event)  # opentelemetry absent -> clean no-op
-
-    fake_mod = SimpleNamespace(get_current_span=lambda: _RecordingSpan())
-    monkeypatch.setattr(audit_sinks, "_load_otel_trace", lambda: fake_mod)
-    OtelSpanAuditSink().emit(event)
-    assert len(recorded) == 3
 
     with pytest.raises(TypeError):
         OtelSpanAuditSink(span_provider=lambda: object()).emit(event)
@@ -573,6 +636,90 @@ def test_otel_span_audit_sink_and_harness_guard(monkeypatch: pytest.MonkeyPatch)
         OtelSpanAuditSink(span_provider="bad")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="event_name"):
         OtelSpanAuditSink(event_name="   ")
+
+    # Isolated boundary checks for real opentelemetry.trace import behavior (B3, N2).
+    probe_code = (
+        "import json\n"
+        "from tiergate.audit import AuditEvent, FALLBACK_TIMESTAMP_UTC, OtelSpanAuditSink\n"
+        "ev = AuditEvent(\n"
+        "    timestamp_utc=FALLBACK_TIMESTAMP_UTC,\n"
+        "    sequence=1,\n"
+        '    kind="policy_gate",\n'
+        '    scenario_id="sc-1",\n'
+        '    invocation_id="inv-1",\n'
+        ")\n"
+        "OtelSpanAuditSink().emit(ev)\n"
+        'print("OK")\n'
+    )
+
+    def _run_probe(extra_path: Path | None) -> subprocess.CompletedProcess[str]:
+        env = dict(os.environ)
+        env.pop("GEMINI_API_KEY", None)
+        parts = [str(REPO_ROOT / "src")]
+        if extra_path is not None:
+            parts.insert(0, str(extra_path))
+        env["PYTHONPATH"] = os.pathsep.join(parts)
+        return subprocess.run(  # noqa: S603
+            [sys.executable, "-c", probe_code],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    absent_res = _run_probe(None)
+    assert absent_res.returncode == 0, absent_res.stderr
+    assert absent_res.stdout.strip() == "OK"
+
+    working_dir = tmp_path / "working_otel"
+    (working_dir / "opentelemetry").mkdir(parents=True)
+    (working_dir / "opentelemetry" / "__init__.py").write_text("", encoding="utf-8")
+    (working_dir / "opentelemetry" / "trace.py").write_text(
+        "import json\n"
+        "class _Span:\n"
+        "    def is_recording(self):\n"
+        "        return True\n"
+        "    def add_event(self, name, attrs):\n"
+        "        print(json.dumps([name, attrs], sort_keys=True))\n"
+        "def get_current_span():\n"
+        "    return _Span()\n",
+        encoding="utf-8",
+    )
+    working_res = _run_probe(working_dir)
+    assert working_res.returncode == 0, working_res.stderr
+    working_lines = working_res.stdout.strip().splitlines()
+    assert json.loads(working_lines[0]) == [
+        "tiergate.audit",
+        {
+            "tiergate.event.kind": "policy_gate",
+            "tiergate.event.sequence": 1,
+            "tiergate.invocation_id": "inv-1",
+            "tiergate.scenario_id": "sc-1",
+        },
+    ]
+    assert working_lines[1] == "OK"
+
+    broken_dir = tmp_path / "broken_import"
+    (broken_dir / "opentelemetry").mkdir(parents=True)
+    (broken_dir / "opentelemetry" / "__init__.py").write_text("", encoding="utf-8")
+    (broken_dir / "opentelemetry" / "trace.py").write_text(
+        'raise ImportError("broken test dependency")\n', encoding="utf-8"
+    )
+    broken_res = _run_probe(broken_dir)
+    assert broken_res.returncode != 0
+    assert "ImportError: broken test dependency" in broken_res.stderr
+
+    missing_dep_dir = tmp_path / "missing_dep"
+    (missing_dep_dir / "opentelemetry").mkdir(parents=True)
+    (missing_dep_dir / "opentelemetry" / "__init__.py").write_text("", encoding="utf-8")
+    (missing_dep_dir / "opentelemetry" / "trace.py").write_text(
+        'raise ModuleNotFoundError("missing transitive", name="missing_dep")\n',
+        encoding="utf-8",
+    )
+    missing_dep_res = _run_probe(missing_dep_dir)
+    assert missing_dep_res.returncode != 0
+    assert "ModuleNotFoundError: missing transitive" in missing_dep_res.stderr
 
     proc = subprocess.run(  # noqa: S603
         [sys.executable, str(REPO_ROOT / "scripts" / "check_harness.py"), "src/tiergate/audit"],

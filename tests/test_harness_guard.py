@@ -837,6 +837,110 @@ def test_allows_lazy_otel_trace_loader_inside_audit_sinks(tmp_path: Path, snippe
             "    return Inner\n",
         ),
         (
+            "src/tiergate/audit/sinks.py",
+            "import importlib\n\n"
+            "def _load_otel_trace() -> object:\n"
+            '    def inner[T: importlib.import_module("opentelemetry.trace").Span]() -> int:\n'
+            "        return 1\n"
+            "    return inner()\n",
+        ),
+        (
+            "src/tiergate/audit/sinks.py",
+            "import importlib\n\n"
+            "def _load_otel_trace() -> object:\n"
+            "    async def inner[\n"
+            '        T: importlib.import_module("opentelemetry.trace").Span\n'
+            "    ]() -> int:\n"
+            "        return 1\n"
+            "    return inner\n",
+        ),
+        (
+            "src/tiergate/audit/sinks.py",
+            "import importlib\n\n"
+            "def _load_otel_trace() -> object:\n"
+            '    class Inner[T: importlib.import_module("opentelemetry.trace").Span]:\n'
+            "        x: int = 1\n"
+            "    return Inner\n",
+        ),
+        (
+            "src/tiergate/audit/sinks.py",
+            "import importlib\n\n"
+            "def _load_otel_trace() -> object:\n"
+            '    def inner(x: object = importlib.import_module("opentelemetry.trace")) -> object:\n'
+            "        return x\n"
+            "    return inner()\n",
+        ),
+        (
+            "src/tiergate/audit/sinks.py",
+            "import importlib\n\n"
+            "def _load_otel_trace() -> object:\n"
+            '    def inner() -> importlib.import_module("opentelemetry.trace").Span:\n'
+            "        return 1\n"
+            "    return inner\n",
+        ),
+        (
+            "src/tiergate/audit/sinks.py",
+            "import importlib\n\n"
+            "def dec(_: object) -> object:\n"
+            "    return lambda fn: fn\n\n"
+            "def _load_otel_trace() -> object:\n"
+            '    @dec(importlib.import_module("opentelemetry.trace"))\n'
+            "    def inner() -> int:\n"
+            "        return 1\n"
+            "    return inner\n",
+        ),
+        (
+            "src/tiergate/audit/sinks.py",
+            "import importlib\n\n"
+            "def _load_otel_trace() -> object:\n"
+            '    return (importlib.import_module("opentelemetry.trace") for _ in ())\n',
+        ),
+        (
+            "src/tiergate/audit/sinks.py",
+            "import importlib\n\n"
+            "def _load_otel_trace() -> object:\n"
+            '    return [importlib.import_module("opentelemetry.trace") for _ in (1,)]\n',
+        ),
+        (
+            "src/tiergate/audit/sinks.py",
+            "import importlib\n\n"
+            "def _load_otel_trace() -> object:\n"
+            '    return {importlib.import_module("opentelemetry.trace") for _ in (1,)}\n',
+        ),
+        (
+            "src/tiergate/audit/sinks.py",
+            "import importlib\n\n"
+            "def _load_otel_trace() -> object:\n"
+            '    return {k: importlib.import_module("opentelemetry.trace") for k in (1,)}\n',
+        ),
+        (
+            "src/tiergate/audit/sinks.py",
+            "import importlib\n\n"
+            "def _load_otel_trace() -> object:\n"
+            '    _ = importlib.import_module("opentelemetry.trace")\n'
+            '    return importlib.import_module("opentelemetry.trace")\n',
+        ),
+        (
+            "src/tiergate/audit/sinks.py",
+            "import importlib\n\n"
+            "def _load_otel_trace() -> object:\n"
+            '    return importlib.import_module("opentelemetry.trace")\n\n'
+            "def _load_otel_trace() -> object:\n"
+            '    return importlib.import_module("opentelemetry.trace")\n',
+        ),
+        (
+            "src/tiergate/audit/sinks.py",
+            "import importlib\n\n"
+            "def _load_otel_trace(x: object) -> object:\n"
+            '    return importlib.import_module("opentelemetry.trace")\n',
+        ),
+        (
+            "src/tiergate/audit/sinks.py",
+            "import importlib\n\n"
+            "def _load_otel_trace(*args: object) -> object:\n"
+            '    return importlib.import_module("opentelemetry.trace")\n',
+        ),
+        (
             "src/tiergate/router.py",
             "import importlib\n\n"
             'def f[T: importlib.import_module("opentelemetry.trace").Span](x: T) -> T:\n'

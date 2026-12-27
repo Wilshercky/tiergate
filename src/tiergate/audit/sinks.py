@@ -13,11 +13,13 @@ from tiergate.audit.models import AuditEvent
 
 
 def _load_otel_trace() -> Any | None:
-    """Lazily import opentelemetry.trace when installed; return None otherwise."""
+    """Lazily import opentelemetry.trace; return None only when opentelemetry is absent."""
     try:
         return importlib.import_module("opentelemetry.trace")
-    except ImportError:
-        return None
+    except ModuleNotFoundError as exc:
+        if exc.name in {"opentelemetry", "opentelemetry.trace"}:
+            return None
+        raise
 
 
 @runtime_checkable
@@ -62,7 +64,7 @@ class InMemoryAuditSink:
 
 
 class JsonlAuditSink:
-    """Thread-safe UTF-8 append-only JSONL AuditSink with 0o600 creation permissions."""
+    """Thread-safe JSONL sink (0o600 new files); pre-existing targets must end with \\n."""
 
     def __init__(self, target: Path | str | TextIO) -> None:
         self._lock, self._closed = threading.Lock(), False
@@ -80,11 +82,15 @@ class JsonlAuditSink:
             raise TypeError("JsonlAuditSink target must be a Path, str, or writable TextIO")
 
     def emit(self, event: AuditEvent) -> None:
-        line = _require_event(event).to_jsonl() + "\n"
+        payload = _require_event(event).to_jsonl() + "\n"
+        n = len(payload)
         with self._lock:
             if self._closed:
                 raise ValueError("Audit sink is closed")
-            self._stream.write(line)
+            written = self._stream.write(payload)
+            if isinstance(written, bool) or written != n:
+                msg = f"Incomplete write to audit JSONL sink: wrote {written!r} of {n} chars"
+                raise OSError(msg)
             self._stream.flush()
 
     def close(self) -> None:
@@ -121,7 +127,10 @@ class OtelSpanAuditSink:
 
     def emit(self, event: AuditEvent) -> None:
         ev = _require_event(event)
-        span = self._span_provider() if self._span_provider is not None else _default_span()
+        p = self._span_provider
+        mod = _load_otel_trace() if p is None else None
+        fn: object = getattr(mod, "get_current_span", None) if mod is not None else None
+        span: object | None = p() if p is not None else (fn() if callable(fn) else None)
         if span is None:
             return
         is_rec: object = getattr(span, "is_recording", None)
@@ -131,12 +140,6 @@ class OtelSpanAuditSink:
         if not callable(add_ev):
             raise TypeError("Active span must expose a callable add_event method")
         add_ev(self._event_name, ev.to_otel_attributes())
-
-
-def _default_span() -> object | None:
-    mod = _load_otel_trace()
-    get_span: object = getattr(mod, "get_current_span", None) if mod is not None else None
-    return get_span() if callable(get_span) else None
 
 
 class CompositeAuditSink:
