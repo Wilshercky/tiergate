@@ -63,3 +63,11 @@ _Avoid_: Policy profile, policy pack, rule set, allowlist config
 **Audit Event**:
 One immutable, secret-safe per-decision record emitted when a `Policy Gate`, human-approval lifecycle, output quarantine, context-budget guard, or model-tier routing step acts, supporting dispute review and distributed tracing separately from per-Stage `Run Trace` telemetry.
 _Avoid_: Audit log, telemetry event, trace line
+
+**Policy Document**:
+A declarative, versioned policy specification defining tool rules, argument constraints, and approval requirements independently of any agent runtime.
+_Avoid_: Policy config, rule file, policy pack
+
+**Tool Guard**:
+A runtime enforcement boundary that validates, gates, enforces approval requirements, and audits tool invocations against a policy without requiring a specific agent framework.
+_Avoid_: Tool middleware, interceptor, policy wrapper
