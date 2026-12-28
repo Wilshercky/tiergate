@@ -152,39 +152,40 @@ def _can_deliver(sig: inspect.Signature, fields: set[str]) -> bool:
 def _prep_call(
     sig: inspect.Signature,
     p0: inspect.Parameter | None,
-    flags: tuple[bool, bool, bool, bool],
+    map_mode: int,
+    deliver_ok: bool,
     args: tuple[Any, ...],
     kwargs: dict[str, Any],
 ) -> tuple[bool, Any, bool]:
-    map_ann, untyped, nullable_p0, deliver_ok = flags
-    if p0 is not None and map_ann:
-        if len(args) == 1 and not kwargs:
-            return True, args[0], False
-        if not args and set(kwargs) == {p0.name}:
-            return True, kwargs[p0.name], False
-        ok = not args and not kwargs and p0.default is not p0.empty
-        return (True, p0.default, False) if ok else (True, None, True)
-    one_pos = p0 is not None and untyped and len(args) == 1 and not kwargs
-    if one_pos and (isinstance(args[0], Mapping) or (args[0] is None and not nullable_p0)):
-        return True, cast(Any, args[0]), False
     try:
         (bound := sig.bind(*args, **kwargs)).apply_defaults()
     except TypeError:
         return False, None, True
+    if p0 is not None and map_mode:
+        val: Any = bound.arguments[p0.name]
+        if map_mode == 1 or isinstance(val, Mapping) or val is None:
+            return True, ({} if val is None else cast(Any, val)), False
     raw: dict[str, Any] = dict(bound.arguments)
     for p in sig.parameters.values():
         if p.kind is p.VAR_POSITIONAL and raw.pop(p.name, ()):
             return False, None, True
         if p.kind is p.VAR_KEYWORD:
-            raw.update(raw.pop(p.name, {}))
+            kw_d = raw.pop(p.name, {})
+            if set(kw_d) & set(raw):
+                return False, None, True
+            raw.update(kw_d)
     return (False, raw, False) if deliver_ok else (False, None, True)
 
 
 def _invoke(
-    use_map: bool, sig: inspect.Signature, fn: Callable[..., Any], va: dict[str, JsonValue]
+    use_map: bool,
+    sig: inspect.Signature,
+    p0: inspect.Parameter | None,
+    fn: Callable[..., Any],
+    va: dict[str, JsonValue],
 ) -> Any:
-    if use_map:
-        return fn(va)
+    if use_map and p0 is not None:
+        return fn(**{p0.name: va}) if p0.kind is p0.KEYWORD_ONLY else fn(va)
     po = [p.name for p in sig.parameters.values() if p.kind is p.POSITIONAL_ONLY]
     ps = set(po)
     pos = [va[n] for n in po if n in va]
@@ -367,13 +368,8 @@ class TiergateMcpGate:
             raise TypeError("handler must be a callable")
         sig = inspect.signature(handler)
         params, rn = list(sig.parameters.values()), cast(object, tool_name)
-        pk = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
         vp = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
-        pos_p = [p for p in params if p.kind in pk]
-        o_req = any(
-            p not in pos_p[:1] and p.kind not in vp and p.default is p.empty for p in params
-        )
-        p0 = pos_p[0] if (len(pos_p) == 1 and not o_req) else None
+        p0 = params[0] if (len(params) == 1 and params[0].kind not in vp) else None
         try:
             hints = get_type_hints(inspect.unwrap(handler), include_extras=True)
         except Exception:
@@ -384,35 +380,38 @@ class TiergateMcpGate:
             isinstance(ann, str) and ann.strip() in ("Any", "typing.Any")
         )
         rule = self._policy.rules.get(rn) if isinstance(rn, str) else None
-        fi = rule.args_model.model_fields.get(p0.name) if (p0 and rule) else None
+        rf = set(rule.args_model.model_fields) if rule is not None else None
+        mm = (
+            1
+            if p0 is not None and (m_ann or (u_any and rf is not None and p0.name not in rf))
+            else (2 if p0 is not None and u_any and rf is None else 0)
+        )
         tainted = bool(self._quarantine and self._quarantine.is_tainted)
         ok_d = True
         if not tainted and rule and rule.verdict is not PolicyGateVerdict.DENY:
-            ok_d = _can_deliver(sig, set(rule.args_model.model_fields))
-        n_p0 = fi is not None and _unwrap_opt(fi.annotation)[1]
-        flags = (m_ann, p0 is not None and not m_ann and u_any, n_p0, ok_d)
+            ok_d = _can_deliver(sig, rf or set())
         if _is_async(handler):
 
             @wraps(handler)
             async def _aw(*args: Any, **kwargs: Any) -> Any:
-                um, ra, bf = _prep_call(sig, p0, flags, args, kwargs)
+                um, ra, bf = _prep_call(sig, p0, mm, ok_d, args, kwargs)
                 try:
                     _, va = await self._guard._gate_async(tool_name, ra, bf=bf, nae=True)  # pyright: ignore[reportPrivateUsage]
                 except ToolPolicyBlockedError as exc:
                     return self._blocked(exc)
-                res = _invoke(um, sig, handler, va)
+                res = _invoke(um, sig, p0, handler, va)
                 return await res if inspect.isawaitable(res) else res
 
             return _aw
 
         @wraps(handler)
         def _sw(*args: Any, **kwargs: Any) -> Any:
-            um, ra, bf = _prep_call(sig, p0, flags, args, kwargs)
+            um, ra, bf = _prep_call(sig, p0, mm, ok_d, args, kwargs)
             try:
                 _, va = self._guard._gate_sync(tool_name, ra, bf=bf, nae=True)  # pyright: ignore[reportPrivateUsage]
             except ToolPolicyBlockedError as exc:
                 return self._blocked(exc)
-            return _invoke(um, sig, handler, va)
+            return _invoke(um, sig, p0, handler, va)
 
         return _sw
 

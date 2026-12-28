@@ -138,7 +138,7 @@ Measured by `scripts/check_harness.py` (non-empty, non-comment code lines):
 | `audit` | `src/tiergate/audit/` | 397 | 400 |
 | `guard` | `src/tiergate/guard/` | 699 | 700 |
 | `adapters/adk` | `src/tiergate/adapters/adk/` + `adapters/__init__.py` | 2,498 | 2,500 |
-| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 480 | 500 |
+| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 479 | 500 |
 
 ## Domain Vocabulary & Project Docs
 

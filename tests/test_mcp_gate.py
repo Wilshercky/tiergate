@@ -5,7 +5,7 @@ import dataclasses
 import json
 import subprocess
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any, cast
 
@@ -1533,8 +1533,8 @@ def test_spec_54_exact_7field_predicate_deny_and_full_matrix_on_both_wrappers() 
             sess = _FakeClientSession()
             w = g.wrap_client_session(sess)
             res = await w.call_tool(name, args)
-            if sess.calls:
-                executed.append((sess.calls[-1][0], sess.calls[-1][1]))
+            assert len(sess.calls) <= 1
+            executed.extend((c[0], c[1]) for c in sess.calls)
             return res
 
         gate_no_hitl = TiergateMcpGate(policy, audit_sink=sink)
@@ -1579,7 +1579,9 @@ def test_spec_54_exact_7field_predicate_deny_and_full_matrix_on_both_wrappers() 
             await _invoke(gate_exp, "approve_refund", {"order_id": "ORD-1042"})
         )
         assert p_exp["reason_code"] == "confirmation_expired"
-        assert p_exp["call_sha256"] is not None
+        assert p_exp["readback_summary"] == 'approve_refund(order_id="ORD-1042", tags=null)'
+        assert isinstance(p_exp["call_sha256"], str)
+        assert len(p_exp["call_sha256"]) == 64
 
         # 6. Inline & synthesized list[float] [1, 2.5] accepted; tuple & malformed rejected
         assert executed == []
@@ -1646,3 +1648,308 @@ def test_spec_54_exact_7field_predicate_deny_and_full_matrix_on_both_wrappers() 
         assert len(pred_calls) == 1
 
     asyncio.run(_run())
+
+
+# --- 14. B2.1 & B2.2: Static mapping-mode selection & **kw overlap rejection ---
+
+
+def test_b2_1_static_mapping_mode_and_invocation_binding_sync_and_async() -> None:
+    policy = loads_tool_policy(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "rules": {
+                    "read_req": {"verdict": "allow", "args": {"ref": {"type": "str"}}},
+                    "read_def": {
+                        "verdict": "allow",
+                        "args": {"ref": {"type": "str", "required": False, "default": "d"}},
+                    },
+                },
+            }
+        )
+    )
+    sink = InMemoryAuditSink()
+    gate = TiergateMcpGate(policy, audit_sink=sink)
+
+    def _check_block(
+        fn: Callable[[], Any],
+        expected_rc: PolicyReasonCode = PolicyReasonCode.SCHEMA_VIOLATION,
+    ) -> None:
+        before = len(sink.events)
+        result = fn()
+        assert len(sink.events) == before + 1
+        p = _parse_blocked_payload(result)
+        assert p["reason_code"] == expected_rc.value
+        assert p["readback_summary"] is None
+        assert p["call_sha256"] is None
+        ev = sink.events[-1]
+        assert ev.verdict is PolicyGateVerdict.DENY
+        assert ev.reason_code is expected_rc
+        assert ev.readback_summary is None
+        assert ev.call_sha256 is None
+
+    async def _acheck_block(
+        fn: Callable[[], Awaitable[Any]],
+        expected_rc: PolicyReasonCode = PolicyReasonCode.SCHEMA_VIOLATION,
+    ) -> None:
+        before = len(sink.events)
+        result = await asyncio.wait_for(fn(), timeout=5.0)
+        assert len(sink.events) == before + 1
+        p = _parse_blocked_payload(result)
+        assert p["reason_code"] == expected_rc.value
+        assert p["readback_summary"] is None
+        assert p["call_sha256"] is None
+        ev = sink.events[-1]
+        assert ev.verdict is PolicyGateVerdict.DENY
+        assert ev.reason_code is expected_rc
+        assert ev.readback_summary is None
+        assert ev.call_sha256 is None
+
+    # --- Sync path ---
+    seen: list[Any] = []
+
+    def read_untyped(ref) -> Any:  # pyright: ignore[reportUnknownParameterType,reportMissingParameterType]
+        seen.append(("read", ref))
+        return cast(Any, ref)
+
+    def handle_posonly_map(arguments: dict[str, Any], /) -> dict[str, Any]:
+        seen.append(("posonly", arguments))
+        return arguments
+
+    def handle_untyped_map(arguments) -> Any:  # pyright: ignore[reportUnknownParameterType,reportMissingParameterType]
+        seen.append(("untyped_map", arguments))
+        return cast(Any, arguments)
+
+    def handle_kwonly_map(*, arguments: dict[str, Any]) -> dict[str, Any]:
+        seen.append(("kwonly", arguments))
+        return arguments
+
+    # Same-named untyped scalar param on read_def -> bound mode (None blocked pos & kw)
+    w_rdef = gate.wrap_tool_handler("read_def", cast(Any, read_untyped))
+    _check_block(lambda: w_rdef(None))
+    _check_block(lambda: w_rdef(ref=None))
+    assert seen == []
+    assert w_rdef("abc") == "abc"
+    assert w_rdef(ref="xyz") == "xyz"
+    assert len(seen) == 2
+
+    # Same-named untyped scalar param on read_req -> bound mode (dict blocked pos & kw)
+    seen.clear()
+    w_rreq = gate.wrap_tool_handler("read_req", cast(Any, read_untyped))
+    _check_block(lambda: w_rreq({"ref": "abc"}))
+    _check_block(lambda: w_rreq(ref={"ref": "abc"}))
+    assert seen == []
+    assert w_rreq("ok") == "ok"
+    assert len(seen) == 1
+
+    # Positional-only annotated mapping handler: sig.bind rejects kwarg before mapping extract
+    seen.clear()
+    w_po = gate.wrap_tool_handler("read_def", handle_posonly_map)
+    assert w_po({"ref": "abc"}) == {"ref": "abc"}
+    assert w_po(None) == {"ref": "d"}
+    _check_block(lambda: w_po(arguments={"ref": "abc"}))
+    assert len(seen) == 2
+
+    # Unannotated mapping handler ("arguments" not in rule_fields): pos/kw dict/None ok, str blocked
+    seen.clear()
+    w_um = gate.wrap_tool_handler("read_def", cast(Any, handle_untyped_map))
+    assert w_um({"ref": "abc"}) == {"ref": "abc"}
+    assert w_um(arguments={"ref": "xyz"}) == {"ref": "xyz"}
+    assert w_um(None) == {"ref": "d"}
+    assert w_um(arguments=None) == {"ref": "d"}
+    _check_block(lambda: w_um("bad"))
+    assert len(seen) == 4
+
+    # Keyword-only annotated mapping handler
+    seen.clear()
+    w_ko = gate.wrap_tool_handler("read_def", handle_kwonly_map)
+    assert w_ko(arguments={"ref": "abc"}) == {"ref": "abc"}
+    assert w_ko(arguments=None) == {"ref": "d"}
+    _check_block(lambda: w_ko({"ref": "abc"}))
+    assert len(seen) == 2
+
+    # Unknown tool (rule is None) reports UNKNOWN_TOOL for dict, None, and scalar
+    seen.clear()
+    w_unk = gate.wrap_tool_handler("unknown_tool", cast(Any, handle_untyped_map))
+    _check_block(lambda: w_unk({"ref": "abc"}), PolicyReasonCode.UNKNOWN_TOOL)
+    _check_block(lambda: w_unk(None), PolicyReasonCode.UNKNOWN_TOOL)
+    _check_block(lambda: w_unk("scalar"), PolicyReasonCode.UNKNOWN_TOOL)
+    assert seen == []
+
+    # --- Async path ---
+    async def _run_async() -> None:
+        aseen: list[Any] = []
+
+        async def aread_untyped(ref) -> Any:  # pyright: ignore[reportUnknownParameterType,reportMissingParameterType]
+            aseen.append(("read", ref))
+            return cast(Any, ref)
+
+        async def ahandle_posonly_map(arguments: dict[str, Any], /) -> dict[str, Any]:
+            aseen.append(("posonly", arguments))
+            return arguments
+
+        async def ahandle_untyped_map(arguments) -> Any:  # pyright: ignore[reportUnknownParameterType,reportMissingParameterType]
+            aseen.append(("untyped_map", arguments))
+            return cast(Any, arguments)
+
+        async def ahandle_kwonly_map(*, arguments: dict[str, Any]) -> dict[str, Any]:
+            aseen.append(("kwonly", arguments))
+            return arguments
+
+        wa_rdef = gate.wrap_tool_handler("read_def", cast(Any, aread_untyped))
+        await _acheck_block(lambda: wa_rdef(None))
+        await _acheck_block(lambda: wa_rdef(ref=None))
+        assert aseen == []
+        assert await wa_rdef("abc") == "abc"
+        assert await wa_rdef(ref="xyz") == "xyz"
+        assert len(aseen) == 2
+
+        aseen.clear()
+        wa_rreq = gate.wrap_tool_handler("read_req", cast(Any, aread_untyped))
+        await _acheck_block(lambda: wa_rreq({"ref": "abc"}))
+        await _acheck_block(lambda: wa_rreq(ref={"ref": "abc"}))
+        assert aseen == []
+        assert await wa_rreq("ok") == "ok"
+        assert len(aseen) == 1
+
+        aseen.clear()
+        wa_po = gate.wrap_tool_handler("read_def", ahandle_posonly_map)
+        assert await wa_po({"ref": "abc"}) == {"ref": "abc"}
+        assert await wa_po(None) == {"ref": "d"}
+        await _acheck_block(lambda: wa_po(arguments={"ref": "abc"}))
+        assert len(aseen) == 2
+
+        aseen.clear()
+        wa_um = gate.wrap_tool_handler("read_def", cast(Any, ahandle_untyped_map))
+        assert await wa_um({"ref": "abc"}) == {"ref": "abc"}
+        assert await wa_um(arguments={"ref": "xyz"}) == {"ref": "xyz"}
+        assert await wa_um(None) == {"ref": "d"}
+        assert await wa_um(arguments=None) == {"ref": "d"}
+        await _acheck_block(lambda: wa_um("bad"))
+        assert len(aseen) == 4
+
+        aseen.clear()
+        wa_ko = gate.wrap_tool_handler("read_def", ahandle_kwonly_map)
+        assert await wa_ko(arguments={"ref": "abc"}) == {"ref": "abc"}
+        assert await wa_ko(arguments=None) == {"ref": "d"}
+        await _acheck_block(lambda: wa_ko({"ref": "abc"}))
+        assert len(aseen) == 2
+
+        aseen.clear()
+        wa_unk = gate.wrap_tool_handler("unknown_tool", cast(Any, ahandle_untyped_map))
+        await _acheck_block(lambda: wa_unk({"ref": "abc"}), PolicyReasonCode.UNKNOWN_TOOL)
+        await _acheck_block(lambda: wa_unk(None), PolicyReasonCode.UNKNOWN_TOOL)
+        await _acheck_block(lambda: wa_unk("scalar"), PolicyReasonCode.UNKNOWN_TOOL)
+        assert aseen == []
+
+    asyncio.run(_run_async())
+
+
+def test_b2_2_var_keyword_overlap_rejected_sync_and_async() -> None:
+    policy = loads_tool_policy(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "rules": {
+                    "one": {"verdict": "allow", "args": {"a": {"type": "int"}}},
+                    "one_def": {
+                        "verdict": "allow",
+                        "args": {"a": {"type": "int", "required": False, "default": 1}},
+                    },
+                    "one_ab": {
+                        "verdict": "allow",
+                        "args": {"a": {"type": "int"}, "b": {"type": "str"}},
+                    },
+                },
+            }
+        )
+    )
+    sink = InMemoryAuditSink()
+    gate = TiergateMcpGate(policy, audit_sink=sink)
+
+    def _check_block(fn: Callable[[], Any]) -> None:
+        before = len(sink.events)
+        result = fn()
+        assert len(sink.events) == before + 1
+        p = _parse_blocked_payload(result)
+        assert p["reason_code"] == "schema_violation"
+        assert p["readback_summary"] is None
+        assert p["call_sha256"] is None
+        ev = sink.events[-1]
+        assert ev.verdict is PolicyGateVerdict.DENY
+        assert ev.reason_code is PolicyReasonCode.SCHEMA_VIOLATION
+        assert ev.readback_summary is None
+        assert ev.call_sha256 is None
+
+    async def _acheck_block(fn: Callable[[], Awaitable[Any]]) -> None:
+        before = len(sink.events)
+        result = await asyncio.wait_for(fn(), timeout=5.0)
+        assert len(sink.events) == before + 1
+        p = _parse_blocked_payload(result)
+        assert p["reason_code"] == "schema_violation"
+        assert p["readback_summary"] is None
+        assert p["call_sha256"] is None
+        ev = sink.events[-1]
+        assert ev.verdict is PolicyGateVerdict.DENY
+        assert ev.reason_code is PolicyReasonCode.SCHEMA_VIOLATION
+        assert ev.readback_summary is None
+        assert ev.call_sha256 is None
+
+    # --- Sync path ---
+    seen: list[Any] = []
+
+    def one_sync(a: int, /, **kw: Any) -> tuple[int, dict[str, Any]]:
+        seen.append((a, kw))
+        return (a, kw)
+
+    def one_def_sync(a: int = 1, /, **kw: Any) -> tuple[int, dict[str, Any]]:
+        seen.append((a, kw))
+        return (a, kw)
+
+    w_one = gate.wrap_tool_handler("one", one_sync)
+    _check_block(lambda: w_one(1, a=2))
+    assert seen == []
+
+    w_one_def = gate.wrap_tool_handler("one_def", one_def_sync)
+    _check_block(lambda: w_one_def(a=2))
+    assert seen == []
+
+    w_ab = gate.wrap_tool_handler("one_ab", one_sync)
+    _check_block(lambda: w_ab(1, a=2, b="x"))
+    assert seen == []
+    ev_before = len(sink.events)
+    assert w_ab(1, b="x") == (1, {"b": "x"})
+    assert len(sink.events) == ev_before + 1
+    assert sink.events[-1].verdict is PolicyGateVerdict.ALLOW
+    assert seen == [(1, {"b": "x"})]
+
+    # --- Async path ---
+    async def _run_async() -> None:
+        aseen: list[Any] = []
+
+        async def one_async(a: int, /, **kw: Any) -> tuple[int, dict[str, Any]]:
+            aseen.append((a, kw))
+            return (a, kw)
+
+        async def one_def_async(a: int = 1, /, **kw: Any) -> tuple[int, dict[str, Any]]:
+            aseen.append((a, kw))
+            return (a, kw)
+
+        wa_one = gate.wrap_tool_handler("one", one_async)
+        await _acheck_block(lambda: wa_one(1, a=2))
+        assert aseen == []
+
+        wa_one_def = gate.wrap_tool_handler("one_def", one_def_async)
+        await _acheck_block(lambda: wa_one_def(a=2))
+        assert aseen == []
+
+        wa_ab = gate.wrap_tool_handler("one_ab", one_async)
+        await _acheck_block(lambda: wa_ab(1, a=2, b="x"))
+        assert aseen == []
+        ev_b = len(sink.events)
+        assert await wa_ab(1, b="x") == (1, {"b": "x"})
+        assert len(sink.events) == ev_b + 1
+        assert sink.events[-1].verdict is PolicyGateVerdict.ALLOW
+        assert aseen == [(1, {"b": "x"})]
+
+    asyncio.run(_run_async())
