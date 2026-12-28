@@ -1060,6 +1060,7 @@ def test_fresh_import_mcp_adapter_has_zero_optional_deps_and_passes_harness_guar
         capture_output=True,
         text=True,
         check=True,
+        timeout=15,
     )
     assert json.loads(proc.stdout) == []
 
@@ -1075,5 +1076,573 @@ def test_fresh_import_mcp_adapter_has_zero_optional_deps_and_passes_harness_guar
         capture_output=True,
         text=True,
         check=False,
+        timeout=15,
     )
     assert guard_proc.returncode == 0, guard_proc.stderr
+
+
+# --- 10. B1: Client rewrap idempotence & distinct-gate stacking ---
+
+
+def test_b1_client_rewrap_idempotence_and_distinct_gates() -> None:
+    pred_calls: list[str] = []
+    approvals: list[ApprovalRequest] = []
+
+    def _ok_pred(tool_name: str, _args: Mapping[str, JsonValue]) -> PolicyGateVerdict:
+        pred_calls.append(tool_name)
+        return PolicyGateVerdict.ALLOW
+
+    policy = loads_tool_policy(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "rules": {
+                    "ok": {"verdict": "allow", "predicate": "ok_pred", "args": {}},
+                    "ask": {"verdict": "require_approval", "args": {}},
+                    "drop": {"verdict": "deny", "args": {}},
+                },
+            }
+        ),
+        predicates={"ok_pred": _ok_pred},
+    )
+
+    def _approve(req: ApprovalRequest) -> bool:
+        approvals.append(req)
+        return True
+
+    sink = InMemoryAuditSink()
+    gate = TiergateMcpGate(policy, approval_handler=_approve, audit_sink=sink)
+
+    async def _run() -> None:
+        raw = _FakeClientSession(tools=[_FakeToolInfo("ok"), _FakeToolInfo("drop")])
+        client = gate.wrap_client_session(raw)
+        twice = gate.wrap_client_session(client)
+        assert twice is client
+
+        # 1. Same gate + same options -> 1 predicate, 1 POLICY_GATE, 1 remote call
+        await twice.call_tool("ok", {})
+        assert len(pred_calls) == 1
+        assert len(raw.calls) == 1
+        assert [e.kind for e in sink.events] == [AuditEventKind.POLICY_GATE]
+
+        # 2. Same gate + same options HITL -> 1 approval request, 2 HITL_* events, 1 remote call
+        await twice.call_tool("ask", {})
+        assert len(approvals) == 1
+        assert len(raw.calls) == 2
+        assert [e.kind for e in sink.events[1:]] == [
+            AuditEventKind.HITL_REQUESTED,
+            AuditEventKind.HITL_RESOLVED,
+        ]
+
+        # 3. Same gate + changed options -> new non-nesting proxy, still 1 evaluation
+        pred_calls.clear()
+        approvals.clear()
+        ev_base = len(sink.events)
+        raw.calls.clear()
+        changed = gate.wrap_client_session(client, raise_on_block=True, filter_listed_tools=False)
+        assert changed is not client
+        await changed.call_tool("ok", {})
+        assert len(pred_calls) == 1
+        assert len(raw.calls) == 1
+        assert len(sink.events) - ev_base == 1
+        await changed.call_tool("ask", {})
+        assert len(approvals) == 1
+        assert len(raw.calls) == 2
+        assert [e.kind for e in sink.events[ev_base + 1 :]] == [
+            AuditEventKind.HITL_REQUESTED,
+            AuditEventKind.HITL_RESOLVED,
+        ]
+        with pytest.raises(ToolPolicyDeniedError):
+            await changed.call_tool("drop", {})
+        assert len((await changed.list_tools()).tools) == 2
+
+        # 4. Distinct TiergateMcpGate instance -> both gates evaluate independently
+        pred_calls.clear()
+        ev_base2 = len(sink.events)
+        raw.calls.clear()
+        sink2 = InMemoryAuditSink()
+        gate2 = TiergateMcpGate(policy, approval_handler=_approve, audit_sink=sink2)
+        stacked = gate2.wrap_client_session(client)
+        assert stacked is not client
+        await stacked.call_tool("ok", {})
+        assert len(pred_calls) == 2
+        assert len(sink.events) - ev_base2 == 1
+        assert len(sink2.events) == 1
+        assert len(raw.calls) == 1
+
+    asyncio.run(_run())
+
+
+# --- 11. B2: Faithful wrap_tool_handler signature binding & argument delivery ---
+
+
+def test_b2_wrap_tool_handler_signature_binding_and_delivery_sync_and_async() -> None:
+    policy = loads_tool_policy(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "rules": {
+                    "ping": {"verdict": "allow", "args": {}},
+                    "read_req": {
+                        "verdict": "allow",
+                        "args": {"ref": {"type": "str"}},
+                    },
+                    "read_def": {
+                        "verdict": "allow",
+                        "args": {"ref": {"type": "str", "required": False, "default": "d"}},
+                    },
+                },
+            }
+        )
+    )
+    sink = InMemoryAuditSink()
+    gate = TiergateMcpGate(policy, audit_sink=sink)
+
+    def _assert_schema_block(result: Any) -> None:
+        p = _parse_blocked_payload(result)
+        assert p["reason_code"] == "schema_violation"
+        assert p["readback_summary"] is None
+        assert p["call_sha256"] is None
+        ev = sink.events[-1]
+        assert ev.verdict is PolicyGateVerdict.DENY
+        assert ev.reason_code is PolicyReasonCode.SCHEMA_VIOLATION
+        assert ev.readback_summary is None
+        assert ev.call_sha256 is None
+
+    # --- Sync cases ---
+    seen_sync: list[Any] = []
+
+    def zero_sync() -> str:
+        seen_sync.append("zero")
+        return "zero-ok"
+
+    # 1. def zero() with inline rule read(ref: str) called as wrapped(ref="abc")
+    w_z_req = gate.wrap_tool_handler("read_req", zero_sync)
+    _assert_schema_block(w_z_req(ref="abc"))
+    assert seen_sync == []
+
+    # 2. def zero() with inline rule read(ref: str = "d") called as wrapped()
+    w_z_def = gate.wrap_tool_handler("read_def", zero_sync)
+    _assert_schema_block(w_z_def())
+    assert seen_sync == []
+
+    # 3. def zero() with zero-arg rule ping -> ALLOW
+    w_z_ping = gate.wrap_tool_handler("ping", zero_sync)
+    assert w_z_ping() == "zero-ok"
+    assert seen_sync == ["zero"]
+
+    # 4. def read(ref, **kw) called as wrapped("abc") and wrapped(ref="abc")
+    def read_kw_sync(ref: Any, **kw: Any) -> tuple[Any, dict[str, Any]]:
+        seen_sync.append(("read_kw", ref, kw))
+        return (ref, kw)
+
+    w_rkw = gate.wrap_tool_handler("read_req", read_kw_sync)
+    assert w_rkw("abc") == ("abc", {})
+    assert w_rkw(ref="abc") == ("abc", {})
+
+    # 5. def read(ref="d", **kw) called as wrapped("abc"), wrapped(ref="abc"), wrapped()
+    def read_def_kw_sync(ref: Any = "d", **kw: Any) -> tuple[Any, dict[str, Any]]:
+        seen_sync.append(("read_def_kw", ref, kw))
+        return (ref, kw)
+
+    w_rdkw = gate.wrap_tool_handler("read_def", read_def_kw_sync)
+    assert w_rdkw("abc") == ("abc", {})
+    assert w_rdkw(ref="abc") == ("abc", {})
+    assert w_rdkw() == ("d", {})
+
+    # 6. Non-empty *args -> audited SCHEMA_VIOLATION, 0 executions
+    var_seen: list[Any] = []
+
+    def varargs_sync(ref: str, *extra: Any) -> str:
+        var_seen.append((ref, extra))
+        return ref
+
+    w_var = gate.wrap_tool_handler("read_req", varargs_sync)
+    _assert_schema_block(w_var("abc", "extra-pos"))
+    assert var_seen == []
+    assert w_var("abc") == "abc"
+
+    # 7. Raw mapping handler def handle(arguments: dict[str, Any]) with dict, None, non-mapping
+    map_seen: list[Any] = []
+
+    def map_sync(arguments: dict[str, Any]) -> dict[str, Any]:
+        map_seen.append(arguments)
+        return arguments
+
+    w_map_read = gate.wrap_tool_handler("read_def", map_sync)
+    assert w_map_read({"ref": "xyz"}) == {"ref": "xyz"}
+    assert w_map_read(None) == {"ref": "d"}
+    _assert_schema_block(w_map_read(cast(Any, "not-a-mapping")))
+    assert len(map_seen) == 2
+
+    # --- Async cases ---
+    async def _run_async() -> None:
+        seen_async: list[Any] = []
+
+        async def zero_async() -> str:
+            seen_async.append("zero")
+            return "zero-async-ok"
+
+        _assert_schema_block(await gate.wrap_tool_handler("read_req", zero_async)(ref="abc"))
+        _assert_schema_block(await gate.wrap_tool_handler("read_def", zero_async)())
+        assert seen_async == []
+        assert await gate.wrap_tool_handler("ping", zero_async)() == "zero-async-ok"
+        assert seen_async == ["zero"]
+
+        async def read_kw_async(ref: Any, **kw: Any) -> tuple[Any, dict[str, Any]]:
+            return (ref, kw)
+
+        wa_rkw = gate.wrap_tool_handler("read_req", read_kw_async)
+        assert await wa_rkw("abc") == ("abc", {})
+        assert await wa_rkw(ref="abc") == ("abc", {})
+
+        async def read_def_kw_async(ref: Any = "d", **kw: Any) -> tuple[Any, dict[str, Any]]:
+            return (ref, kw)
+
+        wa_rdkw = gate.wrap_tool_handler("read_def", read_def_kw_async)
+        assert await wa_rdkw("abc") == ("abc", {})
+        assert await wa_rdkw(ref="abc") == ("abc", {})
+        assert await wa_rdkw() == ("d", {})
+
+        async def varargs_async(ref: str, *extra: Any) -> str:
+            seen_async.append(("var", ref, extra))
+            return ref
+
+        _assert_schema_block(await gate.wrap_tool_handler("read_req", varargs_async)("abc", "x"))
+        assert len(seen_async) == 1
+
+        async def map_async(arguments: dict[str, Any]) -> dict[str, Any]:
+            return arguments
+
+        wa_map = gate.wrap_tool_handler("read_def", map_async)
+        assert await wa_map({"ref": "abc"}) == {"ref": "abc"}
+        assert await wa_map(None) == {"ref": "d"}
+        _assert_schema_block(await wa_map(cast(Any, 123)))
+
+    asyncio.run(_run_async())
+
+
+# --- 12. B3: Explicit cross-boundary enforcement contract ---
+
+
+def test_b3_cross_boundary_enforcement_contract() -> None:
+    pred_calls: list[str] = []
+
+    def _count_pred(tool_name: str, _args: Mapping[str, JsonValue]) -> PolicyGateVerdict:
+        pred_calls.append(tool_name)
+        return PolicyGateVerdict.ALLOW
+
+    policy = loads_tool_policy(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "rules": {
+                    "ok": {"verdict": "allow", "predicate": "count_pred", "args": {}},
+                    "drop": {"verdict": "deny", "args": {}},
+                },
+            }
+        ),
+        predicates={"count_pred": _count_pred},
+    )
+    sink = InMemoryAuditSink()
+    gate = TiergateMcpGate(policy, audit_sink=sink)
+
+    class _LinkedClient:
+        def __init__(self, srv: _FakeLowLevelServer) -> None:
+            self._srv = srv
+            self.server_dispatches = 0
+
+        async def call_tool(self, name: str, arguments: Any = None, **_: Any) -> Any:
+            self.server_dispatches += 1
+            return await self._srv.dispatch(name, arguments)
+
+        async def list_tools(self) -> _FakeListToolsResult:
+            return _FakeListToolsResult(tools=[_FakeToolInfo("ok"), _FakeToolInfo("drop")])
+
+    async def _run() -> None:
+        # (a) Raw client -> double-wrapped server = 1 evaluation
+        srv_a = _FakeLowLevelServer()
+        ran_a: list[str] = []
+
+        @srv_a.call_tool()
+        async def _ha(name: str, _args: Any) -> str:
+            ran_a.append(name)
+            return "ok"
+
+        gate.wrap_server(srv_a)
+        gate.wrap_server(srv_a)
+        raw_client_a = _LinkedClient(srv_a)
+        assert await raw_client_a.call_tool("ok", {}) == "ok"
+        assert len(pred_calls) == 1
+        assert len(sink.events) == 1
+        assert ran_a == ["ok"]
+
+        # (b) Double-wrapped client -> raw server = 1 evaluation
+        pred_calls.clear()
+        ev_b = len(sink.events)
+        srv_b = _FakeLowLevelServer()
+        ran_b: list[str] = []
+
+        @srv_b.call_tool()
+        async def _hb(name: str, _args: Any) -> str:
+            ran_b.append(name)
+            return "ok"
+
+        client_b = gate.wrap_client_session(gate.wrap_client_session(_LinkedClient(srv_b)))
+        assert await client_b.call_tool("ok", {}) == "ok"
+        assert len(pred_calls) == 1
+        assert len(sink.events) - ev_b == 1
+        assert ran_b == ["ok"]
+
+        # (c) Wrapped client -> wrapped server = 2 independent boundary evaluations on allow,
+        # and 0 server evaluations when client blocks
+        pred_calls.clear()
+        ev_c = len(sink.events)
+        srv_c = _FakeLowLevelServer()
+        ran_c: list[str] = []
+
+        @srv_c.call_tool()
+        async def _hc(name: str, _args: Any) -> str:
+            ran_c.append(name)
+            return "ok"
+
+        gate.wrap_server(srv_c)
+        raw_link_c = _LinkedClient(srv_c)
+        wrapped_client_c = gate.wrap_client_session(raw_link_c)
+
+        assert await wrapped_client_c.call_tool("ok", {}) == "ok"
+        assert len(pred_calls) == 2
+        assert len(sink.events) - ev_c == 2
+        assert raw_link_c.server_dispatches == 1
+        assert ran_c == ["ok"]
+
+        blocked_c = await wrapped_client_c.call_tool("drop", {})
+        assert _parse_blocked_payload(blocked_c)["reason_code"] == "policy_denied"
+        assert raw_link_c.server_dispatches == 1  # 0 server evaluations on client block
+        assert len(sink.events) - ev_c == 3
+
+    asyncio.run(_run())
+
+
+# --- 13. Spec §5.4 7-field exact predicate deny & full blocked matrix on BOTH wrappers ---
+
+
+def test_spec_54_exact_7field_predicate_deny_and_full_matrix_on_both_wrappers() -> None:
+    expected_54_payload = {
+        "tiergate_blocked": True,
+        "tool_name": "issue_refund",
+        "verdict": "deny",
+        "reason_code": "policy_denied",
+        "detail": "Tool denied by policy",
+        "readback_summary": (
+            'issue_refund(amount_usd=500.0, currency="USD", order_id="ORD-1042", tags=null)'
+        ),
+        "call_sha256": "8fc79bcb84a6c2cfe498ce1f5e920158737c623ee2ca038ae0da9fbb0c804407",
+    }
+
+    def synth_weights(weights: list[float]) -> dict[str, Any]:
+        return {"weights": weights}
+
+    pred_calls: list[str] = []
+
+    def _always_deny_secret(
+        tool_name: str, _args: Mapping[str, JsonValue]
+    ) -> tuple[PolicyGateVerdict, str]:
+        pred_calls.append(tool_name)
+        return (PolicyGateVerdict.DENY, "SECRET_PREDICATE_REASON_SHOULD_NOT_LEAK")
+
+    matrix_doc = json.dumps(
+        {
+            "schema_version": 1,
+            "rules": {
+                "lookup_one": {
+                    "verdict": "allow",
+                    "target_arg_keys": ["order_id"],
+                    "args": {"order_id": {"type": "str"}},
+                },
+                "issue_refund": {
+                    "verdict": "require_approval",
+                    "target_arg_keys": ["order_id"],
+                    "predicate": "deny_refund",
+                    "args": {
+                        "order_id": {"type": "str", "min_length": 4, "max_length": 32},
+                        "amount_usd": {"type": "float", "gt": 0.0, "le": 5000.0},
+                        "currency": {"type": "str", "enum": ["USD", "EUR", "GBP"]},
+                        "tags": {
+                            "type": "list",
+                            "items": "str",
+                            "required": False,
+                            "nullable": True,
+                            "max_items": 5,
+                        },
+                    },
+                },
+                "approve_refund": {
+                    "verdict": "require_approval",
+                    "target_arg_keys": ["order_id"],
+                    "args": {
+                        "order_id": {"type": "str", "min_length": 4, "max_length": 32},
+                        "tags": {
+                            "type": "list",
+                            "items": "str",
+                            "required": False,
+                            "nullable": True,
+                        },
+                    },
+                },
+                "score_batch": {
+                    "verdict": "allow",
+                    "args": {"weights": {"type": "list", "items": "float", "min_items": 1}},
+                },
+                "synth_weights": {"verdict": "allow"},
+                "drop_database": {"verdict": "deny", "args": {}},
+            },
+        }
+    )
+    policy = loads_tool_policy(
+        matrix_doc,
+        functions=[synth_weights],
+        predicates={"deny_refund": _always_deny_secret},
+    )
+
+    async def _run_mode(mode: str) -> None:
+        refund_args: dict[str, Any] = {
+            "order_id": "ORD-1042",
+            "amount_usd": 500.0,
+            "currency": "USD",
+        }
+        cyclic_dict: dict[str, Any] = {}
+        cyclic_dict["self"] = cyclic_dict
+        cyclic_list: list[Any] = []
+        cyclic_list.append(cyclic_list)
+        pred_calls.clear()
+        sink = InMemoryAuditSink()
+        executed: list[tuple[str, Any]] = []
+
+        async def _invoke(g: TiergateMcpGate, name: str, args: Any) -> Any:
+            if mode == "server":
+                srv = _FakeLowLevelServer()
+
+                @srv.call_tool()
+                async def _h(n: str, a: Any) -> dict[str, Any]:
+                    executed.append((n, a))
+                    return {"ran": n, "args": a}
+
+                g.wrap_server(srv)
+                return await srv.dispatch(name, args)
+            sess = _FakeClientSession()
+            w = g.wrap_client_session(sess)
+            res = await w.call_tool(name, args)
+            if sess.calls:
+                executed.append((sess.calls[-1][0], sess.calls[-1][1]))
+            return res
+
+        gate_no_hitl = TiergateMcpGate(policy, audit_sink=sink)
+
+        # 1. Exact Spec §5.4 7-field predicate deny, single predicate call, zero leak
+        p_pred = _parse_blocked_payload(await _invoke(gate_no_hitl, "issue_refund", refund_args))
+        assert p_pred == expected_54_payload
+        assert "SECRET_PREDICATE_REASON_SHOULD_NOT_LEAK" not in json.dumps(p_pred)
+        assert len(pred_calls) == 1
+
+        # 2. Early static deny -> null digest & readback
+        p_deny = _parse_blocked_payload(await _invoke(gate_no_hitl, "drop_database", {}))
+        assert p_deny["reason_code"] == "policy_denied"
+        assert p_deny["readback_summary"] is None
+        assert p_deny["call_sha256"] is None
+
+        # 3. Ambiguity -> null digest & readback
+        p_ambig = _parse_blocked_payload(
+            await _invoke(gate_no_hitl, "lookup_one", {"order_id": "all"})
+        )
+        assert p_ambig["reason_code"] == "ambiguous_arguments"
+        assert p_ambig["readback_summary"] is None
+        assert p_ambig["call_sha256"] is None
+
+        # 4. Missing approval handler -> REQUIRE_APPROVAL with digest & readback
+        p_missing = _parse_blocked_payload(
+            await _invoke(gate_no_hitl, "approve_refund", {"order_id": "ORD-1042"})
+        )
+        assert p_missing["verdict"] == "require_approval"
+        assert p_missing["readback_summary"] is not None
+        assert p_missing["call_sha256"] is not None
+
+        # 5. Expired approval -> CONFIRMATION_EXPIRED
+        gate_exp = TiergateMcpGate(
+            policy,
+            approval_handler=lambda _: True,
+            approval_ttl_seconds=5.0,
+            clock=_step_clock([1_700_000_000.0, 1_700_000_000.0, 1_700_000_010.0]),
+            audit_sink=sink,
+        )
+        p_exp = _parse_blocked_payload(
+            await _invoke(gate_exp, "approve_refund", {"order_id": "ORD-1042"})
+        )
+        assert p_exp["reason_code"] == "confirmation_expired"
+        assert p_exp["call_sha256"] is not None
+
+        # 6. Inline & synthesized list[float] [1, 2.5] accepted; tuple & malformed rejected
+        assert executed == []
+        await _invoke(gate_no_hitl, "score_batch", {"weights": [1, 2.5]})
+        await _invoke(gate_no_hitl, "synth_weights", {"weights": [1, 2.5]})
+        assert len(executed) == 2
+        assert executed[0] == ("score_batch", {"weights": [1.0, 2.5]})
+        assert executed[1] == ("synth_weights", {"weights": [1.0, 2.5]})
+
+        for tool, bad in (
+            ("score_batch", {"weights": (1, 2.5)}),
+            ("synth_weights", {"weights": (1, 2.5)}),
+            ("score_batch", {"weights": [1.0, float("nan")]}),
+            ("score_batch", {"weights": [1.0, float("inf")]}),
+            ("score_batch", "not-a-mapping"),
+            ("score_batch", cyclic_dict),
+            ("score_batch", {"weights": cyclic_list}),
+        ):
+            p_bad = _parse_blocked_payload(await _invoke(gate_no_hitl, tool, bad))
+            assert p_bad["reason_code"] == "schema_violation"
+            assert p_bad["readback_summary"] is None
+            assert p_bad["call_sha256"] is None
+        assert len(executed) == 2
+
+        # 7. Caller list mutation across awaited approval defeated on both wrappers
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def _slow_approve(_: ApprovalRequest) -> bool:
+            entered.set()
+            await asyncio.wait_for(release.wait(), timeout=5.0)
+            return True
+
+        gate_mut = TiergateMcpGate(policy, approval_handler=_slow_approve, audit_sink=sink)
+        caller_tags = ["safe"]
+        caller_payload: dict[str, Any] = {"order_id": "ORD-1042", "tags": caller_tags}
+        task = asyncio.create_task(_invoke(gate_mut, "approve_refund", caller_payload))
+        await asyncio.wait_for(entered.wait(), timeout=5.0)
+        caller_tags.append("MUTATED")
+        caller_payload["order_id"] = "ORD-9999"
+        release.set()
+        await asyncio.wait_for(task, timeout=5.0)
+        assert executed[-1] == ("approve_refund", {"order_id": "ORD-1042", "tags": ["safe"]})
+        assert executed[-1][1]["tags"] is not caller_tags
+
+    async def _run() -> None:
+        await _run_mode("server")
+        await _run_mode("client")
+
+        # Also verify exact §5.4 7-field predicate deny via wrap_tool_handler
+        pred_calls.clear()
+        gate_th = TiergateMcpGate(policy)
+
+        async def _refund_handler(
+            order_id: str, amount_usd: float, currency: str, tags: list[str] | None = None
+        ) -> str:
+            return f"{order_id}:{amount_usd}:{currency}:{tags}"
+
+        w_th = gate_th.wrap_tool_handler("issue_refund", _refund_handler)
+        p_th = _parse_blocked_payload(
+            await w_th(order_id="ORD-1042", amount_usd=500.0, currency="USD")
+        )
+        assert p_th == expected_54_payload
+        assert len(pred_calls) == 1
+
+    asyncio.run(_run())
