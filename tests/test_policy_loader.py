@@ -928,6 +928,20 @@ def test_bytes_utf8_wrappers_duplicates_multidoc_and_rule_key_constraints() -> N
             "schema_version: 1\nrules:\n  1: {verdict: allow, args: {}}\n", format="yaml"
         )
 
+    # B2 regression: explicit !!map tag on empty/non-empty sequence or scalar must raise ValueError
+    for bad_map_yaml in (
+        "schema_version: 1\nrules:\n  t:\n    verdict: allow\n    args: !!map []\n",
+        'schema_version: 1\nrules:\n  t:\n    verdict: allow\n    args: !!map ""\n',
+        "schema_version: 1\nrules:\n  t:\n    verdict: allow\n    args: !!map [1]\n",
+    ):
+        with pytest.raises(ValueError, match="Expected YAML mapping"):
+            loads_tool_policy(bad_map_yaml, format="yaml")
+    ok_empty_args = loads_tool_policy(
+        "schema_version: 1\nrules:\n  t:\n    verdict: allow\n    args: {}\n",
+        format="yaml",
+    )
+    assert "t" in ok_empty_args.rules
+
     with pytest.raises(ValueError, match="Bad float"):
         loads_tool_policy(
             "schema_version: 1\nrules:\n  t:\n    verdict: allow\n    args:\n"

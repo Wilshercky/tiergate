@@ -28,7 +28,7 @@ from tiergate.policies import ToolPolicy, evaluate_tool_policy_detailed
 _EPOCH, _SKEW_US, _UNSET = datetime(1970, 1, 1, tzinfo=UTC), 5_000_000, object()
 _NM, _V, _RC = (None, None, None, None), m.PolicyGateVerdict, m.PolicyReasonCode
 _AK, _D = au.AuditEventKind, au.REASON_CODE_DEFAULT_DETAILS
-_MARA = _RC.MUTATING_ACTION_REQUIRES_APPROVAL
+_MARA, _LAT = _RC.MUTATING_ACTION_REQUIRES_APPROVAL, au.DETAIL_AUDIT_LATCHED
 _E1 = "timestamp_utc sequence kind scenario_id invocation_id tool_name verdict reason_code"
 _E2 = "call_sha256 readback_summary issued_at_utc expires_at_utc detail"
 _R = "tool_name readback_summary call_sha256 issued_at_utc expires_at_utc reason_code invocation_id"
@@ -156,7 +156,7 @@ def _eval_call(pol: ToolPolicy, q: Any, n: str, ok_n: bool, raw: Any, bf: bool, 
                 return sv
     try:
         call = m.ToolCall(name=n, arguments=cast(Mapping[str, Any], am))
-    except (ValidationError, ValueError, TypeError):
+    except (ValidationError, ValueError, TypeError, RecursionError):
         return sv
     ev = evaluate_tool_policy_detailed(call, policy=pol, quarantine=q)
     dec = _dec(n, ev.decision.verdict, ev.decision.reason_code)
@@ -263,26 +263,32 @@ class ToolGuard:
         def _enter() -> tuple[str, Any]:
             with self._lock:
                 act, iid = self._active_sessions, iid0
+                req(iid is None or iid not in act, f"{iid!r} already active")
                 req(len(act) < self._max, "Max active sessions", RuntimeError)
                 if iid is None:
                     while (iid := f"tg-sess-{next(self._sseq)}") in act:
                         continue
-                req(iid not in act, f"{iid!r} already active")
                 st = act[iid] = _S(iid, sid)
             return iid, partial(self._exit_sess, st, self._cur.set(st))
 
         return GuardSession(iid0, _enter)
 
-    def _acquire(self) -> _S:
+    def _acquire(self) -> tuple[_S, bool]:
         if (st := self._cur.get()) is not None:
             req(not st.closed, f"Cannot run in closed session {st.iid!r}", RuntimeError)
-            return st
-        return _S(f"tg-call-{next(self._cseq)}", self._sid)
+            return st, False
+        with self._lock:
+            return _S(f"tg-call-{next(self._cseq)}", self._sid), True
+
+    def _check_latch(self, s: _S, n: str) -> None:
+        if self._fc and s.err is not None:
+            self._emit(s, _AK.POLICY_GATE, n, _V.DENY, _RC.INTERNAL_ERROR, _NM, _LAT)
+            raise _derr(n, _RC.INTERNAL_ERROR)
 
     def _emit(self, s: _S, k: Any, n: str, v: Any, rc: Any, m4: Any = _NM, det: Any = None) -> bool:
         if self._sink is None:
             return True
-        strict, clk = self._fc and det != au.DETAIL_AUDIT_LATCHED, self._now()
+        strict, clk = self._fc and det != _LAT, self._now()
         if clk is None and strict:
             s.err = s.err or au.DETAIL_AUDIT_CLOCK_FAILED
             return False
@@ -300,9 +306,7 @@ class ToolGuard:
     def _begin(self, s: _S, tn: object, raw: object, bf: bool, nae: bool, is_sync: bool) -> Any:
         ok_n, pg = is_clean_str(tn), _AK.POLICY_GATE
         n = cast(str, tn) if ok_n else "<invalid>"
-        if self._fc and s.err is not None:
-            self._emit(s, pg, n, _V.DENY, _RC.INTERNAL_ERROR, _NM, au.DETAIL_AUDIT_LATCHED)
-            raise _derr(n, _RC.INTERNAL_ERROR)
+        self._check_latch(s, n)
         dec, sjson, rb, sha = _eval_call(self._policy, self._q, n, ok_n, raw, bf, nae)
         m4 = (sha, rb, None, None)
         if dec.verdict is _V.DENY or (dec.verdict is not _V.ALLOW and self._handler is None):
@@ -327,6 +331,8 @@ class ToolGuard:
 
     def _finish(self, s: _S, ctx: Any, val: Any, fail: bool) -> Any:
         n, sjson, rb, sha, _, _, iu, eu, hm = ctx
+        req(not s.closed, f"Cannot run in closed session {s.iid!r}", RuntimeError)
+        self._check_latch(s, n)
         rv, rc = _V.DENY, _RC.INTERNAL_ERROR
         if not fail and type(val) is bool:
             if not val:
@@ -342,30 +348,39 @@ class ToolGuard:
         raise _derr(n, _RC.INTERNAL_ERROR if rv is _V.ALLOW else rc, rb, sha)
 
     def _gate_sync(self, tn: Any, raw: Any, bf: bool = False, nae: bool = False) -> Any:
-        s = self._acquire()
-        if len(out := self._begin(s, tn, raw, bf, nae, True)) == 2:
-            return out
+        s, ep = self._acquire()
         try:
-            res, fail = cast(object, out[4](out[5])), False
-        except Exception:
-            res, fail = None, True
-        if inspect.isawaitable(res):
-            if inspect.iscoroutine(res):
-                res.close()
-            self._emit(s, _AK.HITL_RESOLVED, out[0], _V.DENY, _RC.INTERNAL_ERROR, out[8])
-            raise TypeError("Sync ToolGuard call received awaitable from approval_handler")
-        return self._finish(s, out, res, fail)
+            if len(out := self._begin(s, tn, raw, bf, nae, True)) == 2:
+                return out
+            try:
+                res, fail = cast(object, out[4](out[5])), False
+            except Exception:
+                res, fail = None, True
+            if inspect.isawaitable(res):
+                if inspect.iscoroutine(res):
+                    res.close()
+                req(not s.closed, f"Cannot run in closed session {s.iid!r}", RuntimeError)
+                self._emit(s, _AK.HITL_RESOLVED, out[0], _V.DENY, _RC.INTERNAL_ERROR, out[8])
+                raise TypeError("Sync ToolGuard call received awaitable from approval_handler")
+            return self._finish(s, out, res, fail)
+        finally:
+            if ep:
+                s.closed = True
 
     async def _gate_async(self, tn: Any, raw: Any, bf: bool = False, nae: bool = False) -> Any:
-        s = self._acquire()
-        if len(out := self._begin(s, tn, raw, bf, nae, False)) == 2:
-            return out
+        s, ep = self._acquire()
         try:
-            res: object = out[4](out[5])
-            val, fail = (await res if inspect.isawaitable(res) else res), False
-        except Exception:
-            val, fail = None, True
-        return self._finish(s, out, val, fail)
+            if len(out := self._begin(s, tn, raw, bf, nae, False)) == 2:
+                return out
+            try:
+                res: object = out[4](out[5])
+                val, fail = (await res if inspect.isawaitable(res) else res), False
+            except Exception:
+                val, fail = None, True
+            return self._finish(s, out, val, fail)
+        finally:
+            if ep:
+                s.closed = True
 
     def _run_s(self, fn: Any, a: Any, kw: Any, sig: Any = None, tn: Any = _UNSET) -> Any:
         s, name, raw = _prep(fn, a, kw, sig, tn)

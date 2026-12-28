@@ -509,6 +509,7 @@ def test_kwarg_collisions_positional_keyword_only_and_omitted_defaults() -> None
                     "collide": {
                         "verdict": "allow",
                         "args": {
+                            "self": {"type": "str"},
                             "func": {"type": "str"},
                             "tool_name": {"type": "str"},
                             "invocation_id": {"type": "str"},
@@ -528,20 +529,25 @@ def test_kwarg_collisions_positional_keyword_only_and_omitted_defaults() -> None
     )
     guard = ToolGuard(policy)
 
-    def collide(func: str, tool_name: str, invocation_id: str) -> tuple[str, str, str]:
-        return (func, tool_name, invocation_id)
+    def collide(
+        self: str, func: str, tool_name: str, invocation_id: str
+    ) -> tuple[str, str, str, str]:
+        return (self, func, tool_name, invocation_id)
 
     def shaped(
         pos_only: int, /, pos_or_kw: str = "def_b", *, kw_only: bool = True
     ) -> tuple[int, str, bool]:
         return (pos_only, pos_or_kw, kw_only)
 
-    assert guard.call(collide, func="f1", tool_name="t1", invocation_id="i1") == ("f1", "t1", "i1")
-    assert asyncio.run(guard.acall(collide, func="f2", tool_name="t2", invocation_id="i2")) == (
-        "f2",
-        "t2",
-        "i2",
+    assert guard.call(collide, self="s1", func="f1", tool_name="t1", invocation_id="i1") == (
+        "s1",
+        "f1",
+        "t1",
+        "i1",
     )
+    assert asyncio.run(
+        guard.acall(collide, self="s2", func="f2", tool_name="t2", invocation_id="i2")
+    ) == ("s2", "f2", "t2", "i2")
 
     assert guard.call(shaped, 7) == (7, "def_b", True)
     assert guard.call(shaped, 9, "custom", kw_only=False) == (9, "custom", False)
@@ -781,6 +787,32 @@ def test_approval_ttl_expiry_skew_rejection_and_handler_errors() -> None:
         executed += 1
         return "ok"
 
+    # 1a. Exact TTL expiry boundary: now == expires_at_utc allowed; +1us expired
+    g_exact_ok = ToolGuard(
+        policy,
+        approval_handler=lambda req: True,
+        approval_ttl_seconds=10.0,
+        clock=_step_clock([1000.0, 1010.0]),
+    )
+    assert g_exact_ok.call(issue_refund, order_id="ORD-1042", amount_usd=50.0, currency="USD") == (
+        "ok"
+    )
+    assert executed == 1
+
+    # 1b. Exact backward clock skew boundary: now == issued - 5.0s allowed; -5.000001s expired
+    g_skew_exact_ok = ToolGuard(
+        policy,
+        approval_handler=lambda req: True,
+        approval_ttl_seconds=60.0,
+        clock=_step_clock([1000.0, 995.0]),
+    )
+    assert (
+        g_skew_exact_ok.call(issue_refund, order_id="ORD-1042", amount_usd=50.0, currency="USD")
+        == "ok"
+    )
+    assert executed == 2
+    executed = 0
+
     # 1. Expired approval (now_us > expires_us) -> CONFIRMATION_EXPIRED, sanitized detail
     sink_exp = InMemoryAuditSink()
     # Clock calls: 1=issued (1000.0), 2=HITL_REQUESTED ts (1000.0), 3=post-handler (1010.000001),
@@ -960,6 +992,12 @@ def test_session_lifecycle_prefixes_duplicates_capacity_latch_and_stateless_reco
 
         with g_cap.session(invocation_id="s2"):
             assert g_cap.call(ping) == "pong"  # s2 is independent and sink recovered!
+            # N1: duplicate active invocation_id at capacity raises ValueError (not RuntimeError)
+            with (
+                pytest.raises(ValueError, match="already active"),
+                g_cap.session(invocation_id="s1"),
+            ):
+                pass  # pragma: no cover
             with (
                 pytest.raises(RuntimeError, match="Max active sessions"),
                 g_cap.session(invocation_id="s3"),
@@ -994,7 +1032,7 @@ def test_session_lifecycle_prefixes_duplicates_capacity_latch_and_stateless_reco
             g_req.call(ping)
         assert req_latched.value.decision.reason_code is PolicyReasonCode.INTERNAL_ERROR
 
-    # 6. HITL_REQUESTED strict audit failure latches and NEVER invokes handler
+    # 6. HITL_REQUESTED strict audit failure inside explicit session latches & blocks next call
     handler_called = False
 
     def _never_called(req: ApprovalRequest) -> bool:
@@ -1002,17 +1040,23 @@ def test_session_lifecycle_prefixes_duplicates_capacity_latch_and_stateless_reco
         handler_called = True
         return True
 
+    flaky_hitl = _FlakySink(fail_calls={1})
     g_hitl_fail = ToolGuard(
         policy,
         approval_handler=_never_called,
-        audit_sink=_FlakySink(fail_calls={1}),
+        audit_sink=flaky_hitl,
         audit_fail_closed=True,
         clock=_step_clock([1000.0]),
     )
-    with pytest.raises(ToolPolicyDeniedError) as hf_exc:
-        g_hitl_fail.call(issue_refund, order_id="ORD-1042", amount_usd=50.0, currency="USD")
-    assert hf_exc.value.decision.reason_code is PolicyReasonCode.INTERNAL_ERROR
-    assert not handler_called
+    with g_hitl_fail.session(invocation_id="hitl-req-latch"):
+        with pytest.raises(ToolPolicyDeniedError) as hf_exc:
+            g_hitl_fail.call(issue_refund, order_id="ORD-1042", amount_usd=50.0, currency="USD")
+        assert hf_exc.value.decision.reason_code is PolicyReasonCode.INTERNAL_ERROR
+        assert not handler_called
+        with pytest.raises(ToolPolicyDeniedError) as hf_next:
+            g_hitl_fail.call(ping)
+        assert hf_next.value.decision.reason_code is PolicyReasonCode.INTERNAL_ERROR
+        assert flaky_hitl.events[-1].detail == DETAIL_AUDIT_LATCHED
 
 
 def test_detached_exited_task_and_cancelled_async_session() -> None:
@@ -1278,3 +1322,293 @@ def test_additional_edge_cases_hitl_resolved_failures_sessions_and_mcp_gate_pari
             g_clk_fail.call(ping)
         assert exc_c2.value.decision.reason_code is PolicyReasonCode.INTERNAL_ERROR
     assert sink_clk.events[-1].detail == DETAIL_AUDIT_LATCHED
+
+
+def test_b1_suspended_approval_closed_session_sibling_latch_and_sync_awaitable() -> None:
+    policy = loads_tool_policy(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "rules": {
+                    "ping": {"verdict": "allow", "args": {}},
+                    "act": {"verdict": "require_approval", "args": {}},
+                },
+            }
+        )
+    )
+
+    # (a) Closed/reused session: child paused in approval_handler must fail closed on release
+    sink_closed = InMemoryAuditSink()
+    ran_closed = 0
+
+    def act() -> int:
+        nonlocal ran_closed
+        ran_closed += 1
+        return 321
+
+    def ping() -> str:
+        return "pong"
+
+    async def _run_closed_reuse() -> None:
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def _handler(_req: ApprovalRequest) -> bool:
+            entered.set()
+            await asyncio.wait_for(release.wait(), timeout=5.0)
+            return True
+
+        g = ToolGuard(
+            policy,
+            approval_handler=_handler,
+            audit_sink=sink_closed,
+            clock=_step_clock([1000.0]),
+        )
+        async with g.session(invocation_id="shared"):
+            task = asyncio.create_task(g.acall(act))
+            await asyncio.wait_for(entered.wait(), timeout=5.0)
+
+        async with g.session(invocation_id="shared"):
+            assert await g.acall(ping) == "pong"
+            assert await g.acall(ping) == "pong"
+            release.set()
+            with pytest.raises(RuntimeError, match="closed session"):
+                await asyncio.wait_for(task, timeout=5.0)
+
+    asyncio.run(_run_closed_reuse())
+    assert ran_closed == 0
+    assert [(e.invocation_id, e.sequence, e.kind, e.verdict) for e in sink_closed.events] == [
+        ("shared", 1, AuditEventKind.HITL_REQUESTED, PolicyGateVerdict.REQUIRE_APPROVAL),
+        ("shared", 1, AuditEventKind.POLICY_GATE, PolicyGateVerdict.ALLOW),
+        ("shared", 2, AuditEventKind.POLICY_GATE, PolicyGateVerdict.ALLOW),
+    ]
+
+    # (b) Mid-flight sibling latch: sibling strict audit failure latches before handler returns
+    flaky_mid = _FlakySink(fail_calls={2})
+    ran_mid = 0
+
+    async def _run_sibling_latch() -> None:
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        def act() -> int:
+            nonlocal ran_mid
+            ran_mid += 1
+            return 999
+
+        async def _handler(_req: ApprovalRequest) -> bool:
+            entered.set()
+            await asyncio.wait_for(release.wait(), timeout=5.0)
+            return True
+
+        g = ToolGuard(
+            policy,
+            approval_handler=_handler,
+            audit_sink=flaky_mid,
+            audit_fail_closed=True,
+            clock=_step_clock([1000.0]),
+        )
+        async with g.session(invocation_id="mid-sess"):
+            task_a = asyncio.create_task(g.acall(act))
+            await asyncio.wait_for(entered.wait(), timeout=5.0)
+            # Sibling call B triggers strict sink failure on attempt #2, latching mid-sess
+            with pytest.raises(ToolPolicyDeniedError) as sib_exc:
+                await g.acall(ping)
+            assert sib_exc.value.decision.reason_code is PolicyReasonCode.INTERNAL_ERROR
+            # Sink has now recovered (attempt #3+ succeeds), release call A
+            release.set()
+            with pytest.raises(ToolPolicyDeniedError) as a_exc:
+                await asyncio.wait_for(task_a, timeout=5.0)
+            expected_ie = REASON_CODE_DEFAULT_DETAILS[PolicyReasonCode.INTERNAL_ERROR]
+            assert a_exc.value.decision.reason_code is PolicyReasonCode.INTERNAL_ERROR
+            assert a_exc.value.decision.detail == expected_ie
+            assert str(a_exc.value) == f"act: {expected_ie}"
+
+    asyncio.run(_run_sibling_latch())
+    assert ran_mid == 0
+    assert not any(e.verdict is PolicyGateVerdict.ALLOW for e in flaky_mid.events)
+    assert flaky_mid.events[-1].detail == DETAIL_AUDIT_LATCHED
+
+    # (c) Sync unexpected-awaitable when session closed during handler: closes coro, raises
+    # RuntimeError, and writes zero stale HITL_RESOLVED event
+    sink_sync_close = InMemoryAuditSink()
+    leaked_coros: list[Any] = []
+    sess_holder: list[GuardSession] = []
+
+    async def _leaked() -> bool:
+        return True
+
+    def _sync_close_and_leak(_req: ApprovalRequest) -> Any:
+        sess_holder[0].__exit__(None, None, None)
+        coro = _leaked()
+        leaked_coros.append(coro)
+        return coro
+
+    g_sc = ToolGuard(
+        policy,
+        approval_handler=_sync_close_and_leak,
+        audit_sink=sink_sync_close,
+        clock=_step_clock([1000.0]),
+    )
+    s_sc = g_sc.session(invocation_id="sync-close")
+    sess_holder.append(s_sc)
+    with s_sc, pytest.raises(RuntimeError, match="closed session"):
+        g_sc.call(act)
+    assert len(leaked_coros) == 1
+    assert leaked_coros[0].cr_frame is None
+    assert [e.kind for e in sink_sync_close.events] == [AuditEventKind.HITL_REQUESTED]
+
+
+def test_b3_cyclic_argument_normalized_to_audited_schema_violation() -> None:
+    policy = loads_tool_policy(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "rules": {
+                    "vector": {
+                        "verdict": "allow",
+                        "args": {"x": {"type": "list", "items": "float"}},
+                    }
+                },
+            }
+        )
+    )
+    executed = 0
+
+    def vector(x: list[float]) -> int:
+        nonlocal executed
+        executed += 1
+        return len(x)
+
+    cyclic: list[Any] = []
+    cyclic.append(cyclic)
+
+    for label in ("call", "acall", "gate_sync", "gate_async"):
+        sink = InMemoryAuditSink()
+        g = ToolGuard(policy, audit_sink=sink, clock=_step_clock([1000.0]))
+
+        def _invoke(lbl: str = label, guard: ToolGuard = g) -> Any:
+            if lbl == "call":
+                return guard.call(vector, cyclic)
+            if lbl == "acall":
+                return asyncio.run(guard.acall(vector, cyclic))
+            if lbl == "gate_sync":
+                return guard._gate_sync("vector", {"x": cyclic})  # pyright: ignore[reportPrivateUsage]
+            return asyncio.run(
+                guard._gate_async("vector", {"x": cyclic})  # pyright: ignore[reportPrivateUsage]
+            )
+
+        with pytest.raises(ToolPolicyDeniedError) as exc_info:
+            _invoke()
+        exc = exc_info.value
+        assert exc.decision.reason_code is PolicyReasonCode.SCHEMA_VIOLATION
+        assert exc.readback_summary is None
+        assert exc.call_sha256 is None
+        assert len(sink.events) == 1
+        assert sink.events[0].kind is AuditEventKind.POLICY_GATE
+        assert sink.events[0].reason_code is PolicyReasonCode.SCHEMA_VIOLATION
+    assert executed == 0
+
+
+def test_b4_ephemeral_stateless_disposal_and_pinned_session_ownership(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    policy = loads_tool_policy(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "rules": {
+                    "ping": {"verdict": "allow", "args": {}},
+                    "act": {"verdict": "require_approval", "args": {}},
+                    "drop": {"verdict": "deny", "args": {}},
+                },
+            }
+        )
+    )
+
+    def ping() -> str:
+        return "pong"
+
+    def act() -> str:
+        return "acted"
+
+    def drop() -> str:
+        return "dropped"
+
+    # 1. Retained denial traceback frame's ephemeral local state is marked closed=True
+    g = ToolGuard(policy, clock=_step_clock([1000.0]))
+    with pytest.raises(ToolPolicyDeniedError) as deny_exc:
+        g.call(drop)
+    tb = deny_exc.tb
+    found_states: list[Any] = []
+    while tb is not None:
+        if "s" in tb.tb_frame.f_locals and hasattr(tb.tb_frame.f_locals["s"], "closed"):
+            found_states.append(tb.tb_frame.f_locals["s"])
+        tb = tb.tb_next
+    assert found_states
+    assert all(st.iid == "tg-call-1" and st.closed is True for st in found_states)
+
+    # 2. Normal return closes ephemeral state, while pinned state stays open until exit
+    acquired: list[Any] = []
+    orig_acquire = g._acquire  # pyright: ignore[reportPrivateUsage]
+
+    def _spy_acquire() -> Any:
+        res = orig_acquire()
+        acquired.append(res[0])
+        return res
+
+    monkeypatch.setattr(g, "_acquire", _spy_acquire)
+    assert g.call(ping) == "pong"
+    assert acquired[-1].iid == "tg-call-2"
+    assert acquired[-1].closed is True
+
+    with g.session(invocation_id="pinned-own"):
+        assert g.call(ping) == "pong"
+        pinned_st = acquired[-1]
+        assert pinned_st.iid == "pinned-own"
+        assert pinned_st.closed is False
+        with pytest.raises(ToolPolicyDeniedError):
+            g.call(drop)
+        assert pinned_st.closed is False
+    assert pinned_st.closed is True
+
+    # 3. CancelledError during awaited approval closes ephemeral state, keeps pinned open until exit
+    async def _run_cancel_disposal() -> None:
+        entered = asyncio.Event()
+
+        async def _hang(_req: ApprovalRequest) -> bool:
+            entered.set()
+            await asyncio.sleep(10)
+            return True
+
+        g_c = ToolGuard(policy, approval_handler=_hang, clock=_step_clock([1000.0]))
+        seen: list[Any] = []
+        orig_c = g_c._acquire  # pyright: ignore[reportPrivateUsage]
+
+        def _spy_c() -> Any:
+            res = orig_c()
+            seen.append(res[0])
+            return res
+
+        monkeypatch.setattr(g_c, "_acquire", _spy_c)
+        t_ep = asyncio.create_task(g_c.acall(act))
+        await asyncio.wait_for(entered.wait(), timeout=5.0)
+        assert seen[-1].closed is False
+        t_ep.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(t_ep, timeout=5.0)
+        assert seen[-1].closed is True
+
+        # Pinned session stays open across a cancelled inner task until session exit
+        entered.clear()
+        async with g_c.session(invocation_id="pin-cancel"):
+            t_pin = asyncio.create_task(g_c.acall(act))
+            await asyncio.wait_for(entered.wait(), timeout=5.0)
+            pin_st = seen[-1]
+            t_pin.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(t_pin, timeout=5.0)
+            assert pin_st.closed is False
+        assert pin_st.closed is True
+
+    asyncio.run(_run_cancel_disposal())

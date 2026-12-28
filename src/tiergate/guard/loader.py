@@ -137,6 +137,7 @@ def _parse_raw(text: str, fmt: Literal["json", "yaml"]) -> dict[str, Any]:
             return ym.SafeLoader.compose_node(self, parent, index)
 
         def construct_mapping(self, node: Any, deep: bool = False) -> dict[str, Any]:
+            req(isinstance(node, ym.MappingNode), "Expected YAML mapping")
             out: dict[str, Any] = {}
             for kn, vn in node.value:
                 req(kn.tag != "tag:yaml.org,2002:merge", "YAML merge keys forbidden")
