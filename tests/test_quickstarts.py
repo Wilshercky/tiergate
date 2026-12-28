@@ -113,6 +113,57 @@ def test_mcp_gate_quickstart_runs_offline_core_only() -> None:
     assert "demo-mcp-secret-999" not in out
 
 
+_MCP_RESULT_SHAPE_RUNNER = (
+    "import runpy, socket, sys, types\n"
+    "def _deny(*a, **k):\n"
+    "    raise RuntimeError('network blocked in offline quickstart test')\n"
+    "socket.socket.connect = _deny\n"
+    "socket.socket.connect_ex = _deny\n"
+    "socket.create_connection = _deny\n"
+    "attr_name, script = sys.argv[1], sys.argv[2]\n"
+    "class _StubTextContent:\n"
+    "    def __init__(self, *, type='text', text=''):\n"
+    "        self.type = type\n"
+    "        self.text = text\n"
+    "class _StubCallToolResult:\n"
+    "    def __init__(self, *, content, isError=False):\n"
+    "        self.content = content\n"
+    "        setattr(self, attr_name, isError)\n"
+    "mcp_mod = types.ModuleType('mcp')\n"
+    "mcp_types = types.ModuleType('mcp.types')\n"
+    "mcp_types.CallToolResult = _StubCallToolResult\n"
+    "mcp_types.TextContent = _StubTextContent\n"
+    "mcp_mod.types = mcp_types\n"
+    "sys.modules['mcp'] = mcp_mod\n"
+    "sys.modules['mcp.types'] = mcp_types\n"
+    "sys.argv = [script]\n"
+    "runpy.run_path(script, run_name='__main__')\n"
+)
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize("attr_name", ["is_error", "isError"])
+def test_mcp_gate_quickstart_supports_is_error_and_isError_shapes(attr_name: str) -> None:
+    clean_env = {key: value for key, value in os.environ.items() if not key.endswith("_API_KEY")}
+    clean_env["PYTHONHASHSEED"] = "1"
+    proc = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", _MCP_RESULT_SHAPE_RUNNER, attr_name, str(MCP_GATE_EXAMPLE)],
+        cwd=REPO_ROOT,
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=_SUBPROCESS_TIMEOUT_SECONDS,
+    )
+    _assert_clean_output(proc)
+    assert "blocked_isError: True" in proc.stdout
+    assert 'api_key="[REDACTED]"' in proc.stdout
+    assert (
+        "cross_boundary: server=1 client=1 both_allow=2 both_block_server=0 rewrap=1" in proc.stdout
+    )
+    assert "demo-mcp-secret-999" not in proc.stdout
+
+
 @pytest.mark.e2e
 @pytest.mark.adk
 def test_adk_hitl_audit_quickstart_runs_offline_core_only() -> None:

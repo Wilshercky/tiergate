@@ -32,14 +32,14 @@ Keeping every milestone in **Draft PR until blind adversarial review returns PAS
 
 ## 3. Process Notes & Engineering Discipline
 
-- **Async & subprocess test timeouts**: Enforcing explicit `timeout=15` on every test subprocess and `asyncio.wait_for(..., timeout=5.0)` on async waits eliminates hanging CI runs and turns deadlocks into immediate deterministic failures.
+- **M22 quickstart timeout bounds**: Enforcing explicit `timeout=15` on subprocess invocations in `tests/test_quickstarts.py` and an `asyncio.wait_for(..., timeout=5.0)` coroutine bound in `examples/mcp_gate_quickstart.py` keeps the M22 quickstart smoke checks bounded so stalled subprocesses or async calls fail fast instead of hanging.
 - **Strict 9-bucket LOC discipline**: All nine buckets landed cleanly under ceiling with zero growth across the 7 existing `v0.4.0` packages — `core` `2,501/2,520`, `context` `585/600`, `graph` `597/600`, `meta` `686/700`, `policies` `537/600`, `audit` `397/400`, `guard` `699/700`, `adapters/adk` `2,498/2,500`, `adapters/mcp` `479/500`.
-- **Cross-boundary contract clarity**: Documenting `wrap_server` and `wrap_client_session` as independent trust boundaries (`1 / 1 / 2 / 0`, same-boundary rewrap `1`) kept `TiergateMcpGate` both simpler and safer — server enforcement can never be weakened by client-side state.
+- **Cross-boundary contract clarity**: Documenting `wrap_server` and `wrap_client_session` as independent trust boundaries (`1 / 1 / 2 / 0`, same-boundary rewrap using the same gate instance = `1`, while distinct gate instances intentionally stack) kept `TiergateMcpGate` both simpler and safer — server enforcement can never be weakened by client-side state.
 - **Python 3.12 lockfile hygiene**: Running `UV_PYTHON=3.12` consistently prevented host Python 3.15 from mutating `uv.lock`, preserving a 1-line `0.4.0 -> 0.5.0` lockfile diff across `46` packages.
 
 ## 4. Copy-Pasteable `v0.5.0` GitHub Release Notes
 
-```markdown
+````markdown
 ## tiergate v0.5.0 — Declarative Policy Documents, Standalone Tool Guard & In-Process MCP Gate
 
 `tiergate v0.5.0` brings `tiergate`'s closed-world `Tool Policy`, redacted approval TTLs, and fail-closed `Audit Event` pipelines to **any Python application and any Model Context Protocol (MCP) server or client** — with zero new core runtime dependencies.
@@ -54,7 +54,7 @@ Keeping every milestone in **Draft PR until blind adversarial review returns PAS
   - Frozen immutable `validated_snapshot`, secret-redacted `ApprovalRequest` TTL with integer-microsecond expiry & `5.0s` backward clock-skew guard, static `REASON_CODE_DEFAULT_DETAILS` exception details, ephemeral stateless request isolation, and pinned `guard.session(...)` `AuditSink` fail-closed latching.
 - **Single shared in-process `TiergateMcpGate` (`tiergate.adapters.mcp`)**:
   - Wrap MCP servers (`FastMCP`, `MCPServer`, low-level `mcp.server.Server`, or duck-typed handlers via `wrap_server` / `wrap_tool_handler`) and MCP clients (`ClientSession` via `wrap_client_session`) with atomic optional extra `pip install "tiergate[mcp]"`.
-  - Independent cross-boundary trust enforcement (`1 / 1 / 2 / 0`; same-boundary rewrap idempotent `1`), default `list_tools()` filtering (`DENY` and undeclared tools hidden), and MCP-compliant secret-redacted `CallToolResult(isError=True)` JSON payloads.
+  - Independent cross-boundary trust enforcement (`1 / 1 / 2 / 0`; same-boundary rewrap using the same gate instance is idempotent `1`, while distinct gate instances intentionally stack), default `list_tools()` filtering (`DENY` and undeclared tools hidden), and MCP-compliant secret-redacted `CallToolResult(isError=True)` JSON payloads.
 - **Copy-pasteable offline quickstarts**:
   - `examples/policy_guard_quickstart.py` — JSON/YAML `Policy Document` + `ToolGuard` + redacted `ApprovalRequest` TTL + `0o600` `JsonlAuditSink`
   - `examples/mcp_gate_quickstart.py` — `TiergateMcpGate` server & client wrapping + `list_tools()` filtering + `1 / 1 / 2 / 0` cross-boundary verification
@@ -75,22 +75,22 @@ pip install "tiergate[adk]"   # + Google ADK plugin integration (google-adk>=1.1
 - Zero net LOC growth across all 7 existing `v0.4.0` packages; all 9 `ADR-0007` buckets within ceiling.
 - Immutable optimizer SHA-256 locks (`policy.py`, `grader.py`) and `460/460` `v1`+`v2` `Run Trace` hashes byte-identical.
 - Full verification details in `docs/audit-v0.5.0.md`.
-```
+````
 
 ## 5. Wave 0–3 Promotion & Adoption Checklist
 
-### Wave 0 — Pre-Tag / Release-Day Polish (Operator Action After Merge & Tag)
+### Wave 0 — Pre-Tag Polish (Operator Action After Merge, Before Tagging `v0.5.0`)
 
-Copy-pasteable (**UNEXECUTED** during M22) GitHub repository topics command:
+`google-adk` is already present among the repository's 7 existing GitHub topics (`agent-security`, `gemini`, `google-adk`, `llm-evaluation`, `llm-routing`, `prompt-injection`, `python`). Copy-pasteable (**UNEXECUTED** during M22) minimal command adding the 5 missing topics so all 6 target topics (`mcp`, `google-adk`, `ai-agents`, `guardrails`, `pydantic`, `opentelemetry`) are active:
 
 ```bash
-gh repo edit Wilshercky/tiergate --add-topic mcp --add-topic google-adk --add-topic ai-agents --add-topic guardrails --add-topic pydantic --add-topic opentelemetry
+gh repo edit Wilshercky/tiergate --add-topic mcp --add-topic ai-agents --add-topic guardrails --add-topic pydantic --add-topic opentelemetry
 ```
 
 - [x] Ship copy-pasteable offline core-only quickstarts (`examples/policy_guard_quickstart.py`, `examples/mcp_gate_quickstart.py`) + smoke tests (`tests/test_quickstarts.py`).
 - [x] Sync `README.md` architecture diagram, 9-bucket LOC table, `1 / 1 / 2 / 0` MCP contract, atomic extras, `SECURITY.md`, and `CODING_STANDARDS.md`.
 - [x] Refresh PyPI Trove classifiers and keywords in `pyproject.toml`.
-- [ ] Run operator-approved `v0.5.0` tag, PyPI publish, GitHub Release creation (using §4 notes above), and the `gh repo edit` topics command above after blind review and merge to `main`.
+- [ ] After blind review and merge to `main`, run the Wave 0 `gh repo edit` topics command above before tagging `v0.5.0`, then execute the operator-approved `v0.5.0` tag, PyPI publish, and GitHub Release creation using §4 notes above.
 
 ### Wave 1 — Release Distribution (Days 0–2 Post-PyPI)
 

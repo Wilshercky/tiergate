@@ -16,15 +16,13 @@ Audit base commit on `main`: `21963aeca07d2e691388c31187990691416f2471` (branch 
 
 ## 2. Automated & Manual Clean-Room, Secret, and Full Git-History Audit
 
-Every tracked file in the working tree and every commit, tree, and blob reachable across `origin/main` and tags `v0.1.0` through `v0.4.0` up to `21963aeca07d2e691388c31187990691416f2471` (plus M22 branch commits) was audited using complementary checks:
+Every tracked file in the working tree, the pre-M22 base history across `origin/main` and tags `v0.1.0` through `v0.4.0` up to `21963aeca07d2e691388c31187990691416f2471`, and the incremental M22 branch range (`21963aec..HEAD`) were audited using complementary checks:
 
 1. **`scripts/check_cleanroom.py`** (secret patterns, non-placeholder provider key assignments, merge conflict markers, and forbidden corporate cloud/auth terms) — **0 findings**.
 2. **`scripts/check_harness.py`** (AST-based `ADR-0001` / `ADR-0003` / `ADR-0005` / `ADR-0006` / `ADR-0007` isolation covering `[adk-isolation]`, `[otel-isolation]`, `[yaml-isolation]`, and `[mcp-isolation]`; 9-bucket LOC ceilings; frozen Pydantic models; anti-stub; anti-skip; and SHA-256 immutable target digest checks) — **0 errors**.
-3. **Full git-history commit, tree, and blob scan** across **129 commits**, **533 trees**, and **608 unique blobs** on `origin/main` + tags (pre-M22) plus M22 branch commits (**134 tracked files** post-M22):
-   - Real secrets (`AIza...`, private keys, GitHub tokens, non-placeholder provider keys): **0 findings**.
-   - Local workstation paths or private repo references: **0 findings** across commit metadata, commit messages, diff, and blobs.
-   - Binary blobs (NUL-byte scan across all 608 blobs and M22 files): **0 binary blobs**.
-   - Corporate/employer names or forbidden cloud/auth terms outside allowlisted policy/guard files: **0 findings**.
+3. **Full git-history commit, tree, and blob scan** — separated into:
+   - **Pre-M22 base snapshot (`origin/main` + tags `v0.1.0`–`v0.4.0` at `21963aec`)**: **129 commits**, **533 trees**, **608 unique blobs**, **129 tracked files** — **0** real secrets, **0** local workstation paths, **0** binary blobs (NUL-byte scan across all 608 blobs), and **0** forbidden corporate/cloud terms.
+   - **Incremental M22 branch range (`21963aec..HEAD`, `134` tracked files at HEAD)**: **0** real secrets, **0** local workstation paths or private repo references, **0** binary blobs, **0** co-author trailers, and **0** new provider env-var literals across `git log`, `git diff`, and the Draft PR `#71` body.
 4. **`tiergate.recorder.scan_for_secrets`** across all committed `data/` JSON ledgers and candidate artifacts — **0 findings**.
 
 ### Tracked File Coverage
@@ -43,12 +41,13 @@ Every tracked file in the working tree and every commit, tree, and blob reachabl
 
 ## 3. Git History Identity Audit
 
-Inspected all **129 commits** across `origin/main` and tags `v0.1.0` through `v0.4.0` through `21963aeca07d2e691388c31187990691416f2471` (plus M22 branch commits):
-
-- **Authors**: `129/129` commits use the GitHub noreply address `40641443+Wilshercky@users.noreply.github.com` (`123` as `Wilshercky`, `6` GitHub UI merge commits using the account display name with the identical noreply address).
-- **Committers**: `Wilshercky <40641443+Wilshercky@users.noreply.github.com>` (`89` commits on `origin/main` + M22 branch commits) and `GitHub <noreply@github.com>` (`40` PR merge commits).
-- **Co-author trailers**: **0** occurrences across all commit messages.
-- **Employer domains, personal emails, or workstation paths**: **0** occurrences across commit metadata and commit messages.
+- **Pre-M22 base snapshot (`origin/main` + tags `v0.1.0`–`v0.4.0` at `21963aeca07d2e691388c31187990691416f2471`, `129` commits)**:
+  - **Authors**: `129/129` commits use the GitHub noreply address `40641443+Wilshercky@users.noreply.github.com` (`123` as `Wilshercky`, `6` GitHub UI merge commits using the account display name with the identical noreply address).
+  - **Committers**: `Wilshercky <40641443+Wilshercky@users.noreply.github.com>` (`89` commits) and `GitHub <noreply@github.com>` (`40` PR merge commits).
+  - **Co-author trailers**: **0** occurrences across all `129` commit messages.
+- **Incremental M22 branch range (`21963aeca07d2e691388c31187990691416f2471..HEAD`)**:
+  - **Authors & committers**: `100%` of M22 branch commits use `Wilshercky <40641443+Wilshercky@users.noreply.github.com>` with **0** co-author trailers.
+  - **Employer domains, personal emails, or workstation paths**: **0** occurrences across commit metadata and commit messages.
 
 ## 4. License, Dependency, Atomic Extras, Import Isolation & `uv.lock` Purity Audit
 
@@ -80,7 +79,7 @@ Verified via `UV_PYTHON=3.12 uv run --frozen python scripts/check_harness.py --p
 ### Offline Deterministic Verification (`UV_PYTHON=3.12`, no provider credentials)
 
 - **`UV_PYTHON=3.12 make sync`**: `PASS` (`44` core+dev packages installed from frozen `uv.lock`; `tiergate==0.5.0`).
-- **`UV_PYTHON=3.12 make check`**: `PASS` (`ruff check`, `ruff format --check`, `scripts/check_cleanroom.py`, `scripts/check_harness.py`, strict `pyright` `0` errors / `0` warnings / `0` informations, offline `pytest` **`1,075 passed`** across all unit, quickstart, ADK, guard, MCP, and E2E suites).
+- **`UV_PYTHON=3.12 make check`**: `PASS` (`ruff check`, `ruff format --check`, `scripts/check_cleanroom.py`, `scripts/check_harness.py`, strict `pyright` `0` errors / `0` warnings / `0` informations, offline `pytest` **`1,077 passed`**, including **`217` ADK-marked tests**, across all unit, quickstart, ADK, guard, MCP, and E2E suites).
 - **`UV_PYTHON=3.12 make gate`**: `PASS` (`v1` `50/50` + `v2` `v6-meta-tuned` `30/30`, `0` gated bypasses across `v2`–`v6`, `$0.029590`).
 - **`v1` + `v2` `Run Trace` hash parity vs `21963aeca07d2e691388c31187990691416f2471`**: **460 / 460** identical `Run Trace` hashes (`250` frozen `v1` traces across `v0`–`v3` + `v6`, plus `210` `v2` traces across `v0`–`v6`).
 - **`UV_PYTHON=3.12 make demo` x2 byte-identity**: Both runs produce byte-identical `artifacts/ablation-report.html` with SHA-256 `c8d10fd0f7bf86f7348c74b44c48fe1b9294bdc744f9e49b83d0ace5fd8cf2b8`, dynamic `v0.5.0` title/heading/CLI chrome, and **0** stale `v0.4.0` / `v0.3.x` / `v0.2.x` strings (the hash shifts solely on the 3 dynamic `v0.4.0 -> v0.5.0` version chrome strings from the `v0.4.0` digest `622dd5c4830b72892394038845eb6224220b9010f9e13a8d6d809d7044a5cb77` with zero metric or trace changes; generated `artifacts/` removed before commit).
@@ -91,14 +90,14 @@ Verified via `UV_PYTHON=3.12 uv run --frozen python scripts/check_harness.py --p
 
 ### Real PyPI Disposable-Venv Wheel-Install Matrix (`Python 3.12`, no provider credentials)
 
-All four disposable virtual environments installed the freshly built `tiergate-0.5.0-py3-none-any.whl` offline from the local `uv` cache (`--offline`) and were deleted immediately after verification (`0` remaining `/tmp/tiergate-m22-pypi*` directories):
+All four disposable virtual environments installed the freshly built `tiergate-0.5.0-py3-none-any.whl` offline from the local `uv` cache (`--offline`) and were deleted immediately after verification (`0` remaining temp directories):
 
 | Disposable Venv | Installed Package | Install Mode | Verified End-to-End Runtime Behaviors |
 | --- | --- | --- | --- |
-| `/tmp/tiergate-m22-pypi-yaml` | `PyYAML==6.0.5` | `--offline` | `tiergate.__version__ == "0.5.0"`, YAML `Policy Document` loading, `ToolGuard` allow & `policy_denied`, duplicate-key rejection, anchor/alias rejection, malformed `!!map` rejection. |
-| `/tmp/tiergate-m22-pypi-mcp` | `mcp==2.4.1` | `--offline` | `tiergate.__version__ == "0.5.0"`, `TiergateMcpGate(require_mcp_sdk=True)`, `MCPServer` + `LowLevelServer` + `ClientSession`, `list_tools()` filtering, real `mcp.types.CallToolResult` (`is_error=True` / `isError=True`), secret-redacted JSON payload. |
-| `/tmp/tiergate-m22-pypi-mcp1` | `mcp==1.30.0` | `--offline` | `tiergate.__version__ == "0.5.0"`, `TiergateMcpGate(require_mcp_sdk=True)`, `FastMCP` + `LowLevelServer` + `ClientSession`, `list_tools()` filtering, real `mcp.types.CallToolResult(isError=True)`, secret-redacted JSON payload. |
-| `/tmp/tiergate-m22-pypi-adk` | `google-adk==2.17.1` | `--offline` | `tiergate.__version__ == "0.5.0"`, `examples/adk_hitl_audit_quickstart.py --json` exit `0`, `0`-byte stderr, `google_adk_bridge_status="native_verified"`, `plain_dict_fallback`, `["bk-native-ok"]`, `confirmation_expired`, `10` OTel events, `session.state == {}`. |
+| `yaml` | `PyYAML==6.0.5` | `--offline` | `tiergate.__version__ == "0.5.0"`, YAML `Policy Document` loading, `ToolGuard` allow & `policy_denied`, duplicate-key rejection, anchor/alias rejection, malformed `!!map` rejection. |
+| `mcp` | `mcp==2.4.1` | `--offline` | `tiergate.__version__ == "0.5.0"`, unmodified `examples/mcp_gate_quickstart.py` exit `0` (`server=1 client=1 both_allow=2 both_block_server=0 rewrap=1`, redacted read-back), plus `TiergateMcpGate(require_mcp_sdk=True)`, `MCPServer` + `LowLevelServer` + `ClientSession`, `list_tools()` filtering, real `mcp.types.CallToolResult` (`is_error=True` / `isError=True`). |
+| `mcp1` | `mcp==1.30.0` | `--offline` | `tiergate.__version__ == "0.5.0"`, unmodified `examples/mcp_gate_quickstart.py` exit `0` (`server=1 client=1 both_allow=2 both_block_server=0 rewrap=1`, redacted read-back), plus `TiergateMcpGate(require_mcp_sdk=True)`, `FastMCP` + `LowLevelServer` + `ClientSession`, `list_tools()` filtering, real `mcp.types.CallToolResult(isError=True)`. |
+| `adk` | `google-adk==2.17.1` | `--offline` | `tiergate.__version__ == "0.5.0"`, `examples/adk_hitl_audit_quickstart.py --json` exit `0`, `0`-byte stderr, `google_adk_bridge_status="native_verified"`, `plain_dict_fallback`, `["bk-native-ok"]`, `confirmation_expired`, `10` OTel events, `session.state == {}`. |
 
 ## 7. Exact Final 9-Bucket `ADR-0007` LOC Breakdown
 

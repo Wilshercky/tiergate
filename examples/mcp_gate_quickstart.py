@@ -4,12 +4,13 @@
 Runs with zero optional extras, zero network calls, and lightweight stdlib duck-typed
 MCP server/client objects.
 
-Independent cross-boundary contract (1 / 1 / 2 / 0, same-boundary rewrap = 1):
+Independent cross-boundary contract (1 / 1 / 2 / 0, same-boundary rewrap using same gate = 1):
 - `wrap_server(server)` alone enforces at the server trust boundary (1 evaluation).
 - `wrap_client_session(session)` alone enforces at the client trust boundary (1 evaluation).
 - Wrapping both enforces independently at both boundaries (2 evaluations on client allow;
   0 server evaluations when the client blocks before forwarding).
-- Same-boundary rewrapping (`wrap_server` twice or `wrap_client_session` twice) is idempotent (1).
+- Same-boundary rewrapping using the same gate instance (`wrap_server` twice or
+  `wrap_client_session` twice) is idempotent (1); distinct gate instances intentionally stack.
 
 Real MCP SDK wiring (`pip install "tiergate[mcp]"`):
     from tiergate.adapters.mcp import TiergateMcpGate
@@ -104,7 +105,8 @@ async def _run_demo() -> None:
     client_only_evals = len(client_sink.events)
 
     payload = json.loads(blocked.content[0].text)
-    if not blocked.isError or not payload.get("tiergate_blocked"):
+    is_error = getattr(blocked, "is_error", getattr(blocked, "isError", False))
+    if is_error is not True or not payload.get("tiergate_blocked"):
         raise RuntimeError("Expected redacted CallToolResult(isError=True)")
     if _DEMO_KEY_SENTINEL in blocked.content[0].text:
         raise RuntimeError("Secret leaked into blocked CallToolResult")
@@ -132,7 +134,7 @@ async def _run_demo() -> None:
     print("TierGate TiergateMcpGate Quickstart")
     print(f"listed_tools: {listed}")
     print(f"server_allow: lookup_order -> {allowed}")
-    print(f"blocked_isError: {blocked.isError} reason={payload['reason_code']}")
+    print(f"blocked_isError: {is_error} reason={payload['reason_code']}")
     print(f"blocked_readback: {payload['readback_summary']}")
     print(
         f"cross_boundary: server={server_only_evals} client={client_only_evals} "
