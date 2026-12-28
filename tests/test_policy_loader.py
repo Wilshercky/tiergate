@@ -226,7 +226,8 @@ def test_exact_runtime_type_before_value_validators_inline() -> None:
         "lit_false": False,
     }
     parsed = model.model_validate(base)
-    assert parsed.model_dump() == {
+    dumped = parsed.model_dump()
+    assert dumped == {
         "i": 5,
         "f": 2.0,
         "b": True,
@@ -234,6 +235,7 @@ def test_exact_runtime_type_before_value_validators_inline() -> None:
         "lit_one": 1,
         "lit_false": False,
     }
+    assert type(dumped["f"]) is float
 
     bad_cases: list[tuple[str, object]] = [
         ("i", True),
@@ -308,12 +310,16 @@ def test_paired_inline_and_synthesized_list_validators() -> None:
             "bools": [True, False],
         }
         validated = model.model_validate(ok)
-        assert validated.model_dump() == {
+        dumped = validated.model_dump()
+        assert dumped == {
             "ints": [1, 2],
             "floats": [1.0, 2.5],
             "strs": ["a", "b"],
             "bools": [True, False],
         }, f"Failed valid check for {label}"
+        assert all(type(x) is float for x in dumped["floats"]), (
+            f"Expected float elements for {label}: {dumped['floats']!r}"
+        )
 
         bad_cases: list[tuple[str, object]] = [
             ("ints", (1, 2)),
@@ -923,10 +929,20 @@ def test_bytes_utf8_wrappers_duplicates_multidoc_and_rule_key_constraints() -> N
     def dup(x: int) -> None:
         return None
 
-    with pytest.raises(ValueError, match="missing from rules"):
+    with pytest.raises(ValueError, match=r"(?i)duplicate") as dup_exc:
         loads_tool_policy(
             json.dumps({"schema_version": 1, "rules": {"dup": {"verdict": "allow"}}}),
             functions=[dup, dup],
+        )
+    assert "missing from rules" not in str(dup_exc.value).lower()
+
+    def absent_rule(x: int) -> None:
+        return None
+
+    with pytest.raises(ValueError, match="missing from rules"):
+        loads_tool_policy(
+            json.dumps({"schema_version": 1, "rules": {"dup": {"verdict": "allow"}}}),
+            functions=[absent_rule],
         )
 
     class _WrappedTool:

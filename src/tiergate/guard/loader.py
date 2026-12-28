@@ -340,7 +340,8 @@ def _compile_doc(
             name = _check_name(
                 n if isinstance(n, str) and n.strip() else getattr(fn, "__name__", None)
             )
-            _req(name not in funcs and name in doc.rules, f"Function {name!r} missing from rules")
+            _req(name not in funcs, f"Duplicate function {name!r} in functions")
+            _req(name in doc.rules, f"Function {name!r} missing from rules")
             funcs[name] = cast(Callable[..., object], fn)
     _req(predicates is None or isinstance(cast(object, predicates), Mapping), "bad predicates")
 
