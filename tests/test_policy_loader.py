@@ -278,6 +278,7 @@ def test_paired_inline_and_synthesized_list_validators() -> None:
             "vecs": {
                 "verdict": "allow",
                 "args": {
+                    "f": {"type": "float"},
                     "ints": {"type": "list", "items": "int"},
                     "floats": {"type": "list", "items": "float"},
                     "strs": {"type": "list", "items": "str"},
@@ -288,6 +289,7 @@ def test_paired_inline_and_synthesized_list_validators() -> None:
     }
 
     def vecs(
+        f: float,
         ints: list[int],
         floats: list[float],
         strs: list[str],
@@ -304,6 +306,7 @@ def test_paired_inline_and_synthesized_list_validators() -> None:
     for label, policy in [("inline", inline_policy), ("synthesized", synth_policy)]:
         model = policy.rules["vecs"].args_model
         ok: dict[str, Any] = {
+            "f": 2,
             "ints": [1, 2],
             "floats": [1, 2.5],
             "strs": ["a", "b"],
@@ -312,16 +315,22 @@ def test_paired_inline_and_synthesized_list_validators() -> None:
         validated = model.model_validate(ok)
         dumped = validated.model_dump()
         assert dumped == {
+            "f": 2.0,
             "ints": [1, 2],
             "floats": [1.0, 2.5],
             "strs": ["a", "b"],
             "bools": [True, False],
         }, f"Failed valid check for {label}"
+        assert type(dumped["f"]) is float, f"Expected float scalar for {label}: {dumped['f']!r}"
         assert all(type(x) is float for x in dumped["floats"]), (
             f"Expected float elements for {label}: {dumped['floats']!r}"
         )
 
         bad_cases: list[tuple[str, object]] = [
+            ("f", True),
+            ("f", "2.0"),
+            ("f", float("nan")),
+            ("f", float("inf")),
             ("ints", (1, 2)),
             ("ints", {1, 2}),
             ("ints", [1, True]),
