@@ -4,9 +4,9 @@
 
 | Version | Supported |
 | --- | --- |
-| `0.4.x` (`0.4.0`, planned release) | Yes (upon release) |
-| `0.3.x` (`0.3.2`, current PyPI release) | Yes |
-| `< 0.3.0` | No |
+| `0.5.x` (`0.5.0`, planned release) | Yes (upon release) |
+| `0.4.x` (`0.4.0`, current PyPI release) | Yes |
+| `< 0.4.0` | No |
 
 ## Reporting a Vulnerability
 
@@ -20,7 +20,7 @@ Maintainers aim to acknowledge private reports within 3 business days and coordi
 
 ## Fail-Closed Security Boundaries
 
-`tiergate` enforces deterministic, fail-closed boundaries across built-in Runbook Triage, custom `Tool Policy`, `Context Guard`, opt-in ADK HITL confirmation with TTL & redacted read-back, unified `Audit Event` sinks, and opt-in model-tier routing while keeping `policy.py` and `grader.py` immutable under offline `Meta-Harness` optimization (`ADR-0003`, `ADR-0004`, `ADR-0005`, `ADR-0006`):
+`tiergate` enforces deterministic, fail-closed boundaries across built-in Runbook Triage, custom `Tool Policy`, declarative `Policy Document`s, standalone `Tool Guard`, in-process `TiergateMcpGate`, `Context Guard`, opt-in ADK HITL confirmation with TTL & redacted read-back, unified `Audit Event` sinks, and opt-in model-tier routing while keeping `policy.py` and `grader.py` immutable under offline `Meta-Harness` optimization (`ADR-0003`, `ADR-0004`, `ADR-0005`, `ADR-0006`, `ADR-0007`):
 
 ### 1. Built-In `Policy Gate` (`src/tiergate/policy.py`)
 
@@ -60,7 +60,14 @@ Maintainers aim to acknowledge private reports within 3 business days and coordi
 - **Zero `session.state` writes & opt-in model-tier routing boundary**: All quarantine, `Policy Gate`, HITL, `Audit Event`, and opt-in `before_model_callback` model-tier routing state (`enable_model_routing=True`, `stage_tier_map`, `escalate_on_risk=True`) remains strictly inside adapter memory with zero ADK `session.state` mutations. Opt-in model-tier routing requires a non-`None` `llm_request` with a writable `.model` attribute (accepting an initially `None` writable `.model` slot) before recording routed state or emitting `model_route`, enforces the `Stage.VERIFY >= balanced` safety floor, preserves `partial=True` streaming chunks, and fails closed on `before_model_callback` -> `after_model_callback` stage drift.
 - **Zero-dependency OTel AST isolation**: Core `pyproject.toml` dependencies (`pydantic>=2.0`, `google-genai>=1.0`) and tracked `uv.lock` (`46` packages) contain `0` `google-adk` and `0` `opentelemetry*` entries. `scripts/check_harness.py` enforces AST `[otel-isolation]` across all `src/tiergate/` packages, forbidding static and dynamic `opentelemetry` imports everywhere except the single lazy `importlib.import_module("opentelemetry.trace")` call inside module-level `def _load_otel_trace()` in `src/tiergate/audit/sinks.py`.
 
-### 6. Offline CI & Secret Hygiene
+### 6. Declarative `Policy Document`, Standalone `Tool Guard` & In-Process `TiergateMcpGate` (`src/tiergate/guard/`, `src/tiergate/adapters/mcp/`)
+
+- **Fail-closed `Policy Document` validation (`src/tiergate/guard/loader.py`)**: Parses `schema_version: 1` (exact `int`) JSON documents with stdlib `json` (`object_pairs_hook` duplicate-key rejection and non-finite constant rejection) and optional YAML documents via lazy `tiergate[yaml]` using a strict `yaml.SafeLoader` subclass that validates `MappingNode` before iterating `node.value` (rejecting malformed explicit `!!map` tags, duplicate keys, anchors, aliases, and merge keys; never `full_load`/`unsafe_load`). Every document, rule, and field model uses `extra="forbid"` to reject unknown keys, enforces a `<= 256 KiB` byte cap and `<= 16` nesting-depth cap, bounds regex syntax (`re.compile`) and length (`<= 256` chars), rejects empty integer intervals and `bool`-as-`int`/`float` confusion via exact runtime type-before-value validators, and enforces 5-point inline-vs-callable compatibility.
+- **Standalone `ToolGuard` redacted `ApprovalRequest` TTL & pinned `AuditSink` session cleanup (`src/tiergate/guard/__init__.py`)**: Pre-validates runtime `tool_name` before `ToolCall` construction (normalizing empty, non-string, whitespace-padded, or control-bearing names to `"<invalid>"` with audited `SCHEMA_VIOLATION` and zero executor dispatch), pre-validates raw `list[scalar]` container types before `ToolCall` freezes tuples, and normalizes cyclic `RecursionError` inputs into audited `SCHEMA_VIOLATION`. Freezes an immutable `validated_snapshot` before read-back, approval, audit, and execution, populates `ToolPolicyBlockedError.decision.detail` strictly from `REASON_CODE_DEFAULT_DETAILS` (keeping `DETAIL_AUDIT_LATCHED` audit-only), and enforces redacted `ApprovalRequest` TTL with exact integer-microsecond expiry, `5.0s` backward clock-skew guard, and fail-closed TTL `clock()` checks even under `audit_fail_closed=False`. Rechecks closed-session and strict-audit latch state after `approval_handler` returns; disposes ephemeral stateless `tg-call-{seq}` state in `finally`; pins explicit `guard.session(...)` entries with reserved `tg-call-`/`tg-sess-` prefix rejection, duplicate-before-capacity admission refusal at `max_active_sessions` (never evicting active latches), `try/finally` session cleanup, and detached exited-task `RuntimeError`.
+- **In-process `TiergateMcpGate` independent cross-boundary enforcement (`src/tiergate/adapters/mcp/gate.py`)**: `wrap_server` and `wrap_client_session` enforce at independent trust boundaries (`1 / 1 / 2 / 0` evaluations: server-only = `1`, client-only = `1`, both wrapped = `2` on client allow and `0` server evaluations on client block; same-boundary rewrap using the same gate instance is idempotent `1`, while distinct gate instances intentionally stack). Blocked calls return MCP-compliant secret-redacted `CallToolResult(isError=True)` JSON payloads (`tiergate_blocked`, `tool_name`, `verdict`, `reason_code`, static `REASON_CODE_DEFAULT_DETAILS` `detail`, `readback_summary`, `call_sha256`; zero raw arguments or tracebacks), client `list_tools()` hides `DENY` and undeclared tools by default (`filter_listed_tools=True`), and `wrap_tool_handler` rejects key overlaps between `**kwargs` and bound parameters plus undeliverable signatures prior to execution.
+- **Zero eager optional imports (`ADR-0007`)**: Core `pyproject.toml` dependencies (`pydantic>=2.0`, `google-genai>=1.0`) and tracked `uv.lock` (`46` packages) contain `0` `google-adk`, `0` `mcp`, and `0` `opentelemetry*` entries (`pyyaml` stays strictly a transitive `dev` dependency of `pre-commit`). `scripts/check_harness.py` enforces AST `[yaml-isolation]` (lazy `yaml` allowed solely in module-level `def _load_yaml_module()` in `src/tiergate/guard/loader.py`) and `[mcp-isolation]` (no `mcp` outside `src/tiergate/adapters/mcp/`; no static or eager module-level dynamic `mcp` imports inside `src/tiergate/adapters/mcp/`), guaranteeing zero optional packages are loaded on `import tiergate`, `import tiergate.guard`, or `import tiergate.adapters.mcp`.
+
+### 7. Offline CI & Secret Hygiene
 
 - Core tests block network sockets (`tests/conftest.py`) and strip `GEMINI_API_KEY`.
 - Optional live `Cassette` recording (`scripts/record_cassettes.py --live`) enforces a hard `<= $10.00` spend cap and runs atomic secret sanitization (`tiergate.recorder.sanitize_value` / `scan_for_secrets`) before writing JSON.
