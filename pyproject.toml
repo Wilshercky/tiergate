@@ -44,6 +44,12 @@ Changelog = "https://github.com/Wilshercky/tiergate/releases"
 adk = [
     "google-adk>=1.14.0",
 ]
+yaml = [
+    "pyyaml>=6.0",
+]
+mcp = [
+    "mcp>=1.0",
+]
 
 [dependency-groups]
 dev = [

@@ -462,6 +462,8 @@ def test_allows_frozen_basemodel_and_local_frozen_subclasses(tmp_path: Path) -> 
         ("src/tiergate/audit/sinks.py", "audit", 400),
         ("src/tiergate/adapters/adk/plugin.py", "adapters/adk", 2500),
         ("src/tiergate/adapters/adk.py", "adapters/adk", 2500),
+        ("src/tiergate/guard/loader.py", "guard", 700),
+        ("src/tiergate/adapters/mcp/gate.py", "adapters/mcp", 500),
     ],
 )
 def test_per_module_loc_ceilings_pass_at_limit_and_fail_above(
@@ -588,6 +590,16 @@ def test_anti_stub_and_frozen_model_apply_across_all_subpackages(tmp_path: Path)
         "src/tiergate/adapters/adk/d.py",
         "def unfinished() -> int:\n    raise NotImplementedError\n",
     )
+    _write(
+        tmp_path,
+        "src/tiergate/guard/g.py",
+        "from pydantic import BaseModel\n\nclass MutableGuard(BaseModel):\n    name: str\n",
+    )
+    _write(
+        tmp_path,
+        "src/tiergate/adapters/mcp/h.py",
+        "def unfinished_mcp() -> None:\n    pass\n",
+    )
 
     result = _run_guard(tmp_path)
     assert result.returncode != 0
@@ -597,6 +609,8 @@ def test_anti_stub_and_frozen_model_apply_across_all_subpackages(tmp_path: Path)
     assert "src/tiergate/policies/e.py:3: [frozen-model]" in result.stderr
     assert "src/tiergate/audit/f.py:3: [frozen-model]" in result.stderr
     assert "src/tiergate/adapters/adk/d.py:2: [anti-stub]" in result.stderr
+    assert "src/tiergate/guard/g.py:3: [frozen-model]" in result.stderr
+    assert "src/tiergate/adapters/mcp/h.py:1: [anti-stub]" in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -1211,3 +1225,290 @@ def test_verify_hashes_handles_malformed_and_unreadable_manifests_without_traceb
     assert nul_res.returncode == 1
     assert "[hash-drift]" in nul_res.stderr
     assert "Traceback" not in nul_res.stderr
+
+
+def test_guard_and_mcp_ceilings_combine_files_in_subpackage(tmp_path: Path) -> None:
+    _write(tmp_path, "src/tiergate/guard/__init__.py", "\n".join(f"A{i} = {i}" for i in range(350)))
+    _write(tmp_path, "src/tiergate/guard/loader.py", "\n".join(f"B{i} = {i}" for i in range(351)))
+    _write(
+        tmp_path,
+        "src/tiergate/adapters/mcp/__init__.py",
+        "\n".join(f"C{i} = {i}" for i in range(250)),
+    )
+    _write(
+        tmp_path,
+        "src/tiergate/adapters/mcp/gate.py",
+        "\n".join(f"D{i} = {i}" for i in range(251)),
+    )
+
+    result = _run_guard(tmp_path)
+    assert result.returncode != 0
+    assert "[module-loc]" in result.stderr
+    assert "guard LOC is 701" in result.stderr
+    assert "adapters/mcp LOC is 501" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "forbidden_path",
+    [
+        "src/tiergate/guard/loader.py",
+        "src/tiergate/adapters/mcp/gate.py",
+    ],
+)
+def test_rejects_adk_and_otel_imports_in_guard_and_mcp(
+    tmp_path: Path,
+    forbidden_path: str,
+) -> None:
+    _write(
+        tmp_path,
+        forbidden_path,
+        "from google.adk.agents import LlmAgent\nimport opentelemetry\n",
+    )
+
+    result = _run_guard(tmp_path)
+    assert result.returncode != 0
+    assert "[adk-isolation]" in result.stderr
+    assert "[otel-isolation]" in result.stderr
+    assert "[unbucketed-module]" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    "rel_path",
+    [
+        "src/tiergate/router.py",
+        "src/tiergate/guard/other.py",
+        "src/tiergate/guard/loader.py",
+        "src/tiergate/adapters/mcp/gate.py",
+        "src/tiergate/adapters/adk/plugin.py",
+        "src/tiergate/audit/sinks.py",
+    ],
+)
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import yaml\n",
+        "import yaml.loader\n",
+        "from yaml import safe_load\n",
+        ('import importlib\n\ndef f() -> object:\n    return importlib.import_module("yaml")\n'),
+        (
+            "from importlib import import_module as im\n\n"
+            "def f() -> object:\n"
+            '    return im("yaml.loader")\n'
+        ),
+        'def f() -> object:\n    return __import__("yaml")\n',
+        (
+            "import importlib\n\n"
+            "def f() -> object:\n"
+            '    return importlib.import_module(".loader", package="yaml")\n'
+        ),
+    ],
+)
+def test_rejects_yaml_imports_across_src(
+    tmp_path: Path,
+    rel_path: str,
+    snippet: str,
+) -> None:
+    _write(tmp_path, rel_path, snippet)
+
+    result = _run_guard(tmp_path)
+    assert result.returncode != 0
+    assert f"{rel_path}:" in result.stderr
+    assert "[yaml-isolation]" in result.stderr
+    assert "[unbucketed-module]" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        (
+            "import importlib\n\n"
+            "def _load_yaml_module() -> object:\n"
+            '    return importlib.import_module("yaml")\n'
+        ),
+        (
+            "def _load_yaml_module() -> object:\n"
+            "    import importlib\n"
+            '    return importlib.import_module("yaml")\n'
+        ),
+        (
+            "from importlib import import_module\n\n"
+            "def _load_yaml_module() -> object:\n"
+            '    return import_module("yaml")\n'
+        ),
+    ],
+)
+def test_allows_single_lazy_yaml_loader_in_guard_loader(tmp_path: Path, snippet: str) -> None:
+    _write(tmp_path, "src/tiergate/guard/loader.py", snippet)
+
+    result = _run_guard(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+
+
+@pytest.mark.parametrize(
+    ("rel_path", "snippet"),
+    [
+        (
+            "src/tiergate/guard/loader.py",
+            "import importlib\n\n"
+            "def _load_yaml_module() -> object:\n"
+            '    _ = importlib.import_module("yaml")\n'
+            '    return importlib.import_module("yaml")\n',
+        ),
+        (
+            "src/tiergate/guard/loader.py",
+            'def _load_yaml_module() -> object:\n    return __import__("yaml")\n',
+        ),
+        (
+            "src/tiergate/guard/loader.py",
+            "import importlib\n\n"
+            "def _load_yaml_module() -> object:\n"
+            '    return importlib.import_module("yaml.loader")\n',
+        ),
+        (
+            "src/tiergate/guard/loader.py",
+            "import importlib\n\n"
+            "def _load_yaml_module(x: object) -> object:\n"
+            '    return importlib.import_module("yaml")\n',
+        ),
+        (
+            "src/tiergate/guard/loader.py",
+            "import importlib\n\n"
+            "async def _load_yaml_module() -> object:\n"
+            '    return importlib.import_module("yaml")\n',
+        ),
+        (
+            "src/tiergate/guard/loader.py",
+            "import importlib\n\n"
+            "class Loader:\n"
+            "    def _load_yaml_module(self) -> object:\n"
+            '        return importlib.import_module("yaml")\n',
+        ),
+        (
+            "src/tiergate/guard/loader.py",
+            "import importlib\n\n"
+            'TOP = importlib.import_module("yaml")\n\n'
+            "def _load_yaml_module() -> object:\n"
+            '    return importlib.import_module("yaml")\n',
+        ),
+        (
+            "src/tiergate/guard/other.py",
+            "import importlib\n\n"
+            "def _load_yaml_module() -> object:\n"
+            '    return importlib.import_module("yaml")\n',
+        ),
+    ],
+)
+def test_rejects_yaml_escape_hatches(tmp_path: Path, rel_path: str, snippet: str) -> None:
+    _write(tmp_path, rel_path, snippet)
+
+    result = _run_guard(tmp_path)
+    assert result.returncode != 0
+    assert f"{rel_path}:" in result.stderr
+    assert "[yaml-isolation]" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "rel_path",
+    [
+        "src/tiergate/router.py",
+        "src/tiergate/guard/loader.py",
+        "src/tiergate/policies/models.py",
+        "src/tiergate/audit/sinks.py",
+        "src/tiergate/adapters/__init__.py",
+        "src/tiergate/adapters/adk/plugin.py",
+    ],
+)
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import mcp\n",
+        "import mcp.types\n",
+        "from mcp import types\n",
+        "from mcp.types import CallToolResult\n",
+        "def f() -> object:\n    import mcp\n    return mcp\n",
+        ('import importlib\n\ndef f() -> object:\n    return importlib.import_module("mcp")\n'),
+        (
+            "from importlib import import_module as im\n\n"
+            "def f() -> object:\n"
+            '    return im("mcp.types")\n'
+        ),
+        'def f() -> object:\n    return __import__("mcp.types")\n',
+        (
+            "import importlib\n\n"
+            "def f() -> object:\n"
+            '    return importlib.import_module(".types", package="mcp")\n'
+        ),
+    ],
+)
+def test_rejects_mcp_imports_outside_mcp_adapter(
+    tmp_path: Path,
+    rel_path: str,
+    snippet: str,
+) -> None:
+    _write(tmp_path, rel_path, snippet)
+
+    result = _run_guard(tmp_path)
+    assert result.returncode != 0
+    assert f"{rel_path}:" in result.stderr
+    assert "[mcp-isolation]" in result.stderr
+    assert "[unbucketed-module]" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import mcp\n",
+        "from mcp import types\n",
+        "class Gate:\n    import mcp\n",
+        "class Gate:\n    from mcp.types import CallToolResult\n",
+        'import importlib\n\nMOD = importlib.import_module("mcp")\n',
+        'from importlib import import_module as im\n\nMOD = im("mcp.types")\n',
+        'MOD = __import__("mcp")\n',
+        'import builtins as b\n\nMOD = b.__import__("mcp.types")\n',
+        'import importlib\n\nclass Gate:\n    MOD = importlib.import_module("mcp.types")\n',
+        'class Gate:\n    MOD = __import__("mcp")\n',
+        (
+            "import importlib\n\n"
+            'def load(mod: object = importlib.import_module("mcp")) -> object:\n'
+            "    return mod\n"
+        ),
+        (
+            "import importlib\n\n"
+            "def dec(_: object) -> object:\n"
+            "    return lambda fn: fn\n\n"
+            '@dec(importlib.import_module("mcp"))\n'
+            "def load() -> int:\n"
+            "    return 1\n"
+        ),
+        ('import importlib\n\nMODS = [importlib.import_module("mcp.types") for _ in (1,)]\n'),
+    ],
+)
+def test_rejects_eager_mcp_imports_inside_mcp_adapter(tmp_path: Path, snippet: str) -> None:
+    _write(tmp_path, "src/tiergate/adapters/mcp/gate.py", snippet)
+
+    result = _run_guard(tmp_path)
+    assert result.returncode != 0
+    assert "src/tiergate/adapters/mcp/gate.py:" in result.stderr
+    assert "[mcp-isolation]" in result.stderr
+
+
+def test_allows_lazy_function_scoped_mcp_imports_inside_mcp_adapter(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "src/tiergate/adapters/mcp/gate.py",
+        "import importlib\n\n"
+        "def load_dynamic() -> object:\n"
+        '    return importlib.import_module("mcp.types")\n\n'
+        "def load_static() -> object:\n"
+        "    from mcp import types\n"
+        "    return types\n\n"
+        "class Gate:\n"
+        "    async def load_async(self) -> object:\n"
+        "        import mcp.types\n"
+        "        return mcp.types\n",
+    )
+
+    result = _run_guard(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""

@@ -43,7 +43,9 @@ _WORKED_MODULE_LOCS: dict[str, int] = {
     "meta": 686,
     "policies": 537,
     "audit": 397,
+    "guard": 359,
     "adapters/adk": 2498,
+    "adapters/mcp": 0,
 }
 _WORKED_MODULE_LIMITS: dict[str, int] = {
     "core": 2520,
@@ -52,7 +54,9 @@ _WORKED_MODULE_LIMITS: dict[str, int] = {
     "meta": 700,
     "policies": 600,
     "audit": 400,
+    "guard": 700,
     "adapters/adk": 2500,
+    "adapters/mcp": 500,
 }
 
 _WORKED_V1_CASSETTE_TOTAL = 344
@@ -453,7 +457,8 @@ def _assert_readme_module_locs(readme_text: str, actual_locs: dict[str, int]) ->
     assert dict(cast(Mapping[str, int], guard_limits)) == _WORKED_MODULE_LIMITS
     assert actual_locs == _WORKED_MODULE_LOCS
     rows = _parse_markdown_table(
-        readme_text, ("Module Bucket", "Path", "LOC", "ADR-0003 / ADR-0005 / ADR-0006 Ceiling")
+        readme_text,
+        ("Module Bucket", "Path", "LOC", "ADR-0003 / ADR-0005 / ADR-0006 / ADR-0007 Ceiling"),
     )
     by_bucket = {r[0]: (int(r[2].replace(",", "")), int(r[3].replace(",", ""))) for r in rows}
     assert set(by_bucket.keys()) == set(_WORKED_MODULE_LOCS.keys())
@@ -563,8 +568,18 @@ def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> 
             "| `audit` | `src/tiergate/audit/` | 398 | 400 |",
         ),
         (
-            "| `adapters/adk` | `src/tiergate/adapters/` | 2,498 | 2,500 |",
-            "| `adapters/adk` | `src/tiergate/adapters/` | 2,499 | 2,500 |",
+            "| `guard` | `src/tiergate/guard/` | 359 | 700 |",
+            "| `guard` | `src/tiergate/guard/` | 360 | 700 |",
+        ),
+        (
+            "| `adapters/adk` | `src/tiergate/adapters/adk/` + `adapters/__init__.py` "
+            "| 2,498 | 2,500 |",
+            "| `adapters/adk` | `src/tiergate/adapters/adk/` + `adapters/__init__.py` "
+            "| 2,499 | 2,500 |",
+        ),
+        (
+            "| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 0 | 500 |",
+            "| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 1 | 500 |",
         ),
         ("- **`Harness Candidate`**:", "- **`Renamed Candidate`**:"),
         ("fast=gemini-3.5-flash-lite", "fast=gemini-wrong-fast"),

@@ -4,7 +4,7 @@ Review-only judgement rules for `tiergate`. Every rule below applies to every di
 
 ## Domain Vocabulary (`GLOSSARY.md`)
 
-Use the 15 canonical domain terms in code, types, tests, and docs. Replace avoided synonyms on sight:
+Use the 17 canonical domain terms in code, types, tests, and docs. Replace avoided synonyms on sight:
 
 | Canonical Term | Avoided Synonyms |
 | --- | --- |
@@ -23,8 +23,10 @@ Use the 15 canonical domain terms in code, types, tests, and docs. Replace avoid
 | `Harness Candidate` | hyperparameters, config, preset |
 | `Tool Policy` | policy profile, policy pack, rule set, allowlist config |
 | `Audit Event` | audit log, telemetry event, trace line |
+| `Policy Document` | policy config, rule file, policy pack |
+| `Tool Guard` | tool middleware, interceptor, policy wrapper |
 
-## Architecture Invariants (`ADR-0001`, `ADR-0002`, `ADR-0003`, `ADR-0004`, `ADR-0005`, `ADR-0006`)
+## Architecture Invariants (`ADR-0001`, `ADR-0002`, `ADR-0003`, `ADR-0004`, `ADR-0005`, `ADR-0006`, `ADR-0007`)
 
 - **Standalone core**: Keep routing, `Policy Gate`, and evaluation logic in core `src/tiergate/` (outside `adapters/`) behind the narrow `ProviderClient` protocol. ADK callbacks and plugins stay thin wrappers under `src/tiergate/adapters/adk/`.
 - **Config-driven `Tier` slots**: Resolve concrete model IDs from `Tier` slot configuration (`fast`, `balanced`, `frontier`). Keep concrete model names out of `Stage` and routing logic.
@@ -34,6 +36,7 @@ Use the 15 canonical domain terms in code, types, tests, and docs. Replace avoid
 - **Deterministic sequential `Task Graph` (`ADR-0004`)**: Execute multi-`Subtask` graphs sequentially in Kahn topological order (`max_depth = 2`, `max_subtasks = 4`, cycle rejection), preserving the flat `Plan -> Execute` fast path for single-unit work, halting on `Policy Gate` `deny`, and skipping downstream dependents on `require_approval` or fault.
 - **Zero-ADK `Tool Policy`, chained results & server-bound HITL (`ADR-0005`)**: Isolate user-defined `Tool Policy` models and evaluation in zero-`google-adk` `src/tiergate/policies/` (`<= 600` LOC) without modifying frozen `src/tiergate/policy.py`; runtime-gate `ChainedToolResult` strictly inside `as_google_adk_plugin()`; verify opt-in HITL resumes solely against trusted server-side SHA-256 digests (`session.events` first, FIFO pending/resolved caches second) with zero ADK `session.state` mutations.
 - **Standalone zero-ADK, zero-OTel `Audit Event` package & `v0.4.0` ADK boundaries (`ADR-0006`)**: Isolate `Audit Event` models, secret-key redaction, static `REASON_CODE_DEFAULT_DETAILS`, read-back formatting, and sinks (`0o600` JSONL, lazy OTel) in zero-`google-adk`, zero-`opentelemetry` `src/tiergate/audit/` (`<= 400` LOC); forbid static `opentelemetry` imports everywhere across `src/tiergate/`, and forbid literal dynamic `opentelemetry` imports everywhere except the single lazy `importlib.import_module("opentelemetry.trace")` call inside module-level `def _load_otel_trace()` in `src/tiergate/audit/sinks.py`, keeping `0` `google-adk` and `0` `opentelemetry` entries in core `uv.lock`. Enforce Turn-1 audit-before-publish, microsecond-normalized HITL TTL + `5.0s` future clock-skew checks (`CONFIRMATION_EXPIRED`), taint-independent `inv.audit_failed_error` latching under `audit_fail_closed=True`, and opt-in `before_model_callback` model-tier routing (`Stage.VERIFY >= balanced`, stage-drift guard, zero `session.state` writes) within `adapters/adk/ <= 2,500` LOC.
+- **Declarative `Policy Document`, standalone `Tool Guard`, and in-process MCP gate (`ADR-0007`)**: Keep core `[project.dependencies]` strictly `pydantic>=2.0` and `google-genai>=1.0` with atomic optional extras `adk`, `yaml`, and `mcp` (no `[all]` meta-extra) and `0` `google-adk`, `0` `mcp`, and `0` `opentelemetry*` entries in `uv.lock`. Isolate data-only `schema_version: 1` `Policy Document` loading and standalone `Tool Guard` enforcement in zero-`google-adk`, zero-`mcp`, zero-`opentelemetry` `src/tiergate/guard/` (`<= 700` LOC), restricting lazy `yaml` solely to a single `importlib.import_module("yaml")` call inside module-level zero-arg `def _load_yaml_module()` in `src/tiergate/guard/loader.py` (`[yaml-isolation]`) with `0` edits to `src/tiergate/policies/`. Isolate in-process MCP wrapping in zero-`google-adk`, zero-`opentelemetry`, zero-`yaml` `src/tiergate/adapters/mcp/` (`<= 500` LOC), forbidding static and eager module-level/class-body dynamic `mcp` imports (`[mcp-isolation]`).
 
 ## Boundaries & Fail-Closed Defaults
 
@@ -49,5 +52,5 @@ Use the 15 canonical domain terms in code, types, tests, and docs. Replace avoid
 
 ## Lean Core (`ponytail` Discipline)
 
-- **Smallest complete change**: Solve the target issue cleanly within the `ADR-0003` / `ADR-0005` / `ADR-0006` per-module code-LOC ceilings (`core <= 2,520`, `context/ <= 600`, `graph/ <= 600`, `meta/ <= 700`, `policies/ <= 600`, `audit/ <= 400`, `adapters/adk/ <= 2,500`). Delete speculative abstractions, unused hooks, pass-through wrappers, and unrequested configuration flags.
+- **Smallest complete change**: Solve the target issue cleanly within the `ADR-0003` / `ADR-0005` / `ADR-0006` / `ADR-0007` per-module code-LOC ceilings (`core <= 2,520`, `context/ <= 600`, `graph/ <= 600`, `meta/ <= 700`, `policies/ <= 600`, `audit/ <= 400`, `adapters/adk/ <= 2,500`, `guard/ <= 700`, `adapters/mcp/ <= 500`). Delete speculative abstractions, unused hooks, pass-through wrappers, and unrequested configuration flags.
 - **One reason to change**: Keep modules shallow, cohesive, and inspectable in ten minutes; reject premature plugin registries or framework indirection.
