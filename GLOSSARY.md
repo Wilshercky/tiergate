@@ -69,5 +69,5 @@ A declarative, versioned policy specification defining tool rules, argument cons
 _Avoid_: Policy config, rule file, policy pack
 
 **Tool Guard**:
-A runtime enforcement boundary that validates, gates, approves, and audits tool invocations against a policy without requiring a specific agent framework.
-_Avoid_: Tool middleware, interceptor, decorator wrapper
+A runtime enforcement boundary that validates, gates, enforces approval requirements, and audits tool invocations against a policy without requiring a specific agent framework.
+_Avoid_: Tool middleware, interceptor, policy wrapper

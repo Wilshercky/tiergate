@@ -158,7 +158,7 @@ Measured by `scripts/check_harness.py` (non-empty, non-comment code lines):
 - **`Tool Policy`**: A user-defined, closed-world declaration of permitted tools, strict input expectations, and verdict rules (`allow`, `require_approval`, or `deny`) evaluated by the `Policy Gate` independently of the built-in Runbook Triage workflow and separate from context-level prompt-injection defenses.
 - **`Audit Event`**: One immutable, secret-safe per-decision record emitted when a `Policy Gate`, human-approval lifecycle, output quarantine, context-budget guard, or model-tier routing step acts, supporting dispute review and distributed tracing separately from per-`Stage` `Run Trace` telemetry.
 - **`Policy Document`**: A declarative, versioned policy specification defining tool rules, argument constraints, and approval requirements independently of any agent runtime.
-- **`Tool Guard`**: A runtime enforcement boundary that validates, gates, approves, and audits tool invocations against a policy without requiring a specific agent framework.
+- **`Tool Guard`**: A runtime enforcement boundary that validates, gates, enforces approval requirements, and audits tool invocations against a policy without requiring a specific agent framework.
 
 Core design and governance documents:
 
