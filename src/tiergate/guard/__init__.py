@@ -1,4 +1,445 @@
-"""Standalone declarative Policy Document loader and Tool Guard subpackage (ADR-0007)."""
+"""Standalone Policy Document loader and framework-agnostic Tool Guard (ADR-0007)."""
 
+from __future__ import annotations
+
+import hashlib
+import inspect
+import json
+import threading
+import time
+import types
+from collections.abc import Awaitable, Callable, Mapping
+from contextlib import AbstractAsyncContextManager, AbstractContextManager
+from contextvars import ContextVar
+from datetime import UTC, datetime, timedelta
+from functools import partial, wraps
+from itertools import count
+from typing import Annotated, Any, Union, cast, get_args, get_origin, overload
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+
+from tiergate import audit as au
+from tiergate import models as m
+from tiergate.guard.loader import is_clean_str, req
 from tiergate.guard.loader import load_tool_policy as load_tool_policy
 from tiergate.guard.loader import loads_tool_policy as loads_tool_policy
+from tiergate.policies import ToolPolicy, evaluate_tool_policy_detailed
+
+_EPOCH, _SKEW_US, _UNSET = datetime(1970, 1, 1, tzinfo=UTC), 5_000_000, object()
+_NM, _V, _RC = (None, None, None, None), m.PolicyGateVerdict, m.PolicyReasonCode
+_AK, _D = au.AuditEventKind, au.REASON_CODE_DEFAULT_DETAILS
+_MARA, _LAT = _RC.MUTATING_ACTION_REQUIRES_APPROVAL, au.DETAIL_AUDIT_LATCHED
+_E1 = "timestamp_utc sequence kind scenario_id invocation_id tool_name verdict reason_code"
+_E2 = "call_sha256 readback_summary issued_at_utc expires_at_utc detail"
+_R = "tool_name readback_summary call_sha256 issued_at_utc expires_at_utc reason_code invocation_id"
+
+
+def _dec(n: str, v: m.PolicyGateVerdict, rc: m.PolicyReasonCode) -> m.PolicyGateDecision:
+    return m.PolicyGateDecision(tool_name=n, verdict=v, reason_code=rc, detail=_D[rc])
+
+
+def _derr(n: str, rc: m.PolicyReasonCode, rb: str | None = None, sha: str | None = None) -> Any:
+    return ToolPolicyDeniedError(_dec(n, _V.DENY, rc), readback_summary=rb, call_sha256=sha)
+
+
+class ApprovalRequest(BaseModel):
+    """Frozen, secret-redacted human approval request for ToolGuard."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", regex_engine="python-re")
+    tool_name: m.NonEmptyStr
+    readback_summary: Annotated[str, Field(max_length=512)]
+    call_sha256: Annotated[str, Field(pattern=r"\A[0-9a-f]{64}\Z")]
+    issued_at_utc: str
+    expires_at_utc: str | None = None
+    reason_code: m.PolicyReasonCode
+    invocation_id: m.NonEmptyStr
+
+    @field_validator("issued_at_utc", "expires_at_utc")
+    @classmethod
+    def _val(cls, v: str | None) -> str | None:
+        req(v is None or au.parse_strict_utc_iso(v) is not None, "Bad UTC ISO-8601")
+        return v
+
+
+type SyncApprovalHandler = Callable[[ApprovalRequest], bool]
+type AsyncApprovalHandler = Callable[[ApprovalRequest], Awaitable[bool]]
+type ApprovalHandler = SyncApprovalHandler | AsyncApprovalHandler
+
+
+class ToolPolicyBlockedError(Exception):
+    """Fail-closed exception carrying sanitized PolicyGateDecision and read-back metadata."""
+
+    def __init__(
+        self,
+        decision: m.PolicyGateDecision,
+        *,
+        readback_summary: str | None = None,
+        call_sha256: str | None = None,
+    ) -> None:
+        self.decision = _dec(decision.tool_name, decision.verdict, decision.reason_code)
+        self.readback_summary, self.call_sha256 = readback_summary, call_sha256
+        super().__init__(f"{self.decision.tool_name}: {self.decision.detail}")
+
+
+class ToolPolicyDeniedError(ToolPolicyBlockedError):
+    """Raised when ToolGuard blocks a tool call with a DENY verdict."""
+
+
+class ToolApprovalRequiredError(ToolPolicyBlockedError):
+    """Raised when ToolGuard requires approval and no approval_handler is configured."""
+
+
+def _is_async(o: object) -> bool:
+    while isinstance(o, partial):
+        o = o.func
+    obj = callable(o) and not inspect.isclass(o) and not inspect.isroutine(o)
+    c: object = type(o).__call__ if obj else o
+    return inspect.iscoroutinefunction(c) or inspect.isasyncgenfunction(c)
+
+
+def _is_list(a: Any) -> bool:
+    o, g = get_origin(a), get_args(a)
+    if o in (types.UnionType, Union):
+        return len(nn := [x for x in g if x is not type(None)]) == 1 and _is_list(nn[0])
+    return _is_list(g[0]) if o is Annotated else (a is list or o is list)
+
+
+def _norm_ttl(raw: object) -> int | None:
+    if raw is None:
+        return None
+    req(not isinstance(raw, bool) and isinstance(raw, (int, float)), "Bad approval_ttl_seconds")
+    try:
+        us = round(float(cast(int | float, raw)) * 1_000_000)
+        req(us >= 1 and timedelta(microseconds=us), "approval_ttl_seconds out of range")
+        return us
+    except (OverflowError, ValueError) as exc:
+        raise ValueError("approval_ttl_seconds out of range") from exc
+
+
+def _inspect_fn(fn: object) -> inspect.Signature:
+    req(callable(fn) and not inspect.isclass(fn), "ToolGuard requires a callable", TypeError)
+    try:
+        sig = inspect.signature(cast(Callable[..., Any], fn))
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Cannot inspect callable signature: {exc}") from exc
+    for p in sig.parameters.values():
+        req(p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD), f"Forbids *args/**kwargs ({p.name})")
+        req(p.name != "tool_context", "ToolGuard forbids 'tool_context'; use TiergateAdkPlugin")
+    return sig
+
+
+def _prep(fn: Any, a: Any, kw: Any, sig: Any, tn: Any) -> tuple[inspect.Signature, object, Any]:
+    s = _inspect_fn(fn) if sig is None else sig
+    name = getattr(fn, "__name__", None) if tn is _UNSET else tn
+    try:
+        (b := s.bind(*a, **kw)).apply_defaults()
+        return s, name, dict(b.arguments)
+    except TypeError:
+        return s, name, None
+
+
+def _apply(sig: inspect.Signature, va: dict[str, Any], fn: Any) -> Any:
+    ps = [p for p in sig.parameters.values() if p.name in va]
+    pos = [va[p.name] for p in ps if p.kind is p.POSITIONAL_ONLY]
+    return fn(*pos, **{p.name: va[p.name] for p in ps if p.kind is not p.POSITIONAL_ONLY})
+
+
+def _eval_call(pol: ToolPolicy, q: Any, n: str, ok_n: bool, raw: Any, bf: bool, nae: bool) -> Any:
+    sv = (_dec(n, _V.DENY, _RC.SCHEMA_VIOLATION), None, None, None)
+    ao: object = {} if (nae and raw is None) else raw
+    if not ok_n or bf or not isinstance(ao, Mapping):
+        return sv
+    am, rule = cast(Mapping[object, object], ao), pol.rules.get(n)
+    if not (q and q.is_tainted) and rule and rule.verdict is not _V.DENY:
+        for f, fi in rule.args_model.model_fields.items():
+            if (v := am.get(f)) is not None and type(v) is not list and _is_list(fi.annotation):
+                return sv
+    try:
+        call = m.ToolCall(name=n, arguments=cast(Mapping[str, Any], am))
+    except (ValidationError, ValueError, TypeError, RecursionError):
+        return sv
+    ev = evaluate_tool_policy_detailed(call, policy=pol, quarantine=q)
+    dec = _dec(n, ev.decision.verdict, ev.decision.reason_code)
+    if ev.validated_json_args is None:
+        return dec, None, None, None
+    snap = au.freeze_json_mapping(cast(Mapping[str, object], ev.validated_json_args))
+    sha = hashlib.sha256(m.canonical_json_dumps({"tool_name": n, "arguments": snap}).encode())
+    return dec, m.canonical_json_dumps(snap), au.format_readback_summary(n, snap), sha.hexdigest()
+
+
+class _S:
+    __slots__ = ("closed", "err", "iid", "seq", "sid")
+
+    def __init__(self, iid: str, sid: str) -> None:
+        self.iid, self.sid, self.closed, self.seq = iid, sid, False, count(1)
+        self.err: str | None = None
+
+
+class GuardSession(AbstractContextManager[str], AbstractAsyncContextManager[str]):
+    """Sync + async context manager pinning one active ToolGuard session invocation_id."""
+
+    def __init__(self, iid: str | None, enter: Callable[[], tuple[str, Any]]) -> None:
+        self._iid, self._enter, self._exit_cb, self._done = iid, enter, cast(Any, None), False
+
+    @property
+    def invocation_id(self) -> str:
+        req(self._iid is not None, "GuardSession not entered", RuntimeError)
+        return cast(str, self._iid)
+
+    def __enter__(self) -> str:
+        req(not self._done, "GuardSession cannot be re-entered", RuntimeError)
+        self._done, (self._iid, self._exit_cb) = True, self._enter()
+        return self._iid
+
+    def __exit__(self, *_: object) -> None:
+        cb, self._exit_cb = self._exit_cb, None
+        if cb is not None:
+            cb()
+
+    async def __aenter__(self) -> str:
+        return self.__enter__()
+
+    async def __aexit__(self, *a: object) -> None:
+        self.__exit__(*a)
+
+
+class ToolGuard:
+    """Framework-agnostic runtime Tool Guard with approval TTL and fail-closed AuditSink latch."""
+
+    def __init__(
+        self,
+        policy: ToolPolicy,
+        *,
+        approval_handler: ApprovalHandler | None = None,
+        approval_ttl_seconds: float | None = None,
+        audit_sink: au.AuditSink | None = None,
+        audit_fail_closed: bool = True,
+        clock: Callable[[], float] | None = None,
+        scenario_id: str = "tool-guard",
+        quarantine: m.QuarantinedTicket | None = None,
+        max_active_sessions: int = 1_024,
+    ) -> None:
+        r: list[object] = [policy, audit_fail_closed, quarantine, approval_handler, clock]
+        req(isinstance(r[0], ToolPolicy) and isinstance(r[1], bool), "Bad arg type", TypeError)
+        req(r[2] is None or isinstance(r[2], m.QuarantinedTicket), "Bad quarantine", TypeError)
+        req((r[3] is None or callable(r[3])) and (r[4] is None or callable(r[4])), "Bad", TypeError)
+        req(is_clean_str(scenario_id), "Invalid scenario_id")
+        req(type(max_active_sessions) is int and max_active_sessions >= 1, "max_active_sessions")
+        self._ttl_us = _norm_ttl(approval_ttl_seconds)
+        self._sink = au.validate_audit_sink(audit_sink) if audit_sink is not None else None
+        self._policy, self._handler, self._fc = policy, approval_handler, audit_fail_closed
+        self._clock: Callable[[], float] = time.time if clock is None else clock
+        self._sid, self._q, self._max = scenario_id, quarantine, max_active_sessions
+        self._lock, self._cseq, self._sseq = threading.Lock(), count(1), count(1)
+        self._active_sessions: dict[str, _S] = {}
+        self._cur: ContextVar[_S | None] = ContextVar(f"tg_{id(self)}", default=None)
+
+    def _now(self, ttl: int | None = None) -> tuple[int, str, int | None, str | None] | None:
+        try:
+            iu, is_ = au.normalize_utc_timestamp(self._clock())
+            eu = None if ttl is None else iu + ttl
+            dt = None if eu is None else _EPOCH + timedelta(microseconds=eu)
+            return iu, is_, eu, None if dt is None else dt.isoformat(timespec="microseconds")
+        except Exception:
+            return None
+
+    def _exit_sess(self, st: _S, tok: Any) -> None:
+        try:
+            self._cur.reset(tok)
+        finally:
+            st.closed = True
+            with self._lock:
+                if self._active_sessions.get(st.iid) is st:
+                    del self._active_sessions[st.iid]
+
+    def session(
+        self, *, invocation_id: str | None = None, scenario_id: str | None = None
+    ) -> GuardSession:
+        iid0, sid = invocation_id, self._sid if scenario_id is None else scenario_id
+        ok = iid0 is None or (is_clean_str(iid0) and not iid0.startswith(("tg-call-", "tg-sess-")))
+        req(ok, "Invalid or reserved invocation_id")
+        req(is_clean_str(sid), "Invalid scenario_id")
+
+        def _enter() -> tuple[str, Any]:
+            with self._lock:
+                act, iid = self._active_sessions, iid0
+                req(iid is None or iid not in act, f"{iid!r} already active")
+                req(len(act) < self._max, "Max active sessions", RuntimeError)
+                if iid is None:
+                    while (iid := f"tg-sess-{next(self._sseq)}") in act:
+                        continue
+                st = act[iid] = _S(iid, sid)
+            return iid, partial(self._exit_sess, st, self._cur.set(st))
+
+        return GuardSession(iid0, _enter)
+
+    def _acquire(self) -> tuple[_S, bool]:
+        if (st := self._cur.get()) is not None:
+            req(not st.closed, f"Cannot run in closed session {st.iid!r}", RuntimeError)
+            return st, False
+        with self._lock:
+            return _S(f"tg-call-{next(self._cseq)}", self._sid), True
+
+    def _check_latch(self, s: _S, n: str) -> None:
+        if self._fc and s.err is not None:
+            self._emit(s, _AK.POLICY_GATE, n, _V.DENY, _RC.INTERNAL_ERROR, _NM, _LAT)
+            raise _derr(n, _RC.INTERNAL_ERROR)
+
+    def _emit(self, s: _S, k: Any, n: str, v: Any, rc: Any, m4: Any = _NM, det: Any = None) -> bool:
+        if self._sink is None:
+            return True
+        strict, clk = self._fc and det != _LAT, self._now()
+        if clk is None and strict:
+            s.err = s.err or au.DETAIL_AUDIT_CLOCK_FAILED
+            return False
+        ts = au.FALLBACK_TIMESTAMP_UTC if clk is None else clk[1]
+        v1 = (ts, next(s.seq), k, s.sid, s.iid, n, v, rc, *m4, det or _D[rc])
+        ek = (*_E1.split(), *_E2.split())
+        try:
+            self._sink.emit(au.AuditEvent.model_validate(dict(zip(ek, v1, strict=True))))
+        except Exception:
+            if strict:
+                s.err = s.err or au.DETAIL_AUDIT_SINK_FAILED
+                return False
+        return True
+
+    def _begin(self, s: _S, tn: object, raw: object, bf: bool, nae: bool, is_sync: bool) -> Any:
+        ok_n, pg = is_clean_str(tn), _AK.POLICY_GATE
+        n = cast(str, tn) if ok_n else "<invalid>"
+        self._check_latch(s, n)
+        dec, sjson, rb, sha = _eval_call(self._policy, self._q, n, ok_n, raw, bf, nae)
+        m4 = (sha, rb, None, None)
+        if dec.verdict is _V.DENY or (dec.verdict is not _V.ALLOW and self._handler is None):
+            self._emit(s, pg, n, dec.verdict, dec.reason_code, m4)
+            ec = ToolPolicyDeniedError if dec.verdict is _V.DENY else ToolApprovalRequiredError
+            raise ec(dec, readback_summary=rb, call_sha256=sha)
+        if dec.verdict is _V.ALLOW:
+            if sjson is None or not self._emit(s, pg, n, _V.ALLOW, dec.reason_code, m4):
+                raise _derr(n, _RC.INTERNAL_ERROR, rb, sha)
+            return n, cast(dict[str, Any], json.loads(sjson))
+        req(not (is_sync and _is_async(self._handler)), "Async approval_handler", TypeError)
+        clk = self._now(self._ttl_us)
+        if clk is None and (self._ttl_us or self._fc):
+            self._emit(s, pg, n, _V.DENY, _RC.INTERNAL_ERROR, m4)
+            raise _derr(n, _RC.INTERNAL_ERROR, rb, sha)
+        iu_i, iu_s, eu_i, eu_s = (0, au.FALLBACK_TIMESTAMP_UTC, None, None) if clk is None else clk
+        hm, rv = (sha, rb, iu_s, eu_s), (n, rb, sha, iu_s, eu_s, dec.reason_code, s.iid)
+        rq = ApprovalRequest.model_validate(dict(zip(_R.split(), rv, strict=True)))
+        if not self._emit(s, _AK.HITL_REQUESTED, n, _V.REQUIRE_APPROVAL, dec.reason_code, hm):
+            raise _derr(n, _RC.INTERNAL_ERROR, rb, sha)
+        return n, sjson, rb, sha, self._handler, rq, iu_i, eu_i, hm
+
+    def _finish(self, s: _S, ctx: Any, val: Any, fail: bool) -> Any:
+        n, sjson, rb, sha, _, _, iu, eu, hm = ctx
+        req(not s.closed, f"Cannot run in closed session {s.iid!r}", RuntimeError)
+        self._check_latch(s, n)
+        rv, rc = _V.DENY, _RC.INTERNAL_ERROR
+        if not fail and type(val) is bool:
+            if not val:
+                rc = _RC.APPROVAL_REJECTED
+            elif eu is None:
+                rv, rc = _V.ALLOW, _MARA
+            elif (clk := self._now()) is not None:
+                exp = clk[0] > eu or (iu - clk[0]) > _SKEW_US
+                rv, rc = (_V.DENY, _RC.CONFIRMATION_EXPIRED) if exp else (_V.ALLOW, _MARA)
+        det = au.DETAIL_HITL_VERIFIED if rv is _V.ALLOW else None
+        if self._emit(s, _AK.HITL_RESOLVED, n, rv, rc, hm, det) and rv is _V.ALLOW:
+            return n, cast(dict[str, Any], json.loads(sjson))
+        raise _derr(n, _RC.INTERNAL_ERROR if rv is _V.ALLOW else rc, rb, sha)
+
+    def _gate_sync(self, tn: Any, raw: Any, bf: bool = False, nae: bool = False) -> Any:
+        s, ep = self._acquire()
+        try:
+            if len(out := self._begin(s, tn, raw, bf, nae, True)) == 2:
+                return out
+            try:
+                res, fail = cast(object, out[4](out[5])), False
+            except Exception:
+                res, fail = None, True
+            if inspect.isawaitable(res):
+                if inspect.iscoroutine(res):
+                    res.close()
+                req(not s.closed, f"Cannot run in closed session {s.iid!r}", RuntimeError)
+                self._emit(s, _AK.HITL_RESOLVED, out[0], _V.DENY, _RC.INTERNAL_ERROR, out[8])
+                raise TypeError("Sync ToolGuard call received awaitable from approval_handler")
+            return self._finish(s, out, res, fail)
+        finally:
+            if ep:
+                s.closed = True
+
+    async def _gate_async(self, tn: Any, raw: Any, bf: bool = False, nae: bool = False) -> Any:
+        s, ep = self._acquire()
+        try:
+            if len(out := self._begin(s, tn, raw, bf, nae, False)) == 2:
+                return out
+            try:
+                res: object = out[4](out[5])
+                val, fail = (await res if inspect.isawaitable(res) else res), False
+            except Exception:
+                val, fail = None, True
+            return self._finish(s, out, val, fail)
+        finally:
+            if ep:
+                s.closed = True
+
+    def _run_s(self, fn: Any, a: Any, kw: Any, sig: Any = None, tn: Any = _UNSET) -> Any:
+        s, name, raw = _prep(fn, a, kw, sig, tn)
+        return _apply(s, self._gate_sync(name, raw, bf=raw is None)[1], fn)
+
+    async def _run_a(self, fn: Any, a: Any, kw: Any, sig: Any = None, tn: Any = _UNSET) -> Any:
+        s, name, raw = _prep(fn, a, kw, sig, tn)
+        res = _apply(s, (await self._gate_async(name, raw, bf=raw is None))[1], fn)
+        return await res if inspect.isawaitable(res) else res
+
+    def _wrap[F: Callable[..., Any]](self, fn: F, name: str | None) -> F:
+        sig, tn = _inspect_fn(fn), getattr(fn, "__name__", None) if name is None else name
+        if _is_async(fn):
+
+            @wraps(fn)
+            async def _aw(*a: Any, **kw: Any) -> Any:
+                return await self._run_a(fn, a, kw, sig, tn)
+
+            return cast(F, _aw)
+
+        @wraps(fn)
+        def _sw(*a: Any, **kw: Any) -> Any:
+            return self._run_s(fn, a, kw, sig, tn)
+
+        return cast(F, _sw)
+
+    @overload
+    def tool[F: Callable[..., Any]](self, func: F, /) -> F: ...
+    @overload
+    def tool[F: Callable[..., Any]](self, *, name: str | None = None) -> Callable[[F], F]: ...
+
+    def tool(self, func: Any = None, *, name: str | None = None) -> Any:
+        if func is not None:
+            req(name is None, "Pass either func or name=..., not both", TypeError)
+            return self._wrap(func, None)
+        return partial(self._wrap, name=name)
+
+    def call[T](self, func: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
+        return cast(T, self._run_s(func, args, kwargs))
+
+    async def acall[T](
+        self, func: Callable[..., Awaitable[T] | T], /, *args: Any, **kwargs: Any
+    ) -> T:
+        return cast(T, await self._run_a(func, args, kwargs))
+
+
+def guard_tool[F: Callable[..., Any]](
+    policy: ToolPolicy,
+    *,
+    name: str | None = None,
+    approval_handler: ApprovalHandler | None = None,
+    approval_ttl_seconds: float | None = None,
+    audit_sink: au.AuditSink | None = None,
+    audit_fail_closed: bool = True,
+    clock: Callable[[], float] | None = None,
+    scenario_id: str = "tool-guard",
+    quarantine: m.QuarantinedTicket | None = None,
+    max_active_sessions: int = 1_024,
+) -> Callable[[F], F]:
+    """Decorator factory wrapping one callable with a standalone ToolGuard."""
+    kw = {k: v for k, v in locals().items() if k not in ("policy", "name")}
+    return ToolGuard(policy, **kw).tool(name=name)
