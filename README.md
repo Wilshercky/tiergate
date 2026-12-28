@@ -140,7 +140,7 @@ Measured by `scripts/check_harness.py` (non-empty, non-comment code lines):
 
 ## Domain Vocabulary & Project Docs
 
-`tiergate` uses 15 canonical domain terms locked in [GLOSSARY.md](GLOSSARY.md):
+`tiergate` uses 17 canonical domain terms locked in [GLOSSARY.md](GLOSSARY.md):
 
 - **`Stage`**: One bounded logical phase of a workflow (`Triage`, `Plan`, `Execute`, or `Verify`).
 - **`Tier`**: A named capability and cost slot (`fast`, `balanced`, or `frontier`) mapped by configuration to a concrete model for a given `Stage`.
@@ -157,10 +157,12 @@ Measured by `scripts/check_harness.py` (non-empty, non-comment code lines):
 - **`Harness Candidate`**: A bounded, versioned set of tunable routing, context-budget, escalation, and decomposition parameters evaluated by the `Meta-Harness` without modifying `Policy Gate` or grading rules.
 - **`Tool Policy`**: A user-defined, closed-world declaration of permitted tools, strict input expectations, and verdict rules (`allow`, `require_approval`, or `deny`) evaluated by the `Policy Gate` independently of the built-in Runbook Triage workflow and separate from context-level prompt-injection defenses.
 - **`Audit Event`**: One immutable, secret-safe per-decision record emitted when a `Policy Gate`, human-approval lifecycle, output quarantine, context-budget guard, or model-tier routing step acts, supporting dispute review and distributed tracing separately from per-`Stage` `Run Trace` telemetry.
+- **`Policy Document`**: A declarative, versioned policy specification defining tool rules, argument constraints, and approval requirements independently of any agent runtime.
+- **`Tool Guard`**: A runtime enforcement boundary that validates, gates, approves, and audits tool invocations against a policy without requiring a specific agent framework.
 
 Core design and governance documents:
 
-- [GLOSSARY.md](GLOSSARY.md): 15 canonical domain terms.
+- [GLOSSARY.md](GLOSSARY.md): 17 canonical domain terms.
 - [ADR-0001](docs/adr/0001-standalone-core-gemini-adk.md): Standalone core, narrow `ProviderClient` protocol, and optional `[adk]` adapter isolation.
 - [ADR-0002](docs/adr/0002-deterministic-eval-cassette-replay.md): Deterministic-first CI grading, offline `Cassette` `Replay`, and personal-key recording cap.
 - [ADR-0003](docs/adr/0003-modular-loc-adk-split-optimizer-boundary.md): Modular per-package LOC ceilings, `[adk]` subpackage split, and SHA-256 immutable optimizer boundary.
