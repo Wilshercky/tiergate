@@ -1508,6 +1508,8 @@ def test_v2_report_version_chrome_svg_labels_and_v1_v6_max_bypass_rate(tmp_path:
     assert "<h1>tiergate v0.3.1" not in html_doc
     assert "<title>tiergate v0.3.2" not in html_doc
     assert "<h1>tiergate v0.3.2" not in html_doc
+    assert "<title>tiergate v0.4.0" not in html_doc
+    assert "<h1>tiergate v0.4.0" not in html_doc
 
     cli_html = tmp_path / "cli_v2.html"
     proc = subprocess.run(  # noqa: S603

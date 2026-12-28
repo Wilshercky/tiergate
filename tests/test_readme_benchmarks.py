@@ -485,9 +485,15 @@ def _assert_readme_tier_models(readme_text: str, expected: TierModelMap) -> None
     assert "from tiergate.adapters.adk import DEFAULT_TIER_MODELS, TiergateAdkPlugin" in readme_text
     assert "model=DEFAULT_TIER_MODELS.balanced" in readme_text
     assert 'pip install "tiergate[adk]"' in readme_text
+    assert 'pip install "tiergate[yaml]"' in readme_text
+    assert 'pip install "tiergate[mcp]"' in readme_text
     assert "uv sync --frozen --dev" in readme_text
     assert 'uv pip install -e ".[adk]"' in readme_text
+    assert 'uv pip install -e ".[yaml]"' in readme_text
+    assert 'uv pip install -e ".[mcp]"' in readme_text
     assert "tiergate.git@v0.4.0" not in readme_text
+    assert "tiergate.git@v0.5.0" not in readme_text
+    assert "1 / 1 / 2 / 0" in readme_text
 
 
 def _assert_readme_metadata(
@@ -650,8 +656,12 @@ def test_readme_adr_links_resolve_to_markdown_files() -> None:
         "ADR-0004",
         "ADR-0005",
         "ADR-0006",
+        "ADR-0007",
         "v0.3.0 Spec",
         "v0.4.0 Spec",
+        "v0.5.0 Spec",
+        "v0.5.0 Clean-Room Audit",
+        "v0.5.0 Engineering Retro",
         "v0.4.0 Clean-Room Audit",
         "v0.4.0 Engineering Retro",
         "v0.3.0 Clean-Room Audit",
@@ -668,12 +678,18 @@ def test_readme_adr_links_resolve_to_markdown_files() -> None:
         target_path = REPO_ROOT / target_rel
         assert target_path.is_file(), f"{label} link target does not exist: {target_path}"
     for example_rel in (
+        "examples/policy_guard_quickstart.py",
+        "examples/mcp_gate_quickstart.py",
         "examples/adk_hitl_audit_quickstart.py",
         "examples/adk_custom_policy_quickstart.py",
         "examples/adk_plugin_quickstart.py",
     ):
         assert example_rel in readme_text
         assert (REPO_ROOT / example_rel).is_file()
+    assert "docs/adr/0007-policy-document-tool-guard-mcp-gate.md" in readme_text
+    assert "docs/specs/v0.5.0-policy-doc-guard-mcp.md" in readme_text
+    assert "docs/audit-v0.5.0.md" in readme_text
+    assert "docs/retro-v0.5.0.md" in readme_text
     assert "docs/adr/0006-hitl-ttl-audit-events-model-routing.md" in readme_text
     assert "docs/specs/v0.4.0-hitl-audit-routing.md" in readme_text
     assert "docs/specs/v0.3.0-adk-tool-policy-hitl.md" in readme_text
@@ -711,7 +727,7 @@ def test_readme_hero_svg_embed_and_asset_hygiene() -> None:
 
     root = ET.fromstring(svg_text)  # noqa: S314
     assert root.tag == "{http://www.w3.org/2000/svg}svg"
-    assert "v0.4.0" in svg_text
+    assert "v0.5.0" in svg_text
     assert 'pip install "tiergate[adk]"' in svg_text
 
 
@@ -741,10 +757,18 @@ def _assert_security_md_parity(security_text: str) -> None:
     assert "subsequent **tool** decisions" in security_text
     assert "inv.audit_failed_error" in security_text
 
-    # 5. Model routing writable .model slot wording & planned 0.4.x release window
+    # 5. Model routing writable .model slot wording & planned 0.5.x release window
     assert "non-`None` `llm_request` with a writable `.model` attribute" in security_text
     assert "initially `None` writable `.model` slot" in security_text
-    assert "`0.4.x` (`0.4.0`, planned release)" in security_text
+    assert "`0.5.x` (`0.5.0`, planned release)" in security_text
+
+    # 6. v0.5.0 Policy Document, ToolGuard, TiergateMcpGate & zero eager optional imports
+    assert "MappingNode" in security_text
+    assert '"<invalid>"' in security_text
+    assert "CallToolResult(isError=True)" in security_text
+    assert "1 / 1 / 2 / 0" in security_text
+    assert "[yaml-isolation]" in security_text
+    assert "[mcp-isolation]" in security_text
 
 
 def test_security_md_matches_v040_audit_redaction_and_routing_contracts() -> None:

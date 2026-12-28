@@ -237,7 +237,7 @@ def test_pyproject_keeps_google_adk_strictly_optional_and_imports_isolated(
         "import tiergate\n"
         "from tiergate.adapters import adk\n"
         "assert 'google.adk' not in sys.modules\n"
-        "assert tiergate.__version__ == '0.4.0'\n"
+        "assert tiergate.__version__ == '0.5.0'\n"
         "assert callable(adk.before_tool_callback)\n"
         "assert callable(adk.after_model_callback)\n"
         "print('isolated-ok')\n"
