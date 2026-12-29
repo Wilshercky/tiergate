@@ -26,7 +26,7 @@ from tiergate.policies.models import serialized_field_candidates as _sfc
 
 _MCP_ERR = "MCP SDK support requires optional extra tiergate[mcp]: pip install 'tiergate[mcp]'"
 _SEAM_ERR = "enable_response_quarantine=True is supported only on wrap_client_session"
-_EMPTY: frozenset[int] = frozenset()
+_EMPTY, _H_ATTRS = frozenset[int](), ("request_handlers", "_request_handlers")
 _V, _RC, _P = m.PolicyGateVerdict, m.PolicyReasonCode, inspect.Parameter
 _MAP_T, _REQ_KEYS = (dict, Mapping, MutableMapping), ("tools/call", "CallToolRequest")
 _MAP_RE = re.compile(r"^(?:(?:collections\.abc|typing)\.)?(?:[dD]ict|(?:Mutable)?Mapping)(?:\[|$)")
@@ -41,12 +41,13 @@ _MCP_ATTRS = ("CallToolResult", "TextContent", "CallToolRequest", "ServerResult"
 _SV = (_RC.SCHEMA_VIOLATION, au.DETAIL_RESPONSE_QUARANTINE_SCHEMA)
 _PI = (_RC.PROMPT_INJECTION_DETECTED, au.DETAIL_RESPONSE_QUARANTINE_TAINT)
 _MD = (_RC.POLICY_DENIED, au.DETAIL_RESPONSE_QUARANTINE_MEDIA)
+_AF = au.DETAIL_RESPONSE_QUARANTINE_AUDIT_FAILED
+_UE = au.DETAIL_RESPONSE_QUARANTINE_UPSTREAM_ERROR
 _DK = "is_error structured_content next_cursor requested_schema protocol_version"
 _DC = "isError structuredContent nextCursor requestedSchema protocolVersion"
 _DF: dict[str, tuple[str, str]] = {s: (c, s) for c, s in zip(_DC.split(), _DK.split(), strict=True)}
 _ED = "Set to true to approve execution of this exact verified tool call."
 _EP = {"type": "boolean", "title": "Confirm tool call", "description": _ED}
-_H_ATTRS = ("request_handlers", "_request_handlers")
 _EL_S = {"type": "object", "properties": {"confirm": _EP}, "required": ["confirm"]}
 
 
@@ -67,14 +68,8 @@ class McpCallToolResult:
     structuredContent: Any = None
 
 
-@dataclass(frozen=True)
-class _PagParams:
-    cursor: str | None = None
-
-
 def _rb(v: object, name: str, d: bool | None = None) -> bool:
-    if v is None and d is not None:
-        return d
+    v = d if (v is None and d is not None) else v
     if not isinstance(v, bool):
         raise TypeError(f"{name} must be a bool")
     return v
@@ -84,12 +79,16 @@ def _attr(o: Any, k: str, d: Any = None) -> Any:
     return cast(Mapping[str, Any], o).get(k, d) if isinstance(o, Mapping) else getattr(o, k, d)
 
 
+def _fields(cls: Any) -> Any:
+    if (ks := getattr(cls, "model_fields", None)) is not None:
+        return ks
+    return {f.name for f in dataclasses.fields(cls)} if dataclasses.is_dataclass(cls) else None
+
+
 def _real_field(o: Any, logical: str) -> str | None:
     c, s = _DF[logical]
     cls: Any = o if isinstance(o, type) else type(o)
-    ks: Any = cast(Any, o) if isinstance(o, Mapping) else getattr(cls, "model_fields", None)
-    if ks is None and dataclasses.is_dataclass(cls):
-        ks = {f.name for f in dataclasses.fields(cls)}
+    ks: Any = cast(Any, o) if isinstance(o, Mapping) else _fields(cls)
     if ks is not None:
         return s if s in ks else (c if c in ks else None)
     return s if hasattr(cast(Any, o), s) else (c if hasattr(cast(Any, o), c) else None)
@@ -102,12 +101,14 @@ def _get_dual(o: Any, logical: str) -> Any:
 def _copy_dual(o: Any, **updates: Any) -> Any:
     u = {rk: v for k, v in updates.items() if (rk := _real_field(o, k) if k in _DF else k)}
     if callable(getattr(o, "model_copy", None)):
-        return o.model_copy(update=u)
+        if getattr(cp := o.model_copy(update=u), "__pydantic_extra__", None):
+            object.__setattr__(cp, "__pydantic_extra__", {})
+        return cp
     if dataclasses.is_dataclass(o) and not isinstance(o, type):
         return dataclasses.replace(o, **u)
     if isinstance(o, Mapping):
         return {**cast(Mapping[str, Any], o), **u}
-    cp: Any = copy.copy(o)
+    cp = copy.copy(o)
     for k, v in u.items():
         setattr(cp, k, v)
     return cp
@@ -116,12 +117,11 @@ def _copy_dual(o: Any, **updates: Any) -> Any:
 def _load_mcp(*, require: bool = False) -> tuple[Any, Any, Any, Any] | None:
     try:
         v = tuple(getattr(importlib.import_module("mcp.types"), k, None) for k in _MCP_ATTRS)
+        if v[0] is not None and v[1] is not None:
+            return cast(tuple[Any, Any, Any, Any], v)
     except ImportError as exc:
         if require:
             raise ImportError(_MCP_ERR) from exc
-        return None
-    if v[0] is not None and v[1] is not None:
-        return cast(tuple[Any, Any, Any, Any], v)
     if require:
         raise ImportError(_MCP_ERR)
     return None
@@ -131,8 +131,8 @@ def _pag_params(cursor: str) -> Any:
     try:
         mt = importlib.import_module("mcp.types")
     except ImportError:
-        return _PagParams(cursor=cursor)
-    return getattr(mt, "PaginatedRequestParams", _PagParams)(cursor=cursor)
+        return types.SimpleNamespace(cursor=cursor)
+    return getattr(mt, "PaginatedRequestParams", types.SimpleNamespace)(cursor=cursor)
 
 
 def _head_tail(text: str, avail: int) -> str:
@@ -184,7 +184,6 @@ def _scan_structured(root: Any, cn: str, rem: list[int], sigs: set[str]) -> Any:
                 for x in cast(list[Any] | tuple[Any, ...], v):
                     if e := _w(x, d + 1):
                         return e
-            return None
         finally:
             seen.remove(vid)
 
@@ -223,12 +222,15 @@ def _quarantine_res(res: Any, cn: str, mode: str, max_c: int, allow_b: bool) -> 
             items.append(_copy_dual(obj, text=w) if it == "text" else _copy_dual(obj, resource=sub))
         elif it == "text":
             return None, *_SV, ("unrecognized_result_shape",)
-        elif it in ("image", "audio") or (it == "resource" and rb is not None):
+        elif it in ("image", "audio") or (it == "resource" and rb is not None and rt is None):
             if not allow_b:
                 return None, *_MD, ("binary_media_blocked",)
-            items.append(obj)
+            sub = _copy_dual(robj) if it == "resource" else None
+            items.append(_copy_dual(obj, resource=sub) if it == "resource" else _copy_dual(obj))
         else:
             return None, *_MD, ("unsupported_content_type",)
+    if isinstance(res, Mapping) and "structured_content" in res and "structuredContent" in res:
+        return None, *_SV, ("ambiguous_structured_content",)
     sc = _get_dual(res, "structured_content")
     if sc is not None and (e := _scan_structured(sc, cn, rem, sigs)):
         return None, *e, tuple(sorted(sigs))
@@ -239,23 +241,24 @@ def build_mcp_elicitation_handler(
     session_or_getter: Any, *, default_timeout_seconds: float = 120.0
 ) -> gd.AsyncApprovalHandler:
     """Build opt-in handshake-era (<= 2025-11-25) MCP form Elicitation ApprovalHandler."""
-    rt = cast(object, default_timeout_seconds)
+    s0, rt = session_or_getter, cast(object, default_timeout_seconds)
     def_to = float(rt) if not isinstance(rt, bool) and isinstance(rt, (int, float)) else 0.0
     if not math.isfinite(def_to) or def_to <= 0.0:
         raise ValueError("default_timeout_seconds must be a positive finite number")
-    s0 = session_or_getter
     is_g = callable(s0) and not (hasattr(s0, "elicit_form") or hasattr(s0, "elicit"))
 
     async def _approve(req: gd.ApprovalRequest) -> bool:
-        if (sess := s0() if is_g else s0) is None:
+        try:
+            if (sess := s0() if is_g else s0) is None:
+                return False
+        except LookupError:
             return False
         cp, pv = _attr(sess, "client_params"), _get_dual(sess, "protocol_version")
         pv = _get_dual(cp, "protocol_version") if (pv is None and cp is not None) else pv
         bad_v = not isinstance(pv, str) or not _VER_RE.fullmatch(pv) or pv > "2025-11-25"
         elic = _attr(_attr(cp, "capabilities"), "elicitation") if cp is not None else None
-        if bad_v or elic is None:
-            return False
-        if _attr(elic, "form") is None and _attr(elic, "url") is not None:
+        no_f = elic is None or (_attr(elic, "form") is None and _attr(elic, "url") is not None)
+        if bad_v or no_f:
             return False
         fn = getattr(sess, "elicit_form", None)
         if not callable(fn := fn if callable(fn) else getattr(sess, "elicit", None)):
@@ -265,10 +268,8 @@ def build_mcp_elicitation_handler(
         vb = f"{l1}\nReason: {au.REASON_CODE_DEFAULT_DETAILS[req.reason_code]}"
         if len(vb) > 1024:
             raise ValueError("Verified elicitation prompt exceeds 1024 chars")
-        msg = vb
-        if req.unverified_agent_text and (rem := 1024 - len(vb) - 1) >= 32:
-            u = req.unverified_agent_text
-            msg = f"{vb}\n{u if len(u) <= rem else f'{u[: rem - 3]}...'}"
+        u, rem = req.unverified_agent_text, 1024 - len(vb) - 1
+        msg = f"{vb}\n{u if len(u) <= rem else f'{u[: rem - 3]}...'}" if u and rem >= 32 else vb
         to, pu = def_to, au.parse_strict_utc_iso
         if req.expires_at_utc is not None:
             iu, eu = pu(req.issued_at_utc), pu(req.expires_at_utc)
@@ -276,7 +277,10 @@ def build_mcp_elicitation_handler(
         sc, ps = copy.deepcopy(_EL_S), inspect.signature(fn).parameters
         sk = next((k for k in ("requested_schema", "requestedSchema") if k in ps), None)
         coro = cast(Awaitable[Any], fn(message=msg, **{sk: sc}) if sk else fn(msg, sc))
+        dl = (loop := asyncio.get_running_loop()).time() + to
         res: Any = await asyncio.wait_for(coro, timeout=to)
+        if loop.time() > dl:
+            raise TimeoutError("Elicitation exceeded timeout")
         act, c = _attr(res, "action"), _attr(res, "content")
         if act in ("decline", "cancel"):
             return False
@@ -303,10 +307,8 @@ def _h_attr(s: Any) -> str | None:
 def _req_parts(r: Any) -> tuple[Any, Any]:
     if hasattr(r, "params"):
         return getattr(r.params, "name", None), getattr(r.params, "arguments", None)
-    inn: Any = cast(Mapping[str, Any], r).get("params", r) if isinstance(r, Mapping) else None
-    if isinstance(inn, Mapping):
-        return _attr(inn, "name"), _attr(inn, "arguments")
-    return None, None
+    m0: Any = cast(Mapping[str, Any], r).get("params", r) if isinstance(r, Mapping) else None
+    return (_attr(m0, "name"), _attr(m0, "arguments")) if isinstance(m0, Mapping) else (None, None)
 
 
 def _rep_req(r: Any, n: str, a: dict[str, m.JsonValue]) -> Any:
@@ -320,18 +322,17 @@ def _rep_req(r: Any, n: str, a: dict[str, m.JsonValue]) -> Any:
     return {**rm, "name": n, "arguments": a}
 
 
-def _unwrap_opt(ann: Any) -> tuple[Any, bool]:
+def _unwrap_opt(ann: Any) -> Any:
     o, g = get_origin(ann), get_args(ann)
     if o is Annotated:
         return _unwrap_opt(g[0])
-    if o in (types.UnionType, Union):
-        nn = [x for x in g if x is not type(None)]
-        return (_unwrap_opt(nn[0])[0] if len(nn) == 1 else ann), (type(None) in g)
-    return ann, False
+    if o in (types.UnionType, Union) and len(nn := [x for x in g if x is not type(None)]) == 1:
+        return _unwrap_opt(nn[0])
+    return ann
 
 
 def _is_map_ann(ann: Any) -> bool:
-    inner, _ = _unwrap_opt(ann)
+    inner = _unwrap_opt(ann)
     if isinstance(inner, str):
         s = inner.replace(" ", "")
         s = s[9:-1] if (s.startswith("Optional[") and s.endswith("]")) else s
@@ -378,11 +379,8 @@ class _InterceptingHandlers(dict[Any, Any]):
     def setdefault(self, k: Any, d: Any = None) -> Any:
         return self[k] if k in self else (self.__setitem__(k, d), self[k])[1]
 
-    def update(self, *args: Any, **kwargs: Any) -> None:
-        if len(args) > 1:
-            raise TypeError(f"update expected at most 1 argument, got {len(args)}")
-        o: Any = args[0] if args else ()
-        ps = cast(Mapping[Any, Any], o).items() if isinstance(o, Mapping) else o
+    def update(self, other: Any = (), /, **kwargs: Any) -> None:  # type: ignore[override]
+        ps = cast(Mapping[Any, Any], other).items() if isinstance(other, Mapping) else other
         for k, v in (*ps, *kwargs.items()):
             self[k] = v
 
@@ -408,9 +406,8 @@ class _GatedClientSession:
 
     async def call_tool(self, name: Any, arguments: Any = None, *a: Any, **kw: Any) -> Any:
         async def _ex(cn: str, va: dict[str, m.JsonValue]) -> Any:
-            s = self._session
-            coro = s.call_tool(cn, va, *a, **kw) if a else s.call_tool(cn, arguments=va, **kw)
-            return await coro
+            c = self._session.call_tool
+            return await (c(cn, va, *a, **kw) if a else c(cn, arguments=va, **kw))
 
         g: Any = self._gate
         if g._rq:
@@ -425,10 +422,10 @@ class _GatedClientSession:
         res = await (s.list_tools(params=p, **kw) if p is not None else s.list_tools(**kw))
         if not self._fl:
             return res
-        raw: Any = _attr(res, "tools")
+        raw, ok = _attr(res, "tools"), self._allowed
         if not isinstance(raw, Iterable) or isinstance(raw, (str, bytes)):
             raise TypeError("list_tools result missing iterable 'tools'")
-        ok, its = self._allowed, cast(Iterable[Any], raw)
+        its = cast(Iterable[Any], raw)
         kept = [t for t in its if isinstance(n := _attr(t, "name"), str) and n in ok]
         return _copy_dual(res, tools=kept)
 
@@ -460,12 +457,12 @@ class TiergateMcpGate:
         self._fl = _rb(filter_listed_tools, "filter_listed_tools")
         self._req_sdk = _rb(require_mcp_sdk, "require_mcp_sdk")
         self._rq = _rb(enable_response_quarantine, "enable_response_quarantine")
-        self._allow_bin = _rb(allow_binary_responses, "allow_binary_responses")
+        ab = _rb(allow_binary_responses, "allow_binary_responses")
         if quarantine_mode not in ("wrap", "block"):
             raise ValueError("quarantine_mode must be 'wrap' or 'block'")
         if type(max_response_chars) is not int or max_response_chars < 256:
             raise ValueError("max_response_chars must be an int >= 256")
-        self._qmode, self._max_rc = quarantine_mode, max_response_chars
+        self._qcfg = (quarantine_mode, max_response_chars, ab)
         self._guard = gd.ToolGuard(policy, **{k: v for k, v in locals().items() if k in _GKEYS})
         self._policy, self._quarantine = policy, quarantine
         self._allowed = frozenset(n for n, r in policy.rules.items() if r.verdict is not _V.DENY)
@@ -477,15 +474,13 @@ class TiergateMcpGate:
         c = _load_mcp(require=self._req_sdk)
         rc: Any = c[0] if c is not None else McpCallToolResult
         it = (c[1] if c is not None else McpTextContent)(type="text", text=text)
-        if tmpl is not None and not isinstance(tmpl, Mapping):
-            cls: Any = type(cast(object, tmpl))
-            dc = dataclasses.is_dataclass(cls)
-            if callable(getattr(tmpl, "model_copy", None)) or dc:
+        t: Any = None if isinstance(tmpl, Mapping) else tmpl
+        if t is not None and _real_field(t, "is_error") and hasattr(t, "content"):
+            cls: Any = type(cast(object, t))
+            if callable(getattr(t, "model_copy", None)) or dataclasses.is_dataclass(cls):
+                ks: Any = _fields(cls)
                 u: Any = {"content": [it], "is_error": True, "structured_content": None}
-                ks: Any = getattr(cls, "model_fields", None)
-                if ks is None and dc:
-                    ks = {f.name for f in dataclasses.fields(cls)}
-                return _copy_dual(tmpl, **({**u, "meta": None} if ks and "meta" in ks else u))
+                return _copy_dual(t, **({**u, "meta": None} if ks and "meta" in ks else u))
         kw: dict[str, Any] = {"content": [it], _real_field(rc, "is_error") or "isError": True}
         sk = _real_field(rc, "structured_content")
         return rc(**({**kw, sk: None} if sk is not None else kw))
@@ -501,14 +496,14 @@ class TiergateMcpGate:
         return self._mk(m.canonical_json_dumps(dict(zip(_PK, vs, strict=True))), tmpl)
 
     def _pblk(self, s: Any, cn: str, sha: Any, rc: Any, det: str, sigs: Any, t: Any = None) -> Any:
-        if not self._guard._emit_quarantine(s, cn, sha, _V.DENY, rc, sigs):  # pyright: ignore[reportPrivateUsage]
-            rc, det = _RC.INTERNAL_ERROR, au.DETAIL_RESPONSE_QUARANTINE_AUDIT_FAILED
-            sigs = tuple(sorted({*sigs, "audit_failed"}))
+        if not cast(Any, self._guard)._emit_quarantine(s, cn, sha, _V.DENY, rc, sigs):
+            rc, det, sigs = _RC.INTERNAL_ERROR, _AF, tuple(sorted({*sigs, "audit_failed"}))
         return self._pmk(cn, rc, det, sha, sigs, t)
 
     async def _call_client_q(self, tn: Any, ra: Any, ex: Any, rb: bool) -> Any:
+        g: Any = self._guard
         try:
-            cn, va, sha, s, ep = await self._guard._gate_async(tn, ra, nae=True, keep=True)  # pyright: ignore[reportPrivateUsage]
+            cn, va, sha, s, ep = await g._gate_async(tn, ra, nae=True, keep=True)
         except gd.ToolPolicyBlockedError as exc:
             if rb:
                 raise
@@ -517,20 +512,22 @@ class TiergateMcpGate:
             try:
                 raw = await ex(cn, va)
             except Exception:
-                det = au.DETAIL_RESPONSE_QUARANTINE_UPSTREAM_ERROR
-                return self._pblk(s, cn, sha, _RC.INTERNAL_ERROR, det, ("upstream_error",))
-            qr, rc, det, sigs = _quarantine_res(raw, cn, self._qmode, self._max_rc, self._allow_bin)
-            if rc is not None:
-                return self._pblk(s, cn, sha, rc, det, sigs, raw)
-            if not self._guard._emit_quarantine(s, cn, sha, _V.ALLOW, None, sigs):  # pyright: ignore[reportPrivateUsage]
-                af, ad = (
-                    tuple(sorted({*sigs, "audit_failed"})),
-                    au.DETAIL_RESPONSE_QUARANTINE_AUDIT_FAILED,
-                )
-                return self._pmk(cn, _RC.INTERNAL_ERROR, ad, sha, af, raw)
-            return qr
+                return self._pblk(s, cn, sha, _RC.INTERNAL_ERROR, _UE, ("upstream_error",))
+            try:
+                qr, rc, det, sigs = _quarantine_res(raw, cn, *self._qcfg)
+                if rc is not None:
+                    return self._pblk(s, cn, sha, rc, det, sigs, raw)
+                if not g._emit_quarantine(s, cn, sha, _V.ALLOW, None, sigs):
+                    af = tuple(sorted({*sigs, "audit_failed"}))
+                    return self._pmk(cn, _RC.INTERNAL_ERROR, _AF, sha, af, raw)
+                return qr
+            except Exception:
+                det = au.REASON_CODE_DEFAULT_DETAILS[_RC.INTERNAL_ERROR]
+                return self._pblk(s, cn, sha, _RC.INTERNAL_ERROR, det, ("quarantine_error",))
+        except Exception:
+            return self._pmk(cn, _RC.INTERNAL_ERROR, _AF, sha, ("internal_error",))
         finally:
-            self._guard._close_call(s, ep)  # pyright: ignore[reportPrivateUsage]
+            g._close_call(s, ep)
 
     def session(
         self, *, invocation_id: str | None = None, scenario_id: str | None = None
@@ -573,14 +570,12 @@ class TiergateMcpGate:
             hints = {}
         ann = hints.get(p0.name, p0.annotation) if p0 else _P.empty
         m_ann = p0 is not None and _is_map_ann(ann)
-        u_any = ann in (_P.empty, Any) or (
-            isinstance(ann, str) and ann.strip() in ("Any", "typing.Any")
-        )
+        a_s = ann.strip() if isinstance(ann, str) else ann
+        u_any = a_s in (_P.empty, Any, "Any", "typing.Any")
         rule = self._policy.rules.get(rn) if isinstance(rn, str) else None
-        ok_s, ok_d, rf = True, True, cast(set[str] | None, None)
+        ok_s, ok_d, rf, qt = True, True, cast(set[str] | None, None), self._quarantine
         if rule is not None:
-            q_t = bool(self._quarantine and self._quarantine.is_tainted)
-            act = not q_t and rule.verdict is not _V.DENY
+            act = not (qt and qt.is_tainted) and rule.verdict is not _V.DENY
             try:
                 cands = _sfc(rule.args_model)
                 rf = {c for cs in cands.values() for c in cs}
@@ -594,7 +589,7 @@ class TiergateMcpGate:
                         ok_d = False
         is_m1 = p0 is not None and (m_ann or (u_any and rf is not None and p0.name not in rf))
         mm = 1 if is_m1 else (2 if p0 is not None and u_any and rf is None else 0)
-        g = self._guard
+        g: Any = self._guard
         if _is_async(handler):
 
             @wraps(handler)
@@ -602,7 +597,7 @@ class TiergateMcpGate:
                 um, ra, bf = _prep(sig, p0, mm, ok_d, a, kw)
                 sa, bv = None if um else sig, bf or not ok_s
                 try:
-                    _, va = await g._gate_async(tool_name, ra, bf=bv, nae=True, sig=sa)  # pyright: ignore[reportPrivateUsage]
+                    _, va = await g._gate_async(tool_name, ra, bf=bv, nae=True, sig=sa)
                 except gd.ToolPolicyBlockedError as exc:
                     return self._blocked(exc)
                 return await r if inspect.isawaitable(r := _inv(um, p0, handler, va)) else r
@@ -614,7 +609,7 @@ class TiergateMcpGate:
             um, ra, bf = _prep(sig, p0, mm, ok_d, a, kw)
             sa, bv = None if um else sig, bf or not ok_s
             try:
-                _, va = g._gate_sync(tool_name, ra, bf=bv, nae=True, sig=sa)  # pyright: ignore[reportPrivateUsage]
+                _, va = g._gate_sync(tool_name, ra, bf=bv, nae=True, sig=sa)
             except gd.ToolPolicyBlockedError as exc:
                 return self._blocked(exc)
             return _inv(um, p0, handler, va)
@@ -665,8 +660,10 @@ class TiergateMcpGate:
 
             @wraps(inn)
             async def _gv2(ctx: Any, params: Any) -> Any:
-                rn = cast(Any, getattr(params, "name", None))
-                ra = getattr(params, "arguments", None)
+                rn, ra = (
+                    cast(Any, getattr(params, "name", None)),
+                    getattr(params, "arguments", None),
+                )
 
                 async def _ex(cn: str, va: dict[str, m.JsonValue]) -> Any:
                     fwd = _copy_dual(params, name=cn, arguments=va)
@@ -735,12 +732,10 @@ class TiergateMcpGate:
         """Wrap an MCP ClientSession at the client trust boundary (idempotent per gate)."""
         er = _rb(raise_on_block, "raise_on_block", self._rb)
         ef = _rb(filter_listed_tools, "filter_listed_tools", self._fl)
-        if isinstance(session, _GatedClientSession) and (meta := _CLIENT_META.get(session)):
-            raw_s, og, pr, pf = meta
-            if og is self:
-                if pr == er and pf == ef:
-                    return session
-                session = raw_s
+        if isinstance(session, _GatedClientSession) and (m0 := _CLIENT_META.get(session)):
+            if m0[1] is self and m0[2] == er and m0[3] == ef:
+                return session
+            session = m0[0] if m0[1] is self else session
         if not all(callable(getattr(session, a, None)) for a in ("call_tool", "list_tools")):
             raise TypeError(f"Unsupported MCP client session object: {type(session).__name__}")
         return _GatedClientSession(session, self, er, ef, self._allowed)

@@ -343,8 +343,7 @@ class ToolGuard:
     def _emit_quarantine(
         self, s: _S, n: str, sha: _OptStr, v: m.PolicyGateVerdict, rc: Any, tsig: tuple[str, ...]
     ) -> bool:
-        req(not s.closed, f"Cannot run in closed session {s.iid!r}", RuntimeError)
-        if self._fc and s.err is not None:
+        if s.closed or (self._fc and s.err is not None):
             return False
         m4 = (sha, None, None, None)
         return self._emit(s, _AK.TOOL_QUARANTINE, n, v, rc, m4, au.DETAIL_TOOL_QUARANTINE, tsig)

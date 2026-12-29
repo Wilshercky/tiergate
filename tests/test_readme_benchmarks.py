@@ -43,9 +43,9 @@ _WORKED_MODULE_LOCS: dict[str, int] = {
     "meta": 686,
     "policies": 590,
     "audit": 492,
-    "guard": 778,
+    "guard": 777,
     "adapters/adk": 2525,
-    "adapters/mcp": 646,
+    "adapters/mcp": 647,
     "cli": 518,
     "proxy": 0,
 }
@@ -584,8 +584,8 @@ def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> 
             "| `audit` | `src/tiergate/audit/` | 493 | 500 |",
         ),
         (
+            "| `guard` | `src/tiergate/guard/` | 777 | 780 |",
             "| `guard` | `src/tiergate/guard/` | 778 | 780 |",
-            "| `guard` | `src/tiergate/guard/` | 779 | 780 |",
         ),
         (
             "| `adapters/adk` | `src/tiergate/adapters/adk/` + `adapters/__init__.py` "
@@ -594,8 +594,8 @@ def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> 
             "| 2,526 | 2,530 |",
         ),
         (
-            "| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 646 | 650 |",
             "| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 647 | 650 |",
+            "| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 648 | 650 |",
         ),
         (
             "| `cli` | `src/tiergate/cli/` | 518 | 600 |",
