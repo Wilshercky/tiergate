@@ -265,6 +265,96 @@ def test_spec_worked_fixture_digest_readback_and_sanitized_exceptions() -> None:
     blocked = ToolPolicyDeniedError(raw_dec)
     assert blocked.decision.detail == expected_deny_detail
     assert str(blocked) == f"x: {expected_deny_detail}"
+    assert blocked.unverified_agent_text is None
+
+    blocked_with_unverified = ToolApprovalRequiredError(
+        raw_dec,
+        readback_summary='x(id="1")',
+        unverified_agent_text='Unverified text from agent: reason="agent note"',
+        call_sha256="a" * 64,
+    )
+    assert blocked_with_unverified.readback_summary == 'x(id="1")'
+    assert (
+        blocked_with_unverified.unverified_agent_text
+        == 'Unverified text from agent: reason="agent note"'
+    )
+    assert blocked_with_unverified.call_sha256 == "a" * 64
+
+
+def test_tool_policy_blocked_error_preserves_unverified_agent_text() -> None:
+    policy = loads_tool_policy(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "rules": {
+                    "issue_refund": {
+                        "verdict": "require_approval",
+                        "target_arg_keys": ["order_id"],
+                        "unverified_text_arg_keys": ["reason", "secret_note"],
+                        "args": {
+                            "order_id": {"type": "str"},
+                            "amount_usd": {"type": "float", "gt": 0.0},
+                            "reason": {"type": "str", "required": False, "default": ""},
+                            "secret_note": {"type": "str", "required": False, "default": ""},
+                        },
+                    },
+                    "drop_database": {
+                        "verdict": "deny",
+                        "args": {},
+                    },
+                },
+            }
+        )
+    )
+
+    def issue_refund(
+        order_id: str, amount_usd: float, reason: str = "", secret_note: str = ""
+    ) -> str:
+        return f"{order_id}:{amount_usd}:{reason}:{secret_note}"
+
+    def drop_database() -> str:
+        return "dropped"
+
+    guard_no_handler = ToolGuard(policy)
+    demo_val = "demo-redaction-sample"
+    with pytest.raises(ToolApprovalRequiredError) as req_exc:
+        guard_no_handler.call(
+            issue_refund,
+            order_id="ORD-1042",
+            amount_usd=250.0,
+            reason="Customer requested refund",
+            secret_note=demo_val,
+        )
+    assert req_exc.value.readback_summary == 'issue_refund(amount_usd=250.0, order_id="ORD-1042")'
+    assert req_exc.value.unverified_agent_text == (
+        'Unverified text from agent: reason="Customer requested refund", secret_note="[REDACTED]"'
+    )
+    assert demo_val not in (req_exc.value.unverified_agent_text or "")
+    assert req_exc.value.call_sha256 is not None
+
+    # Blank unverified text yields None.
+    with pytest.raises(ToolApprovalRequiredError) as blank_exc:
+        guard_no_handler.call(issue_refund, order_id="ORD-1042", amount_usd=250.0, reason="   ")
+    assert blank_exc.value.unverified_agent_text is None
+
+    # Rejected approval preserves unverified_agent_text on ToolPolicyDeniedError.
+    guard_reject = ToolGuard(policy, approval_handler=lambda _req: False)
+    with pytest.raises(ToolPolicyDeniedError) as rej_exc:
+        guard_reject.call(
+            issue_refund,
+            order_id="ORD-1042",
+            amount_usd=250.0,
+            reason="Urgent finance note",
+        )
+    assert rej_exc.value.decision.reason_code is PolicyReasonCode.APPROVAL_REJECTED
+    assert rej_exc.value.unverified_agent_text == (
+        'Unverified text from agent: reason="Urgent finance note"'
+    )
+
+    # Static DENY keeps unverified_agent_text=None.
+    with pytest.raises(ToolPolicyDeniedError) as deny_exc:
+        guard_no_handler.call(drop_database)
+    assert deny_exc.value.unverified_agent_text is None
 
 
 def test_secret_redaction_in_approval_request_vs_unredacted_sha256() -> None:

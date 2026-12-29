@@ -41,6 +41,9 @@ dependencies = [
     "google-genai>=1.0",
 ]
 
+[project.scripts]
+tiergate = "tiergate.cli:main"
+
 [project.urls]
 Homepage = "https://github.com/Wilshercky/tiergate"
 Repository = "https://github.com/Wilshercky/tiergate"

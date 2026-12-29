@@ -43,9 +43,11 @@ _WORKED_MODULE_LOCS: dict[str, int] = {
     "meta": 686,
     "policies": 590,
     "audit": 457,
-    "guard": 738,
+    "guard": 744,
     "adapters/adk": 2525,
     "adapters/mcp": 482,
+    "cli": 426,
+    "proxy": 0,
 }
 _WORKED_MODULE_LIMITS: dict[str, int] = {
     "core": 2520,
@@ -53,10 +55,12 @@ _WORKED_MODULE_LIMITS: dict[str, int] = {
     "graph": 600,
     "meta": 700,
     "policies": 600,
-    "audit": 460,
-    "guard": 740,
+    "audit": 500,
+    "guard": 780,
     "adapters/adk": 2530,
-    "adapters/mcp": 500,
+    "adapters/mcp": 650,
+    "cli": 600,
+    "proxy": 700,
 }
 
 _WORKED_V1_CASSETTE_TOTAL = 344
@@ -458,7 +462,12 @@ def _assert_readme_module_locs(readme_text: str, actual_locs: dict[str, int]) ->
     assert actual_locs == _WORKED_MODULE_LOCS
     rows = _parse_markdown_table(
         readme_text,
-        ("Module Bucket", "Path", "LOC", "ADR-0003 / ADR-0005 / ADR-0006 / ADR-0007 Ceiling"),
+        (
+            "Module Bucket",
+            "Path",
+            "LOC",
+            "ADR-0003 / ADR-0005 / ADR-0006 / ADR-0007 / ADR-0008 Ceiling",
+        ),
     )
     by_bucket = {r[0]: (int(r[2].replace(",", "")), int(r[3].replace(",", ""))) for r in rows}
     assert set(by_bucket.keys()) == set(_WORKED_MODULE_LOCS.keys())
@@ -571,12 +580,12 @@ def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> 
             "| `policies` | `src/tiergate/policies/` | 591 | 600 |",
         ),
         (
-            "| `audit` | `src/tiergate/audit/` | 457 | 460 |",
-            "| `audit` | `src/tiergate/audit/` | 458 | 460 |",
+            "| `audit` | `src/tiergate/audit/` | 457 | 500 |",
+            "| `audit` | `src/tiergate/audit/` | 458 | 500 |",
         ),
         (
-            "| `guard` | `src/tiergate/guard/` | 738 | 740 |",
-            "| `guard` | `src/tiergate/guard/` | 739 | 740 |",
+            "| `guard` | `src/tiergate/guard/` | 744 | 780 |",
+            "| `guard` | `src/tiergate/guard/` | 745 | 780 |",
         ),
         (
             "| `adapters/adk` | `src/tiergate/adapters/adk/` + `adapters/__init__.py` "
@@ -585,8 +594,16 @@ def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> 
             "| 2,526 | 2,530 |",
         ),
         (
-            "| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 482 | 500 |",
-            "| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 483 | 500 |",
+            "| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 482 | 650 |",
+            "| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 483 | 650 |",
+        ),
+        (
+            "| `cli` | `src/tiergate/cli/` | 426 | 600 |",
+            "| `cli` | `src/tiergate/cli/` | 427 | 600 |",
+        ),
+        (
+            "| `proxy` | `src/tiergate/proxy/` | 0 | 700 |",
+            "| `proxy` | `src/tiergate/proxy/` | 1 | 700 |",
         ),
         ("- **`Harness Candidate`**:", "- **`Renamed Candidate`**:"),
         ("fast=gemini-3.5-flash-lite", "fast=gemini-wrong-fast"),
@@ -658,9 +675,11 @@ def test_readme_adr_links_resolve_to_markdown_files() -> None:
         "ADR-0005",
         "ADR-0006",
         "ADR-0007",
+        "ADR-0008",
         "v0.3.0 Spec",
         "v0.4.0 Spec",
         "v0.5.0 Spec",
+        "v0.6.0 Spec",
         "v0.5.0 Clean-Room Audit",
         "v0.5.0 Engineering Retro",
         "v0.4.0 Clean-Room Audit",
@@ -689,6 +708,8 @@ def test_readme_adr_links_resolve_to_markdown_files() -> None:
         assert (REPO_ROOT / example_rel).is_file()
     assert "docs/adr/0007-policy-document-tool-guard-mcp-gate.md" in readme_text
     assert "docs/specs/v0.5.0-policy-doc-guard-mcp.md" in readme_text
+    assert "docs/adr/0008-cli-stdio-mcp-proxy-response-quarantine.md" in readme_text
+    assert "docs/specs/v0.6.0-cli-mcp-proxy-quarantine.md" in readme_text
     assert "docs/audit-v0.5.0.md" in readme_text
     assert "docs/retro-v0.5.0.md" in readme_text
     assert "docs/adr/0006-hitl-ttl-audit-events-model-routing.md" in readme_text

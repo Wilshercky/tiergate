@@ -28,6 +28,9 @@ def test_pyproject_core_dependencies_and_atomic_optional_extras() -> None:
     assert extras["yaml"] == ["pyyaml>=6.0"]
     assert extras["mcp"] == ["mcp>=1.0"]
 
+    scripts = cast(dict[str, str], project["scripts"])
+    assert scripts == {"tiergate": "tiergate.cli:main"}
+
 
 def test_uv_lock_purity_excludes_optional_stacks_and_keeps_core_deps() -> None:
     lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))

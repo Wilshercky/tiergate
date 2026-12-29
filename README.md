@@ -121,7 +121,7 @@ Key runtime guarantees of `TiergateAdkPlugin`:
 
 ## Architecture (`v0.5.1`)
 
-`tiergate` keeps routing, fail-closed `Policy Gate` enforcement, and deterministic grading in a dependency-light standalone core (`src/tiergate/*.py`, 2,501 LOC) alongside six focused zero-ADK packages: `Context Guard` (`src/tiergate/context/`, 585 LOC), sequential `Task Graph` (`src/tiergate/graph/`, 597 LOC), bounded offline `Meta-Harness` (`src/tiergate/meta/`, 686 LOC), standalone `Tool Policy` (`src/tiergate/policies/`, 590 LOC), standalone zero-OTel `Audit Event` (`src/tiergate/audit/`, 457 LOC), and declarative `Policy Document` + standalone `Tool Guard` (`src/tiergate/guard/`, 738 LOC), all behind a narrow `ProviderClient` protocol (`ADR-0001`, `ADR-0003`, `ADR-0004`, `ADR-0005`, `ADR-0006`, `ADR-0007`). Concrete model IDs are supplied via `TierModelMap` (`fast`, `balanced`, `frontier`) rather than hardcoded in `Stage` logic. Optional framework integrations stay strictly isolated under `src/tiergate/adapters/adk/` (`2,525` LOC under `[adk]`) and `src/tiergate/adapters/mcp/` (`482` LOC under `[mcp]`) with zero `google-adk`, zero `mcp`, and zero `opentelemetry` entries in core `uv.lock`.
+`tiergate` keeps routing, fail-closed `Policy Gate` enforcement, and deterministic grading in a dependency-light standalone core (`src/tiergate/*.py`, 2,501 LOC) alongside focused zero-ADK packages: `Context Guard` (`src/tiergate/context/`, 585 LOC), sequential `Task Graph` (`src/tiergate/graph/`, 597 LOC), bounded offline `Meta-Harness` (`src/tiergate/meta/`, 686 LOC), standalone `Tool Policy` (`src/tiergate/policies/`, 590 LOC), standalone zero-OTel `Audit Event` (`src/tiergate/audit/`, 457 LOC), declarative `Policy Document` + standalone `Tool Guard` (`src/tiergate/guard/`, 744 LOC), and stdlib `Policy CLI` (`src/tiergate/cli/`, 426 LOC), all behind a narrow `ProviderClient` protocol (`ADR-0001`, `ADR-0003`, `ADR-0004`, `ADR-0005`, `ADR-0006`, `ADR-0007`, `ADR-0008`). Concrete model IDs are supplied via `TierModelMap` (`fast`, `balanced`, `frontier`) rather than hardcoded in `Stage` logic. Optional framework integrations stay strictly isolated under `src/tiergate/adapters/adk/` (`2,525` LOC under `[adk]`) and `src/tiergate/adapters/mcp/` (`482` LOC under `[mcp]`) with zero `google-adk`, zero `mcp`, and zero `opentelemetry` entries in core `uv.lock`.
 
 ```mermaid
 flowchart LR
@@ -150,21 +150,23 @@ flowchart LR
   ADK -.-> RT
 ```
 
-### Per-Module LOC Budget (`ADR-0003` / `ADR-0005` / `ADR-0006` / `ADR-0007`)
+### Per-Module LOC Budget (`ADR-0003` / `ADR-0005` / `ADR-0006` / `ADR-0007` / `ADR-0008`)
 
 Measured by `scripts/check_harness.py` (non-empty, non-comment code lines):
 
-| Module Bucket | Path | LOC | ADR-0003 / ADR-0005 / ADR-0006 / ADR-0007 Ceiling |
+| Module Bucket | Path | LOC | ADR-0003 / ADR-0005 / ADR-0006 / ADR-0007 / ADR-0008 Ceiling |
 | --- | --- | --- | --- |
 | `core` | `src/tiergate/*.py` | 2,501 | 2,520 |
 | `context` | `src/tiergate/context/` | 585 | 600 |
 | `graph` | `src/tiergate/graph/` | 597 | 600 |
 | `meta` | `src/tiergate/meta/` | 686 | 700 |
 | `policies` | `src/tiergate/policies/` | 590 | 600 |
-| `audit` | `src/tiergate/audit/` | 457 | 460 |
-| `guard` | `src/tiergate/guard/` | 738 | 740 |
+| `audit` | `src/tiergate/audit/` | 457 | 500 |
+| `guard` | `src/tiergate/guard/` | 744 | 780 |
 | `adapters/adk` | `src/tiergate/adapters/adk/` + `adapters/__init__.py` | 2,525 | 2,530 |
-| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 482 | 500 |
+| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 482 | 650 |
+| `cli` | `src/tiergate/cli/` | 426 | 600 |
+| `proxy` | `src/tiergate/proxy/` | 0 | 700 |
 
 ## Domain Vocabulary & Project Docs
 
@@ -204,6 +206,8 @@ Core design and governance documents:
 - [v0.4.0 Spec](docs/specs/v0.4.0-hitl-audit-routing.md): Engineering specification for HITL confirmation TTL, canonical read-back hints, unified `Audit Event` sinks, opt-in ADK `before_model_callback` model-tier routing, and milestones `M15`–`M18`.
 - [ADR-0007](docs/adr/0007-policy-document-tool-guard-mcp-gate.md): Declarative `Policy Document` loader, standalone `Tool Guard`, in-process `TiergateMcpGate`, atomic optional extras (`adk`, `yaml`, `mcp`), and `v0.5.0` 9-bucket LOC caps (`v0.5.0`).
 - [v0.5.0 Spec](docs/specs/v0.5.0-policy-doc-guard-mcp.md): Engineering specification for `schema_version: 1` `Policy Document`s, standalone `Tool Guard`, in-process `TiergateMcpGate`, and milestones `M19`–`M22`.
+- [ADR-0008](docs/adr/0008-cli-stdio-mcp-proxy-response-quarantine.md): Zero-code stdlib `Policy CLI`, `Stdio MCP Proxy`, opt-in handshake-era MCP Elicitation, opt-in client-boundary MCP `Response Quarantine`, and 11-bucket AST-guarded LOC caps (`v0.6.0`).
+- [v0.6.0 Spec](docs/specs/v0.6.0-cli-mcp-proxy-quarantine.md): Engineering specification for `Policy CLI`, `Stdio MCP Proxy`, MCP Elicitation, `Response Quarantine`, and milestones `M23`-`M26`.
 - [CODING_STANDARDS.md](CODING_STANDARDS.md): Review rules, fail-closed defaults, and lean-core budget.
 - [SECURITY.md](SECURITY.md): Supported versions, vulnerability reporting, and fail-closed `Policy Gate`, `Tool Policy`, `Policy Document`, `Tool Guard`, `TiergateMcpGate`, `Context Guard`, HITL TTL, `Audit Event`, and model-tier routing boundaries.
 - Offline Quickstarts: [Policy Document + ToolGuard Quickstart](examples/policy_guard_quickstart.py), [TiergateMcpGate Quickstart](examples/mcp_gate_quickstart.py), [ADK HITL TTL, Audit & Routing Quickstart](examples/adk_hitl_audit_quickstart.py), [ADK Custom Policy Quickstart](examples/adk_custom_policy_quickstart.py), and [ADK Built-In Runbook Quickstart](examples/adk_plugin_quickstart.py).
