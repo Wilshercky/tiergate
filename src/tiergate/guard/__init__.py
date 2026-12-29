@@ -176,6 +176,8 @@ def _eval_call(pol: ToolPolicy, q: Any, n: str, ok_n: bool, raw: Any, bf: bool, 
             if (v := am.get(f)) is not None and type(v) is not list and _is_list(fi.annotation):
                 return sv
     try:
+        if not (q and q.is_tainted) and rule and rule.verdict is not _V.DENY:
+            _sfc(rule.args_model)
         call = m.ToolCall(name=n, arguments=cast(Mapping[str, Any], am))
     except (ValidationError, ValueError, TypeError, RecursionError):
         return sv

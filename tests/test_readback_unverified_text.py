@@ -1377,3 +1377,176 @@ def test_b3_split_alias_python_argument_delivery_sync_async_and_mcp() -> None:
         assert path_approvals == 0
 
     asyncio.run(_run_async())
+
+
+def test_b4_mcp_single_mapping_and_acall_tool_schema_validation() -> None:
+    expected_sha = "e081d6d944381eb1f0d6eb8ff1f64dd2006e8a5592116e01266f25c29ecaa230"
+
+    class _CollisionArgs(BaseModel):
+        model_config = ConfigDict(frozen=True, extra="forbid", serialize_by_alias=True)
+        payee: str = Field(serialization_alias="shared")
+        reason: str = Field(default="d", serialization_alias="shared")
+
+    class _PathArgs(BaseModel):
+        model_config = ConfigDict(frozen=True, extra="forbid", serialize_by_alias=True)
+        payee: str
+        reason: str = Field(
+            default="d",
+            validation_alias=AliasPath("meta", "note"),
+            serialization_alias="output_note",
+        )
+
+    class _SplitArgs(BaseModel):
+        model_config = ConfigDict(frozen=True, extra="forbid", serialize_by_alias=True)
+        payee: str
+        reason: str = Field(
+            default="schema-fallback",
+            validation_alias="input_note",
+            serialization_alias="output_note",
+        )
+
+    def _assert_schema_violation(res: Any) -> None:
+        assert res.isError is True
+        body = json.loads(res.content[0].text)
+        assert body["tiergate_blocked"] is True
+        assert body["verdict"] == "deny"
+        assert body["reason_code"] == PolicyReasonCode.SCHEMA_VIOLATION.value
+
+    cases: list[tuple[ToolPolicy, dict[str, Any]]] = [
+        (
+            ToolPolicy(
+                rules={
+                    "credit": ToolRule(
+                        args_model=_CollisionArgs,
+                        verdict=PolicyGateVerdict.REQUIRE_APPROVAL,
+                    )
+                }
+            ),
+            {"payee": "Sam", "reason": "plain"},
+        ),
+        (
+            ToolPolicy(
+                rules={
+                    "credit": ToolRule(
+                        args_model=_PathArgs,
+                        verdict=PolicyGateVerdict.REQUIRE_APPROVAL,
+                        unverified_text_arg_keys=frozenset({"reason"}),
+                    )
+                }
+            ),
+            {"payee": "Sam", "meta": {"note": "plain"}},
+        ),
+    ]
+
+    async def _run() -> None:
+        for policy, payload in cases:
+            approvals = 0
+            handler_calls = 0
+
+            def _approve(_req: ApprovalRequest) -> bool:
+                nonlocal approvals
+                approvals += 1
+                return True
+
+            gate = TiergateMcpGate(policy, approval_handler=_approve)
+
+            def credit_map(arguments: dict[str, Any]) -> dict[str, Any]:
+                nonlocal handler_calls
+                handler_calls += 1
+                return arguments
+
+            async def async_credit_map(arguments: dict[str, Any]) -> dict[str, Any]:
+                nonlocal handler_calls
+                handler_calls += 1
+                return arguments
+
+            def credit_explicit(payee: str, reason: str = "d") -> tuple[str, str]:
+                nonlocal handler_calls
+                handler_calls += 1
+                return (payee, reason)
+
+            async def async_credit_explicit(payee: str, reason: str = "d") -> tuple[str, str]:
+                nonlocal handler_calls
+                handler_calls += 1
+                return (payee, reason)
+
+            async def _exec(name: str, args: dict[str, JsonValue]) -> dict[str, Any]:
+                nonlocal handler_calls
+                handler_calls += 1
+                return {"name": name, "args": args}
+
+            _assert_schema_violation(gate.wrap_tool_handler("credit", credit_map)(payload))
+            _assert_schema_violation(
+                await gate.wrap_tool_handler("credit", async_credit_map)(payload)
+            )
+            _assert_schema_violation(
+                gate.wrap_tool_handler("credit", credit_explicit)(payee="Sam", reason="plain")
+            )
+            _assert_schema_violation(
+                await gate.wrap_tool_handler("credit", async_credit_explicit)(
+                    payee="Sam", reason="plain"
+                )
+            )
+            _assert_schema_violation(await gate.acall_tool("credit", payload, _exec))
+            assert approvals == 0
+            assert handler_calls == 0
+
+        # Positive single-mapping control: valid split-alias Args approves once and delivers once
+        split_policy = ToolPolicy(
+            rules={
+                "credit": ToolRule(
+                    args_model=_SplitArgs,
+                    verdict=PolicyGateVerdict.REQUIRE_APPROVAL,
+                    unverified_text_arg_keys=frozenset({"reason"}),
+                )
+            }
+        )
+        sync_reqs: list[ApprovalRequest] = []
+        sync_delivered: list[dict[str, Any]] = []
+        sync_gate = TiergateMcpGate(
+            split_policy,
+            approval_handler=lambda req: (sync_reqs.append(req), True)[1],
+        )
+
+        def credit_ok(arguments: dict[str, Any]) -> dict[str, Any]:
+            sync_delivered.append(dict(arguments))
+            return dict(arguments)
+
+        sync_out = sync_gate.wrap_tool_handler("credit", credit_ok)(
+            {"payee": "Sam", "input_note": "plain"}
+        )
+        assert sync_out == {"payee": "Sam", "output_note": "plain"}
+        assert sync_delivered == [{"payee": "Sam", "output_note": "plain"}]
+        assert len(sync_reqs) == 1
+        assert sync_reqs[0].call_sha256 == expected_sha
+        assert sync_reqs[0].readback_summary == 'credit(payee="Sam")'
+        assert sync_reqs[0].unverified_agent_text == (
+            'Unverified text from agent: output_note="plain"'
+        )
+
+        async_reqs: list[ApprovalRequest] = []
+        async_delivered: list[dict[str, Any]] = []
+
+        async def _approve_async(req: ApprovalRequest) -> bool:
+            async_reqs.append(req)
+            return True
+
+        async_gate = TiergateMcpGate(split_policy, approval_handler=_approve_async)
+
+        async def async_credit_ok(arguments: dict[str, Any]) -> dict[str, Any]:
+            async_delivered.append(dict(arguments))
+            return dict(arguments)
+
+        async_out = await async_gate.wrap_tool_handler("credit", async_credit_ok)(
+            {"payee": "Sam", "input_note": "plain"}
+        )
+        assert async_out == {"payee": "Sam", "output_note": "plain"}
+        assert async_delivered == [{"payee": "Sam", "output_note": "plain"}]
+        assert len(async_reqs) == 1
+        assert async_reqs[0].call_sha256 == expected_sha
+        assert async_reqs[0].readback_summary == 'credit(payee="Sam")'
+        assert async_reqs[0].unverified_agent_text == (
+            'Unverified text from agent: output_note="plain"'
+        )
+
+    asyncio.run(_run())

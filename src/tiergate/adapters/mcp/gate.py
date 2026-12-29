@@ -365,18 +365,23 @@ class TiergateMcpGate:
             isinstance(ann, str) and ann.strip() in ("Any", "typing.Any")
         )
         rule = self._policy.rules.get(rn) if isinstance(rn, str) else None
-        ok_d, rf = True, cast(set[str] | None, None)
+        ok_s, ok_d, rf = True, True, cast(set[str] | None, None)
         if rule is not None:
+            active = not (self._quarantine and self._quarantine.is_tainted) and (
+                rule.verdict is not PolicyGateVerdict.DENY
+            )
             try:
                 cands = serialized_field_candidates(rule.args_model)
                 rf = {c for cs in cands.values() for c in cs}
-                if not (self._quarantine and self._quarantine.is_tainted) and (
-                    rule.verdict is not PolicyGateVerdict.DENY
-                ):
-                    bind_callable_args(sig, {k: None for k in cands}, rule)
             except ValueError:
-                ok_d = False
+                ok_s = ok_d = not active
                 rf = set(rule.args_model.model_fields)
+            else:
+                if active:
+                    try:
+                        bind_callable_args(sig, {k: None for k in cands}, rule)
+                    except ValueError:
+                        ok_d = False
         mm = (
             1
             if p0 is not None and (m_ann or (u_any and rf is not None and p0.name not in rf))
@@ -389,7 +394,7 @@ class TiergateMcpGate:
                 um, ra, bf = _prep_call(sig, p0, mm, ok_d, args, kwargs)
                 try:
                     _, va = await self._guard._gate_async(  # pyright: ignore[reportPrivateUsage]
-                        tool_name, ra, bf=bf, nae=True, sig=None if um else sig
+                        tool_name, ra, bf=bf or not ok_s, nae=True, sig=None if um else sig
                     )
                 except ToolPolicyBlockedError as exc:
                     return self._blocked(exc)
@@ -403,7 +408,7 @@ class TiergateMcpGate:
             um, ra, bf = _prep_call(sig, p0, mm, ok_d, args, kwargs)
             try:
                 _, va = self._guard._gate_sync(  # pyright: ignore[reportPrivateUsage]
-                    tool_name, ra, bf=bf, nae=True, sig=None if um else sig
+                    tool_name, ra, bf=bf or not ok_s, nae=True, sig=None if um else sig
                 )
             except ToolPolicyBlockedError as exc:
                 return self._blocked(exc)
