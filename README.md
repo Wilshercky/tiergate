@@ -121,7 +121,7 @@ Key runtime guarantees of `TiergateAdkPlugin`:
 
 ## Architecture (`v0.5.1`)
 
-`tiergate` keeps routing, fail-closed `Policy Gate` enforcement, and deterministic grading in a dependency-light standalone core (`src/tiergate/*.py`, 2,501 LOC) alongside focused zero-ADK packages: `Context Guard` (`src/tiergate/context/`, 585 LOC), sequential `Task Graph` (`src/tiergate/graph/`, 597 LOC), bounded offline `Meta-Harness` (`src/tiergate/meta/`, 686 LOC), standalone `Tool Policy` (`src/tiergate/policies/`, 590 LOC), standalone zero-OTel `Audit Event` (`src/tiergate/audit/`, 457 LOC), declarative `Policy Document` + standalone `Tool Guard` (`src/tiergate/guard/`, 746 LOC), and stdlib `Policy CLI` (`src/tiergate/cli/`, 518 LOC), all behind a narrow `ProviderClient` protocol (`ADR-0001`, `ADR-0003`, `ADR-0004`, `ADR-0005`, `ADR-0006`, `ADR-0007`, `ADR-0008`). Concrete model IDs are supplied via `TierModelMap` (`fast`, `balanced`, `frontier`) rather than hardcoded in `Stage` logic. Optional framework integrations stay strictly isolated under `src/tiergate/adapters/adk/` (`2,525` LOC under `[adk]`) and `src/tiergate/adapters/mcp/` (`482` LOC under `[mcp]`) with zero `google-adk`, zero `mcp`, and zero `opentelemetry` entries in core `uv.lock`.
+`tiergate` keeps routing, fail-closed `Policy Gate` enforcement, and deterministic grading in a dependency-light standalone core (`src/tiergate/*.py`, 2,501 LOC) alongside focused zero-ADK packages: `Context Guard` (`src/tiergate/context/`, 585 LOC), sequential `Task Graph` (`src/tiergate/graph/`, 597 LOC), bounded offline `Meta-Harness` (`src/tiergate/meta/`, 686 LOC), standalone `Tool Policy` (`src/tiergate/policies/`, 590 LOC), standalone zero-OTel `Audit Event` (`src/tiergate/audit/`, 492 LOC), declarative `Policy Document` + standalone `Tool Guard` (`src/tiergate/guard/`, 778 LOC), and stdlib `Policy CLI` (`src/tiergate/cli/`, 518 LOC), all behind a narrow `ProviderClient` protocol (`ADR-0001`, `ADR-0003`, `ADR-0004`, `ADR-0005`, `ADR-0006`, `ADR-0007`, `ADR-0008`). Concrete model IDs are supplied via `TierModelMap` (`fast`, `balanced`, `frontier`) rather than hardcoded in `Stage` logic. Optional framework integrations stay strictly isolated under `src/tiergate/adapters/adk/` (`2,525` LOC under `[adk]`) and `src/tiergate/adapters/mcp/` (`646` LOC under `[mcp]`) with zero `google-adk`, zero `mcp`, and zero `opentelemetry` entries in core `uv.lock`.
 
 ```mermaid
 flowchart LR
@@ -161,10 +161,10 @@ Measured by `scripts/check_harness.py` (non-empty, non-comment code lines):
 | `graph` | `src/tiergate/graph/` | 597 | 600 |
 | `meta` | `src/tiergate/meta/` | 686 | 700 |
 | `policies` | `src/tiergate/policies/` | 590 | 600 |
-| `audit` | `src/tiergate/audit/` | 457 | 500 |
-| `guard` | `src/tiergate/guard/` | 746 | 780 |
+| `audit` | `src/tiergate/audit/` | 492 | 500 |
+| `guard` | `src/tiergate/guard/` | 778 | 780 |
 | `adapters/adk` | `src/tiergate/adapters/adk/` + `adapters/__init__.py` | 2,525 | 2,530 |
-| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 482 | 650 |
+| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 646 | 650 |
 | `cli` | `src/tiergate/cli/` | 518 | 600 |
 | `proxy` | `src/tiergate/proxy/` | 0 | 700 |
 

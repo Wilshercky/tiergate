@@ -8,6 +8,21 @@ from tiergate.audit.models import DETAIL_HITL_PUBLISH_FAILED as DETAIL_HITL_PUBL
 from tiergate.audit.models import DETAIL_HITL_VERIFIED as DETAIL_HITL_VERIFIED
 from tiergate.audit.models import DETAIL_MODEL_ROUTE as DETAIL_MODEL_ROUTE
 from tiergate.audit.models import DETAIL_MODEL_ROUTE_ESCALATED as DETAIL_MODEL_ROUTE_ESCALATED
+from tiergate.audit.models import (
+    DETAIL_RESPONSE_QUARANTINE_AUDIT_FAILED as DETAIL_RESPONSE_QUARANTINE_AUDIT_FAILED,
+)
+from tiergate.audit.models import (
+    DETAIL_RESPONSE_QUARANTINE_MEDIA as DETAIL_RESPONSE_QUARANTINE_MEDIA,
+)
+from tiergate.audit.models import (
+    DETAIL_RESPONSE_QUARANTINE_SCHEMA as DETAIL_RESPONSE_QUARANTINE_SCHEMA,
+)
+from tiergate.audit.models import (
+    DETAIL_RESPONSE_QUARANTINE_TAINT as DETAIL_RESPONSE_QUARANTINE_TAINT,
+)
+from tiergate.audit.models import (
+    DETAIL_RESPONSE_QUARANTINE_UPSTREAM_ERROR as DETAIL_RESPONSE_QUARANTINE_UPSTREAM_ERROR,
+)
 from tiergate.audit.models import DETAIL_TOOL_QUARANTINE as DETAIL_TOOL_QUARANTINE
 from tiergate.audit.models import FALLBACK_TIMESTAMP_UTC as FALLBACK_TIMESTAMP_UTC
 from tiergate.audit.models import REASON_CODE_DEFAULT_DETAILS as REASON_CODE_DEFAULT_DETAILS

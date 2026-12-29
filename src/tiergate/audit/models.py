@@ -64,6 +64,26 @@ DETAIL_HITL_PUBLISH_FAILED = "Confirmation request publication failed"
 DETAIL_AUDIT_SINK_FAILED = "Audit sink write failed"
 DETAIL_AUDIT_CLOCK_FAILED = "Audit clock failure"
 DETAIL_AUDIT_LATCHED = "Prior strict audit sink failure latched for this invocation"
+DETAIL_RESPONSE_QUARANTINE_TAINT = (
+    "Upstream tool already executed; response withheld due to prompt injection taint. "
+    "Do not blindly retry side-effecting calls."
+)
+DETAIL_RESPONSE_QUARANTINE_MEDIA = (
+    "Upstream tool already executed; response withheld due to blocked media or unsupported "
+    "content type. Do not blindly retry side-effecting calls."
+)
+DETAIL_RESPONSE_QUARANTINE_SCHEMA = (
+    "Upstream tool already executed; response withheld due to response structure cap or "
+    "unrecognized result shape. Do not blindly retry side-effecting calls."
+)
+DETAIL_RESPONSE_QUARANTINE_UPSTREAM_ERROR = (
+    "Upstream call failed after dispatch and may have executed; error text withheld. "
+    "Do not blindly retry side-effecting calls."
+)
+DETAIL_RESPONSE_QUARANTINE_AUDIT_FAILED = (
+    "Upstream tool already executed; response withheld due to post-execution audit failure. "
+    "Do not blindly retry side-effecting calls."
+)
 
 
 def normalize_utc_timestamp(epoch_seconds: float) -> tuple[int, str]:
