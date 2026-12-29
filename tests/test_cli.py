@@ -588,7 +588,7 @@ def test_mcp_proxy_requires_double_dash_command_and_fails_closed_for_m25(
     assert out_pred.out == ""
     assert "Unknown predicate" in out_pred.err
 
-    # Valid flags fail closed cleanly stating tiergate.proxy ships in M25
+    # Valid flags fail closed cleanly when tiergate[mcp] is not installed
     rc_valid = main(
         [
             "mcp-proxy",
@@ -623,8 +623,7 @@ def test_mcp_proxy_requires_double_dash_command_and_fails_closed_for_m25(
     out_valid = capsys.readouterr()
     assert rc_valid == 2
     assert out_valid.out == ""
-    assert "tiergate.proxy" in out_valid.err
-    assert "M25" in out_valid.err
+    assert "tiergate[mcp]" in out_valid.err
 
 
 def test_unhandled_cli_exception_maps_to_exit_2_never_1(
@@ -711,7 +710,7 @@ def test_cli_subprocess_exit_codes_0_2_3_4(tmp_path: Path) -> None:
     r2 = _run_cli_subprocess("mcp-proxy", "--policy", str(policy_path), "--", "uvx", "srv")
     assert r2.returncode == 2
     assert r2.stdout == ""
-    assert "M25" in r2.stderr
+    assert "tiergate[mcp]" in r2.stderr
 
 
 @pytest.mark.parametrize("unbuffered", [True, False])
