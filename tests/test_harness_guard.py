@@ -459,11 +459,13 @@ def test_allows_frozen_basemodel_and_local_frozen_subclasses(tmp_path: Path) -> 
         ("src/tiergate/graph/executor.py", "graph", 600),
         ("src/tiergate/meta/optimizer.py", "meta", 700),
         ("src/tiergate/policies/engine.py", "policies", 600),
-        ("src/tiergate/audit/sinks.py", "audit", 460),
+        ("src/tiergate/audit/sinks.py", "audit", 500),
         ("src/tiergate/adapters/adk/plugin.py", "adapters/adk", 2530),
         ("src/tiergate/adapters/adk.py", "adapters/adk", 2530),
-        ("src/tiergate/guard/loader.py", "guard", 740),
-        ("src/tiergate/adapters/mcp/gate.py", "adapters/mcp", 500),
+        ("src/tiergate/guard/loader.py", "guard", 780),
+        ("src/tiergate/adapters/mcp/gate.py", "adapters/mcp", 650),
+        ("src/tiergate/cli/main.py", "cli", 600),
+        ("src/tiergate/proxy/runner.py", "proxy", 700),
     ],
 )
 def test_per_module_loc_ceilings_pass_at_limit_and_fail_above(
@@ -508,19 +510,19 @@ def test_audit_ceiling_combines_files_in_subpackage(tmp_path: Path) -> None:
     _write(
         tmp_path,
         "src/tiergate/audit/__init__.py",
-        "\n".join(f"A{i} = {i}" for i in range(230)),
+        "\n".join(f"A{i} = {i}" for i in range(250)),
     )
     _write(
         tmp_path,
         "src/tiergate/audit/sinks.py",
-        "\n".join(f"B{i} = {i}" for i in range(231)),
+        "\n".join(f"B{i} = {i}" for i in range(251)),
     )
 
     result = _run_guard(tmp_path)
     assert result.returncode != 0
     assert "[module-loc]" in result.stderr
     assert "audit" in result.stderr
-    assert "461" in result.stderr
+    assert "501" in result.stderr
 
 
 def test_policies_ceiling_combines_files_in_subpackage(tmp_path: Path) -> None:
@@ -600,6 +602,16 @@ def test_anti_stub_and_frozen_model_apply_across_all_subpackages(tmp_path: Path)
         "src/tiergate/adapters/mcp/h.py",
         "def unfinished_mcp() -> None:\n    pass\n",
     )
+    _write(
+        tmp_path,
+        "src/tiergate/cli/i.py",
+        "def unfinished_cli() -> None:\n    pass\n",
+    )
+    _write(
+        tmp_path,
+        "src/tiergate/proxy/j.py",
+        "from pydantic import BaseModel\n\nclass MutableProxy(BaseModel):\n    name: str\n",
+    )
 
     result = _run_guard(tmp_path)
     assert result.returncode != 0
@@ -611,6 +623,8 @@ def test_anti_stub_and_frozen_model_apply_across_all_subpackages(tmp_path: Path)
     assert "src/tiergate/adapters/adk/d.py:2: [anti-stub]" in result.stderr
     assert "src/tiergate/guard/g.py:3: [frozen-model]" in result.stderr
     assert "src/tiergate/adapters/mcp/h.py:1: [anti-stub]" in result.stderr
+    assert "src/tiergate/cli/i.py:1: [anti-stub]" in result.stderr
+    assert "src/tiergate/proxy/j.py:3: [frozen-model]" in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -1228,24 +1242,30 @@ def test_verify_hashes_handles_malformed_and_unreadable_manifests_without_traceb
 
 
 def test_guard_and_mcp_ceilings_combine_files_in_subpackage(tmp_path: Path) -> None:
-    _write(tmp_path, "src/tiergate/guard/__init__.py", "\n".join(f"A{i} = {i}" for i in range(370)))
-    _write(tmp_path, "src/tiergate/guard/loader.py", "\n".join(f"B{i} = {i}" for i in range(371)))
+    _write(tmp_path, "src/tiergate/guard/__init__.py", "\n".join(f"A{i} = {i}" for i in range(390)))
+    _write(tmp_path, "src/tiergate/guard/loader.py", "\n".join(f"B{i} = {i}" for i in range(391)))
     _write(
         tmp_path,
         "src/tiergate/adapters/mcp/__init__.py",
-        "\n".join(f"C{i} = {i}" for i in range(250)),
+        "\n".join(f"C{i} = {i}" for i in range(325)),
     )
     _write(
         tmp_path,
         "src/tiergate/adapters/mcp/gate.py",
-        "\n".join(f"D{i} = {i}" for i in range(251)),
+        "\n".join(f"D{i} = {i}" for i in range(326)),
     )
+    _write(tmp_path, "src/tiergate/cli/__init__.py", "\n".join(f"E{i} = {i}" for i in range(300)))
+    _write(tmp_path, "src/tiergate/cli/main.py", "\n".join(f"F{i} = {i}" for i in range(301)))
+    _write(tmp_path, "src/tiergate/proxy/__init__.py", "\n".join(f"G{i} = {i}" for i in range(350)))
+    _write(tmp_path, "src/tiergate/proxy/runner.py", "\n".join(f"H{i} = {i}" for i in range(351)))
 
     result = _run_guard(tmp_path)
     assert result.returncode != 0
     assert "[module-loc]" in result.stderr
-    assert "guard LOC is 741" in result.stderr
-    assert "adapters/mcp LOC is 501" in result.stderr
+    assert "guard LOC is 781" in result.stderr
+    assert "adapters/mcp LOC is 651" in result.stderr
+    assert "cli LOC is 601" in result.stderr
+    assert "proxy LOC is 701" in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -1512,3 +1532,277 @@ def test_allows_lazy_function_scoped_mcp_imports_inside_mcp_adapter(tmp_path: Pa
     result = _run_guard(tmp_path)
     assert result.returncode == 0, result.stderr
     assert result.stderr == ""
+
+
+def test_allows_valid_cli_imports_and_lazy_proxy_inside_mcp_proxy_dispatch(
+    tmp_path: Path,
+) -> None:
+    _write(
+        tmp_path,
+        "src/tiergate/cli/__init__.py",
+        "from __future__ import annotations\n"
+        "import argparse\n"
+        "import importlib\n"
+        "import json\n"
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from tiergate import PolicyGateVerdict\n"
+        "from tiergate.audit import REASON_CODE_DEFAULT_DETAILS\n"
+        "from tiergate.guard import load_tool_policy\n"
+        "from tiergate.models import canonical_json_dumps\n"
+        "from tiergate.policies import ToolPolicy\n"
+        "from . import helper\n\n"
+        "def _dispatch_mcp_proxy() -> object:\n"
+        "    from tiergate.proxy import run_stdio_proxy\n"
+        "    return run_stdio_proxy\n",
+    )
+    _write(
+        tmp_path,
+        "src/tiergate/cli/helper.py",
+        "import importlib\n\n"
+        "async def _dispatch_mcp_proxy() -> object:\n"
+        '    return importlib.import_module("tiergate.proxy.runner")\n',
+    )
+
+    result = _run_guard(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import google.adk\n",
+        "from google.adk import agents\n",
+        "import opentelemetry\n",
+        "import yaml\n",
+        "from yaml import safe_load\n",
+        "import mcp\n",
+        "from mcp import types\n",
+        "def f() -> object:\n    import mcp\n    return mcp\n",
+        'import importlib\n\ndef f() -> object:\n    return importlib.import_module("mcp.types")\n',
+        "import click\n",
+        "import typer\n",
+        "import pydantic\n",
+        "from pydantic import BaseModel\n",
+        "import tiergate.adapters.mcp\n",
+        "from tiergate.adapters.adk import TiergateAdkPlugin\n",
+        "from tiergate import adapters\n",
+        "from tiergate.context import quarantine_tool_output\n",
+        "from tiergate.graph import TaskGraph\n",
+        "from tiergate.meta import MetaHarness\n",
+        "from ..adapters import mcp\n",
+        "import tiergate.proxy\n",
+        "from tiergate.proxy import run_stdio_proxy\n",
+        "from tiergate import proxy\n",
+        "from ..proxy import run_stdio_proxy\n",
+        'import importlib\n\nMOD = importlib.import_module("tiergate.proxy")\n',
+        'MOD = __import__("tiergate.proxy")\n',
+        "class C:\n    import tiergate.proxy\n",
+        "def _run_validate() -> object:\n    import tiergate.proxy\n    return tiergate.proxy\n",
+        (
+            "def _run_simulate() -> object:\n"
+            "    from tiergate.proxy import run_stdio_proxy\n"
+            "    return run_stdio_proxy\n"
+        ),
+        (
+            "import importlib\n\n"
+            "def _run_validate() -> object:\n"
+            '    return importlib.import_module("tiergate.proxy")\n'
+        ),
+        (
+            "import importlib\n\n"
+            "def _dispatch_mcp_proxy(\n"
+            '    x: object = importlib.import_module("tiergate.proxy"),\n'
+            ") -> object:\n"
+            "    return x\n"
+        ),
+        (
+            "import importlib\n\n"
+            "def dec(_: object) -> object:\n"
+            "    return lambda fn: fn\n\n"
+            '@dec(importlib.import_module("tiergate.proxy"))\n'
+            "def _dispatch_mcp_proxy() -> int:\n"
+            "    return 1\n"
+        ),
+        (
+            "def not_mcp_proxy_validate() -> object:\n"
+            "    from tiergate.proxy import run_stdio_proxy\n"
+            "    return run_stdio_proxy\n"
+        ),
+        (
+            "def _build_mcp_proxy_config() -> object:\n"
+            "    import tiergate.proxy\n"
+            "    return tiergate.proxy\n"
+        ),
+        (
+            "import importlib\n\n"
+            "def f() -> object:\n"
+            '    return importlib.import_module("..context", package=__package__)\n'
+        ),
+        (
+            "import importlib\n\n"
+            "def f() -> object:\n"
+            '    return importlib.import_module("..adapters.mcp", __package__)\n'
+        ),
+        ('import importlib\n\ndef f() -> object:\n    return importlib.__import__("yaml")\n'),
+        ('def f() -> object:\n    return __import__("tiergate", fromlist=["adapters"])\n'),
+        ('def f() -> object:\n    return __import__("tiergate", fromlist=["proxy"])\n'),
+        (
+            "import importlib\n\n"
+            "def f(name: str) -> object:\n"
+            "    return importlib.import_module(name)\n"
+        ),
+        (
+            "import importlib\n\n"
+            "def f() -> object:\n"
+            "    loader = importlib.import_module\n"
+            '    return loader("yaml")\n'
+        ),
+    ],
+)
+def test_rejects_forbidden_cli_imports(tmp_path: Path, snippet: str) -> None:
+    _write(tmp_path, "src/tiergate/cli/main.py", snippet)
+
+    result = _run_guard(tmp_path)
+    assert result.returncode != 0
+    assert "src/tiergate/cli/main.py:" in result.stderr
+    assert "[cli-isolation]" in result.stderr
+    assert "[unbucketed-module]" not in result.stderr
+
+
+def test_allows_lazy_function_scoped_mcp_imports_inside_proxy(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "src/tiergate/proxy/runner.py",
+        "import importlib\n\n"
+        "def load_dynamic() -> object:\n"
+        '    return importlib.import_module("mcp.client.stdio")\n\n'
+        "def load_static() -> object:\n"
+        "    from mcp import types\n"
+        "    return types\n\n"
+        "class Bridge:\n"
+        "    async def load_async(self) -> object:\n"
+        "        import mcp.server\n"
+        "        return mcp.server\n",
+    )
+
+    result = _run_guard(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import mcp\n",
+        "from mcp import types\n",
+        "class Bridge:\n    import mcp\n",
+        "class Bridge:\n    from mcp.types import CallToolResult\n",
+        'import importlib\n\nMOD = importlib.import_module("mcp")\n',
+        'from importlib import import_module as im\n\nMOD = im("mcp.types")\n',
+        'MOD = __import__("mcp")\n',
+        'import builtins as b\n\nMOD = b.__import__("mcp.types")\n',
+        'import importlib\n\nclass Bridge:\n    MOD = importlib.import_module("mcp.types")\n',
+        'class Bridge:\n    MOD = __import__("mcp")\n',
+        (
+            "import importlib\n\n"
+            'def load(mod: object = importlib.import_module("mcp")) -> object:\n'
+            "    return mod\n"
+        ),
+        (
+            "import importlib\n\n"
+            "def dec(_: object) -> object:\n"
+            "    return lambda fn: fn\n\n"
+            '@dec(importlib.import_module("mcp"))\n'
+            "def load() -> int:\n"
+            "    return 1\n"
+        ),
+        ('import importlib\n\nMODS = [importlib.import_module("mcp.types") for _ in (1,)]\n'),
+        ('import importlib\n\nMOD = importlib.__import__("mcp")\n'),
+        ('import importlib\n\nMOD = importlib.__import__("mcp.types")\n'),
+    ],
+)
+def test_rejects_eager_mcp_imports_inside_proxy(tmp_path: Path, snippet: str) -> None:
+    _write(tmp_path, "src/tiergate/proxy/runner.py", snippet)
+
+    result = _run_guard(tmp_path)
+    assert result.returncode != 0
+    assert "src/tiergate/proxy/runner.py:" in result.stderr
+    assert "[proxy-isolation]" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        'import importlib\n\nMOD = importlib.import_module("google.adk")\n',
+        (
+            "import importlib\n\n"
+            "def f() -> object:\n"
+            '    return importlib.import_module("google.adk.agents")\n'
+        ),
+        'def f() -> object:\n    return __import__("google.adk")\n',
+        (
+            "import importlib\n\n"
+            "def f() -> object:\n"
+            '    return importlib.import_module(".adk", "google")\n'
+        ),
+        ('import importlib\n\ndef f() -> object:\n    return importlib.__import__("google.adk")\n'),
+        'def f() -> object:\n    return __import__("google", fromlist=["adk"])\n',
+        "import tiergate.adapters.adk\n",
+        "from tiergate.adapters.adk import TiergateAdkPlugin\n",
+        "from tiergate.adapters import adk\n",
+        "from ..adapters.adk import TiergateAdkPlugin\n",
+        "from ..adapters import adk\n",
+        (
+            "import importlib\n\n"
+            "def f() -> object:\n"
+            '    return importlib.import_module("tiergate.adapters.adk")\n'
+        ),
+        (
+            "import importlib\n\n"
+            "def f() -> object:\n"
+            '    return importlib.import_module(".adk", "tiergate.adapters")\n'
+        ),
+        (
+            "import importlib\n\n"
+            "def f() -> object:\n"
+            '    return importlib.__import__("tiergate.adapters.adk")\n'
+        ),
+    ],
+)
+def test_rejects_dynamic_adk_and_tiergate_adk_imports_inside_proxy(
+    tmp_path: Path, snippet: str
+) -> None:
+    _write(tmp_path, "src/tiergate/proxy/runner.py", snippet)
+
+    result = _run_guard(tmp_path)
+    assert result.returncode != 0
+    assert "src/tiergate/proxy/runner.py:" in result.stderr
+    assert "[proxy-isolation]" in result.stderr
+    assert "[adk-isolation]" not in result.stderr
+    assert "[unbucketed-module]" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("snippet", "expected_tag"),
+    [
+        ("from google.adk.agents import LlmAgent\n", "[adk-isolation]"),
+        ("import opentelemetry\n", "[otel-isolation]"),
+        ("import yaml\n", "[yaml-isolation]"),
+        (
+            'import importlib\n\ndef f() -> object:\n    return importlib.import_module("yaml")\n',
+            "[yaml-isolation]",
+        ),
+    ],
+)
+def test_rejects_adk_otel_and_yaml_imports_inside_proxy(
+    tmp_path: Path, snippet: str, expected_tag: str
+) -> None:
+    _write(tmp_path, "src/tiergate/proxy/runner.py", snippet)
+
+    result = _run_guard(tmp_path)
+    assert result.returncode != 0
+    assert "src/tiergate/proxy/runner.py:" in result.stderr
+    assert expected_tag in result.stderr
+    assert "[unbucketed-module]" not in result.stderr

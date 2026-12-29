@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AST-based harness guard for ADR-0001/0003/0005/0006/0007 isolation, LOC, models, and SHA-256."""
+"""AST harness guard for ADR-0001..0008 isolation, LOC, frozen models, and SHA-256."""
 
 from __future__ import annotations
 
@@ -24,10 +24,12 @@ MODULE_LOC_LIMITS: Mapping[str, int] = MappingProxyType(
         "graph": 600,
         "meta": 700,
         "policies": 600,
-        "audit": 460,
+        "audit": 500,
         "adapters/adk": 2530,
-        "guard": 740,
-        "adapters/mcp": 500,
+        "guard": 780,
+        "adapters/mcp": 650,
+        "cli": 600,
+        "proxy": 700,
     }
 )
 IMMUTABLE_OPTIMIZER_TARGETS: tuple[str, ...] = (
@@ -46,6 +48,8 @@ _OTEL_ALLOWED_MODULE = "opentelemetry.trace"
 _YAML_LOADER_PATH: tuple[str, ...] = ("src", "tiergate", "guard", "loader.py")
 _YAML_LOADER_FUNC = "_load_yaml_module"
 _YAML_ALLOWED_MODULE = "yaml"
+_CLI_FORBIDDEN_TIERGATE_SUBPKGS = frozenset({"adapters", "context", "graph", "meta"})
+_CLI_STDLIB_MODULES = frozenset(sys.stdlib_module_names)
 
 
 def _relative_to_root(path: Path, root: Path) -> Path:
@@ -73,13 +77,25 @@ def _is_mcp_adapter(rel: Path) -> bool:
     return len(rel.parts) >= 5 and rel.parts[:4] == ("src", "tiergate", "adapters", "mcp")
 
 
+def _is_cli_module(rel: Path) -> bool:
+    if not _is_src(rel):
+        return False
+    return len(rel.parts) >= 4 and rel.parts[:3] == ("src", "tiergate", "cli")
+
+
+def _is_proxy_module(rel: Path) -> bool:
+    if not _is_src(rel):
+        return False
+    return len(rel.parts) >= 4 and rel.parts[:3] == ("src", "tiergate", "proxy")
+
+
 def _classify_module(rel: Path) -> str | None:
     if not _is_src(rel):
         return None
     sub = rel.parts[2:]
     if len(sub) == 1:
         return "core"
-    if sub[0] in {"context", "graph", "meta", "policies", "audit", "guard"}:
+    if sub[0] in {"context", "graph", "meta", "policies", "audit", "guard", "cli", "proxy"}:
         return sub[0]
     if sub[0] == "adapters":
         if sub == ("adapters", "__init__.py") or _is_adk_adapter(rel):
@@ -221,6 +237,8 @@ def _collect_scope_import_aliases(
                 for alias in node.names:
                     if alias.name == "import_module":
                         import_module_fns.add(alias.asname or "import_module")
+                    elif alias.name == "__import__":
+                        dunder_import_fns.add(alias.asname or "__import__")
             elif node.module == "builtins":
                 for alias in node.names:
                     if alias.name == "__import__":
@@ -422,9 +440,10 @@ class _ScopedDynamicImportVisitor(ast.NodeVisitor):
 
 
 class _McpImportVisitor(ast.NodeVisitor):
-    def __init__(self, rel: Path, *, allow_lazy_in_func: bool) -> None:
+    def __init__(self, rel: Path, *, allow_lazy_in_func: bool, tag: str = "mcp-isolation") -> None:
         self.rel = rel
         self._allow_lazy_in_func = allow_lazy_in_func
+        self._tag = tag
         self.findings: list[str] = []
         self._block_stack: list[str] = []
         self._scopes: list[tuple[set[str], set[str], set[str], set[str]]] = [
@@ -497,7 +516,7 @@ class _McpImportVisitor(ast.NodeVisitor):
         for alias in node.names:
             if _is_mcp_module(alias.name):
                 self.findings.append(
-                    f"{self.rel}:{node.lineno}: [mcp-isolation] "
+                    f"{self.rel}:{node.lineno}: [{self._tag}] "
                     f"forbidden MCP static import ({alias.name})"
                 )
 
@@ -506,7 +525,7 @@ class _McpImportVisitor(ast.NodeVisitor):
             return
         if node.level == 0 and _is_mcp_module(node.module or ""):
             self.findings.append(
-                f"{self.rel}:{node.lineno}: [mcp-isolation] "
+                f"{self.rel}:{node.lineno}: [{self._tag}] "
                 f"forbidden MCP static import ({node.module})"
             )
 
@@ -527,7 +546,7 @@ class _McpImportVisitor(ast.NodeVisitor):
                 isinstance(node.func, ast.Attribute)
                 and node.func.attr == "__import__"
                 and isinstance(node.func.value, ast.Name)
-                and node.func.value.id in builtins_mods
+                and node.func.value.id in (builtins_mods | importlib_mods)
             )
             if is_import_module or is_dunder_import:
                 target = _extract_str_arg(node, 0, "name")
@@ -545,10 +564,438 @@ class _McpImportVisitor(ast.NodeVisitor):
                     mcp_target = f"{package}{target}"
                 if mcp_target is not None:
                     self.findings.append(
-                        f"{self.rel}:{node.lineno}: [mcp-isolation] "
+                        f"{self.rel}:{node.lineno}: [{self._tag}] "
                         f"forbidden MCP dynamic import ({mcp_target})"
                     )
         self.generic_visit(node)
+
+
+def _extract_call_arg(call: ast.Call, index: int, kw_name: str) -> ast.expr | None:
+    if len(call.args) > index:
+        return call.args[index]
+    for kw in call.keywords:
+        if kw.arg == kw_name:
+            return kw.value
+    return None
+
+
+def _extract_fromlist_strs(expr: ast.expr | None) -> tuple[list[str] | None, bool]:
+    if expr is None or (isinstance(expr, ast.Constant) and expr.value is None):
+        return None, True
+    if isinstance(expr, (ast.List, ast.Tuple, ast.Set)):
+        out: list[str] = []
+        for elt in expr.elts:
+            if not (isinstance(elt, ast.Constant) and isinstance(elt.value, str)):
+                return None, False
+            out.append(elt.value)
+        return out, True
+    return None, False
+
+
+def _resolve_dynamic_import_target(
+    target: str,
+    package: str | None,
+    *,
+    is_import_module: bool,
+) -> str | None:
+    if not target.startswith("."):
+        return target
+    if not is_import_module or package is None:
+        return None
+    dots = len(target) - len(target.lstrip("."))
+    pkg_parts = tuple(p for p in package.split(".") if p)
+    trim = dots - 1
+    if trim > len(pkg_parts):
+        return None
+    base = pkg_parts if trim == 0 else pkg_parts[:-trim]
+    tail = target.lstrip(".")
+    sub = tuple(tail.split(".")) if tail else ()
+    return ".".join((*base, *sub))
+
+
+def _collect_assigned_import_aliases(
+    stmts: Sequence[ast.stmt],
+    importlib_mods: set[str],
+    import_module_fns: set[str],
+    builtins_mods: set[str],
+    dunder_import_fns: set[str],
+) -> None:
+    stack: list[ast.AST] = list(stmts)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            continue
+        rhs: ast.expr | None = None
+        target_names: list[str] = []
+        if isinstance(node, ast.Assign):
+            rhs = node.value
+            target_names = [t.id for t in node.targets if isinstance(t, ast.Name)]
+        elif (
+            isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.value is not None
+        ):
+            rhs = node.value
+            target_names = [node.target.id]
+        if rhs is not None and target_names:
+            if isinstance(rhs, ast.Name):
+                if rhs.id in importlib_mods:
+                    importlib_mods.update(target_names)
+                if rhs.id in import_module_fns:
+                    import_module_fns.update(target_names)
+                if rhs.id in builtins_mods:
+                    builtins_mods.update(target_names)
+                if rhs.id in dunder_import_fns:
+                    dunder_import_fns.update(target_names)
+            elif isinstance(rhs, ast.Attribute) and isinstance(rhs.value, ast.Name):
+                if rhs.attr == "import_module" and rhs.value.id in importlib_mods:
+                    import_module_fns.update(target_names)
+                elif rhs.attr == "__import__" and rhs.value.id in (builtins_mods | importlib_mods):
+                    dunder_import_fns.update(target_names)
+        stack.extend(ast.iter_child_nodes(node))
+
+
+class _CliImportVisitor(ast.NodeVisitor):
+    def __init__(self, rel: Path) -> None:
+        self.rel = rel
+        _, self._pkg_parts = _module_info(rel)
+        self.findings: list[str] = []
+        self._scope_stack: list[tuple[str, str]] = []
+        self._scopes: list[tuple[set[str], set[str], set[str], set[str]]] = [
+            (set(), set(), set(), {"__import__"})
+        ]
+
+    def _push_scope(self, stmts: Sequence[ast.stmt]) -> None:
+        cur_il, cur_im, cur_bi, cur_di = self._scopes[-1]
+        next_scope = (set(cur_il), set(cur_im), set(cur_bi), set(cur_di))
+        _collect_scope_import_aliases(stmts, *next_scope)
+        _collect_assigned_import_aliases(stmts, *next_scope)
+        self._scopes.append(next_scope)
+
+    def _is_proxy_dispatch_allowed(self) -> bool:
+        return (
+            len(self._scope_stack) == 1
+            and self._scope_stack[0][0] in {"func", "async_func"}
+            and self._scope_stack[0][1] == "_dispatch_mcp_proxy"
+        )
+
+    def _check_module_target(self, target: str, lineno: int, *, kind: str) -> None:
+        parts = [p for p in target.split(".") if p]
+        if not parts:
+            return
+        top = parts[0]
+        if top != "tiergate":
+            if top not in _CLI_STDLIB_MODULES:
+                self.findings.append(
+                    f"{self.rel}:{lineno}: [cli-isolation] forbidden CLI {kind} import ({target})"
+                )
+            return
+        if len(parts) >= 2:
+            sub = parts[1]
+            if sub == "proxy":
+                if not self._is_proxy_dispatch_allowed():
+                    self.findings.append(
+                        f"{self.rel}:{lineno}: [cli-isolation] "
+                        f"forbidden eager or non-dispatch proxy {kind} import ({target})"
+                    )
+            elif sub in _CLI_FORBIDDEN_TIERGATE_SUBPKGS:
+                self.findings.append(
+                    f"{self.rel}:{lineno}: [cli-isolation] forbidden CLI {kind} import ({target})"
+                )
+
+    def _resolve_relative(self, level: int, module: str | None) -> str | None:
+        trim = level - 1
+        if trim > len(self._pkg_parts):
+            return None
+        base_parts = self._pkg_parts if trim == 0 else self._pkg_parts[:-trim]
+        sub_parts = tuple(module.split(".")) if module else ()
+        return ".".join((*base_parts, *sub_parts))
+
+    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef, *, kind: str) -> None:
+        for dec in node.decorator_list:
+            self.visit(dec)
+        for tp in node.type_params:
+            self.visit(tp)
+        self.visit(node.args)
+        if node.returns is not None:
+            self.visit(node.returns)
+        self._scope_stack.append((kind, node.name))
+        self._push_scope(node.body)
+        for stmt in node.body:
+            self.visit(stmt)
+        self._scopes.pop()
+        self._scope_stack.pop()
+
+    def visit_Module(self, node: ast.Module) -> None:
+        _collect_scope_import_aliases(node.body, *self._scopes[-1])
+        _collect_assigned_import_aliases(node.body, *self._scopes[-1])
+        for stmt in node.body:
+            self.visit(stmt)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._visit_function(node, kind="func")
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_function(node, kind="async_func")
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        for dec in node.decorator_list:
+            self.visit(dec)
+        for tp in node.type_params:
+            self.visit(tp)
+        for base in node.bases:
+            self.visit(base)
+        for kw in node.keywords:
+            self.visit(kw)
+        self._scope_stack.append(("class", node.name))
+        self._push_scope(node.body)
+        for stmt in node.body:
+            self.visit(stmt)
+        self._scopes.pop()
+        self._scope_stack.pop()
+
+    def _visit_nested_expr_scope(self, node: ast.AST, kind: str, name: str) -> None:
+        self._scope_stack.append((kind, name))
+        self.generic_visit(node)
+        self._scope_stack.pop()
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        self._visit_nested_expr_scope(node, "lambda", "<lambda>")
+
+    def visit_TypeAlias(self, node: ast.TypeAlias) -> None:
+        self._visit_nested_expr_scope(node, "type_alias", node.name.id)
+
+    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
+        self._visit_nested_expr_scope(node, "genexp", "<genexp>")
+
+    def visit_ListComp(self, node: ast.ListComp) -> None:
+        self._visit_nested_expr_scope(node, "listcomp", "<listcomp>")
+
+    def visit_SetComp(self, node: ast.SetComp) -> None:
+        self._visit_nested_expr_scope(node, "setcomp", "<setcomp>")
+
+    def visit_DictComp(self, node: ast.DictComp) -> None:
+        self._visit_nested_expr_scope(node, "dictcomp", "<dictcomp>")
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            self._check_module_target(alias.name, node.lineno, kind="static")
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        if node.level == 0:
+            target = node.module or ""
+        else:
+            resolved = self._resolve_relative(node.level, node.module)
+            if resolved is None:
+                self.findings.append(
+                    f"{self.rel}:{node.lineno}: [cli-isolation] "
+                    "forbidden out-of-package relative import"
+                )
+                return
+            target = resolved
+        if target == "tiergate":
+            for alias in node.names:
+                if alias.name == "proxy" or alias.name in _CLI_FORBIDDEN_TIERGATE_SUBPKGS:
+                    self._check_module_target(f"tiergate.{alias.name}", node.lineno, kind="static")
+        else:
+            self._check_module_target(target, node.lineno, kind="static")
+
+    def visit_Call(self, node: ast.Call) -> None:
+        importlib_mods, import_module_fns, builtins_mods, dunder_import_fns = self._scopes[-1]
+        is_import_module = (
+            isinstance(node.func, ast.Name) and node.func.id in import_module_fns
+        ) or (
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr == "import_module"
+            and (
+                (isinstance(node.func.value, ast.Name) and node.func.value.id in importlib_mods)
+                or not isinstance(node.func.value, ast.Name)
+            )
+        )
+        is_dunder_import = (
+            isinstance(node.func, ast.Name) and node.func.id in dunder_import_fns
+        ) or (
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr == "__import__"
+            and (
+                (
+                    isinstance(node.func.value, ast.Name)
+                    and node.func.value.id in (builtins_mods | importlib_mods)
+                )
+                or not isinstance(node.func.value, ast.Name)
+            )
+        )
+        if is_import_module or is_dunder_import:
+            target = _extract_str_arg(node, 0, "name")
+            package = _extract_str_arg(node, 1, "package") if is_import_module else None
+            resolved = (
+                _resolve_dynamic_import_target(target, package, is_import_module=is_import_module)
+                if target is not None
+                else None
+            )
+            if resolved is None:
+                self.findings.append(
+                    f"{self.rel}:{node.lineno}: [cli-isolation] "
+                    "forbidden unresolvable CLI dynamic import"
+                )
+            else:
+                self._check_module_target(resolved, node.lineno, kind="dynamic")
+                if is_dunder_import:
+                    fl_expr = _extract_call_arg(node, 3, "fromlist")
+                    fl_names, fl_ok = _extract_fromlist_strs(fl_expr)
+                    if not fl_ok:
+                        self.findings.append(
+                            f"{self.rel}:{node.lineno}: [cli-isolation] "
+                            "forbidden unresolvable CLI dynamic import fromlist"
+                        )
+                    elif resolved == "tiergate" and fl_names:
+                        for name in fl_names:
+                            if name == "proxy" or name in _CLI_FORBIDDEN_TIERGATE_SUBPKGS:
+                                self._check_module_target(
+                                    f"tiergate.{name}", node.lineno, kind="dynamic"
+                                )
+        self.generic_visit(node)
+
+
+class _ProxyAdkImportVisitor(ast.NodeVisitor):
+    """Flag dynamic google.adk/adk imports and static/dynamic tiergate.adapters.adk in proxy/."""
+
+    def __init__(self, rel: Path) -> None:
+        self.rel = rel
+        _, self._pkg_parts = _module_info(rel)
+        self.findings: list[str] = []
+        self._scopes: list[tuple[set[str], set[str], set[str], set[str]]] = [
+            (set(), set(), set(), {"__import__"})
+        ]
+
+    def _push_scope(self, stmts: Sequence[ast.stmt]) -> None:
+        cur_il, cur_im, cur_bi, cur_di = self._scopes[-1]
+        next_scope = (set(cur_il), set(cur_im), set(cur_bi), set(cur_di))
+        _collect_scope_import_aliases(stmts, *next_scope)
+        _collect_assigned_import_aliases(stmts, *next_scope)
+        self._scopes.append(next_scope)
+
+    def _is_tiergate_adk(self, mod: str) -> bool:
+        return _is_prefixed_module(mod, "tiergate.adapters.adk")
+
+    def _resolve_relative(self, level: int, module: str | None) -> str | None:
+        trim = level - 1
+        if trim > len(self._pkg_parts):
+            return None
+        base_parts = self._pkg_parts if trim == 0 else self._pkg_parts[:-trim]
+        sub_parts = tuple(module.split(".")) if module else ()
+        return ".".join((*base_parts, *sub_parts))
+
+    def _visit_body_scope(self, node: ast.AST, body: Sequence[ast.stmt]) -> None:
+        self._push_scope(body)
+        for child in ast.iter_child_nodes(node):
+            self.visit(child)
+        self._scopes.pop()
+
+    def visit_Module(self, node: ast.Module) -> None:
+        _collect_scope_import_aliases(node.body, *self._scopes[-1])
+        _collect_assigned_import_aliases(node.body, *self._scopes[-1])
+        for stmt in node.body:
+            self.visit(stmt)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._visit_body_scope(node, node.body)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_body_scope(node, node.body)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._visit_body_scope(node, node.body)
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            if self._is_tiergate_adk(alias.name):
+                self.findings.append(
+                    f"{self.rel}:{node.lineno}: [proxy-isolation] "
+                    f"forbidden ADK adapter static import ({alias.name})"
+                )
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        target = (
+            node.module or ""
+            if node.level == 0
+            else self._resolve_relative(node.level, node.module)
+        )
+        if target is None:
+            return
+        if self._is_tiergate_adk(target):
+            self.findings.append(
+                f"{self.rel}:{node.lineno}: [proxy-isolation] "
+                f"forbidden ADK adapter static import ({target})"
+            )
+        elif target == "tiergate.adapters" and any(alias.name == "adk" for alias in node.names):
+            self.findings.append(
+                f"{self.rel}:{node.lineno}: [proxy-isolation] "
+                "forbidden ADK adapter static import (tiergate.adapters.adk)"
+            )
+
+    def visit_Call(self, node: ast.Call) -> None:
+        importlib_mods, import_module_fns, builtins_mods, dunder_import_fns = self._scopes[-1]
+        is_import_module = (
+            isinstance(node.func, ast.Name) and node.func.id in import_module_fns
+        ) or (
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr == "import_module"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id in importlib_mods
+        )
+        is_dunder_import = (
+            isinstance(node.func, ast.Name) and node.func.id in dunder_import_fns
+        ) or (
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr == "__import__"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id in (builtins_mods | importlib_mods)
+        )
+        if is_import_module or is_dunder_import:
+            target = _extract_str_arg(node, 0, "name")
+            package = _extract_str_arg(node, 1, "package") if is_import_module else None
+            resolved = (
+                _resolve_dynamic_import_target(target, package, is_import_module=is_import_module)
+                if target is not None
+                else None
+            )
+            if resolved is not None:
+                if _is_adk_module(resolved) or self._is_tiergate_adk(resolved):
+                    self.findings.append(
+                        f"{self.rel}:{node.lineno}: [proxy-isolation] "
+                        f"forbidden ADK dynamic import ({resolved})"
+                    )
+                elif is_dunder_import:
+                    fl_names, fl_ok = _extract_fromlist_strs(_extract_call_arg(node, 3, "fromlist"))
+                    if fl_ok and fl_names:
+                        if resolved == "google" and "adk" in fl_names:
+                            self.findings.append(
+                                f"{self.rel}:{node.lineno}: [proxy-isolation] "
+                                "forbidden ADK dynamic import (google.adk)"
+                            )
+                        elif resolved == "tiergate.adapters" and "adk" in fl_names:
+                            self.findings.append(
+                                f"{self.rel}:{node.lineno}: [proxy-isolation] "
+                                "forbidden ADK dynamic import (tiergate.adapters.adk)"
+                            )
+        self.generic_visit(node)
+
+
+def _check_proxy_adk_imports(tree: ast.AST, rel: Path) -> list[str]:
+    if not _is_proxy_module(rel):
+        return []
+    visitor = _ProxyAdkImportVisitor(rel)
+    visitor.visit(tree)
+    return visitor.findings
+
+
+def _check_cli_imports(tree: ast.AST, rel: Path) -> list[str]:
+    if not _is_cli_module(rel):
+        return []
+    visitor = _CliImportVisitor(rel)
+    visitor.visit(tree)
+    return visitor.findings
 
 
 def _check_otel_imports(tree: ast.AST, rel: Path) -> list[str]:
@@ -580,7 +1027,12 @@ def _check_yaml_imports(tree: ast.AST, rel: Path) -> list[str]:
 
 
 def _check_mcp_imports(tree: ast.AST, rel: Path) -> list[str]:
-    visitor = _McpImportVisitor(rel, allow_lazy_in_func=_is_mcp_adapter(rel))
+    is_proxy = _is_proxy_module(rel)
+    visitor = _McpImportVisitor(
+        rel,
+        allow_lazy_in_func=_is_mcp_adapter(rel) or is_proxy,
+        tag="proxy-isolation" if is_proxy else "mcp-isolation",
+    )
     visitor.visit(tree)
     return visitor.findings
 
@@ -1052,7 +1504,7 @@ def check_paths(root: Path, raw_paths: list[str]) -> tuple[list[str], list[str]]
             if module_name is None:
                 errors.append(
                     f"{rel}:1: [unbucketed-module] file is outside "
-                    f"ADR-0003/ADR-0005/ADR-0006/ADR-0007 module ceilings "
+                    f"ADR-0003/ADR-0005/ADR-0006/ADR-0007/ADR-0008 module ceilings "
                     f"({', '.join(MODULE_LOC_LIMITS)})"
                 )
             else:
@@ -1063,6 +1515,8 @@ def check_paths(root: Path, raw_paths: list[str]) -> tuple[list[str], list[str]]
             errors.extend(_check_otel_imports(tree, rel))
             errors.extend(_check_yaml_imports(tree, rel))
             errors.extend(_check_mcp_imports(tree, rel))
+            errors.extend(_check_proxy_adk_imports(tree, rel))
+            errors.extend(_check_cli_imports(tree, rel))
 
             target_src_trees[rel] = tree
             stub_visitor = _StubVisitor(rel)

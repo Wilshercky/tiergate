@@ -40,8 +40,15 @@ def _dec(n: str, v: m.PolicyGateVerdict, rc: m.PolicyReasonCode) -> m.PolicyGate
     return m.PolicyGateDecision(tool_name=n, verdict=v, reason_code=rc, detail=_D[rc])
 
 
-def _derr(n: str, rc: m.PolicyReasonCode, rb: str | None = None, sha: str | None = None) -> Any:
-    return ToolPolicyDeniedError(_dec(n, _V.DENY, rc), readback_summary=rb, call_sha256=sha)
+type _OptStr = str | None
+
+
+def _derr(
+    n: str, rc: m.PolicyReasonCode, *, rb: _OptStr = None, ut: _OptStr = None, sha: _OptStr = None
+) -> ToolPolicyDeniedError:
+    return ToolPolicyDeniedError(
+        _dec(n, _V.DENY, rc), readback_summary=rb, unverified_agent_text=ut, call_sha256=sha
+    )
 
 
 class ApprovalRequest(BaseModel):
@@ -77,10 +84,12 @@ class ToolPolicyBlockedError(Exception):
         decision: m.PolicyGateDecision,
         *,
         readback_summary: str | None = None,
+        unverified_agent_text: str | None = None,
         call_sha256: str | None = None,
     ) -> None:
         self.decision = _dec(decision.tool_name, decision.verdict, decision.reason_code)
-        self.readback_summary, self.call_sha256 = readback_summary, call_sha256
+        self.readback_summary, self.unverified_agent_text = readback_summary, unverified_agent_text
+        self.call_sha256 = call_sha256
         super().__init__(f"{self.decision.tool_name}: {self.decision.detail}")
 
 
@@ -339,28 +348,28 @@ class ToolGuard:
         if dec.verdict is _V.DENY or (dec.verdict is not _V.ALLOW and self._handler is None):
             self._emit(s, pg, n, dec.verdict, dec.reason_code, m4)
             ec = ToolPolicyDeniedError if dec.verdict is _V.DENY else ToolApprovalRequiredError
-            raise ec(dec, readback_summary=rb, call_sha256=sha)
+            raise ec(dec, readback_summary=rb, unverified_agent_text=ut, call_sha256=sha)
         va = cast(dict[str, Any], json.loads(sjson)) if sjson is not None else None
         rk = cast(Collection[str], r.keys()) if isinstance(r, Mapping) else ()
         out_v = bind_callable_args(sig, va, rule, rk) if (sig and va is not None) else va
         if dec.verdict is _V.ALLOW:
             if out_v is None or not self._emit(s, pg, n, _V.ALLOW, dec.reason_code, m4):
-                raise _derr(n, _RC.INTERNAL_ERROR, rb, sha)
+                raise _derr(n, _RC.INTERNAL_ERROR, rb=rb, ut=ut, sha=sha)
             return n, out_v
         req(not (sy and _is_async(self._handler)), "Async approval_handler", TypeError)
         clk = self._now(self._ttl_us)
         if clk is None and (self._ttl_us or self._fc):
             self._emit(s, pg, n, _V.DENY, _RC.INTERNAL_ERROR, m4)
-            raise _derr(n, _RC.INTERNAL_ERROR, rb, sha)
+            raise _derr(n, _RC.INTERNAL_ERROR, rb=rb, ut=ut, sha=sha)
         iu_i, iu_s, eu_i, eu_s = (0, au.FALLBACK_TIMESTAMP_UTC, None, None) if clk is None else clk
         hm, rv = (sha, rb, iu_s, eu_s), (n, rb, ut, sha, iu_s, eu_s, dec.reason_code, s.iid)
         rq = ApprovalRequest.model_validate(dict(zip(_RK, rv, strict=True)))
         if not self._emit(s, _AK.HITL_REQUESTED, n, _V.REQUIRE_APPROVAL, dec.reason_code, hm):
-            raise _derr(n, _RC.INTERNAL_ERROR, rb, sha)
+            raise _derr(n, _RC.INTERNAL_ERROR, rb=rb, ut=ut, sha=sha)
         return n, out_v, rb, sha, self._handler, rq, iu_i, eu_i, hm
 
     def _finish(self, s: _S, ctx: Any, val: Any, fail: bool) -> Any:
-        n, out_v, rb, sha, _, _, iu, eu, hm = ctx
+        n, out_v, rb, sha, _, rq, iu, eu, hm = ctx
         req(not s.closed, f"Cannot run in closed session {s.iid!r}", RuntimeError)
         self._check_latch(s, n)
         rv, rc = _V.DENY, _RC.INTERNAL_ERROR
@@ -375,7 +384,8 @@ class ToolGuard:
         det = au.DETAIL_HITL_VERIFIED if rv is _V.ALLOW else None
         if self._emit(s, _AK.HITL_RESOLVED, n, rv, rc, hm, det) and rv is _V.ALLOW:
             return n, out_v
-        raise _derr(n, _RC.INTERNAL_ERROR if rv is _V.ALLOW else rc, rb, sha)
+        err_rc = _RC.INTERNAL_ERROR if rv is _V.ALLOW else rc
+        raise _derr(n, err_rc, rb=rb, ut=rq.unverified_agent_text, sha=sha)
 
     def _gate_sync(
         self, tn: Any, raw: Any, bf: bool = False, nae: bool = False, sig: Any = None

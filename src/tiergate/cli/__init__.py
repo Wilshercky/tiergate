@@ -1,0 +1,577 @@
+"""Zero-new-dependency stdlib Policy CLI (ADR-0008, Spec §3)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import re
+import sys
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import timedelta
+from pathlib import Path
+from typing import Literal, NoReturn, cast
+
+from tiergate.guard import _eval_call, load_tool_policy  # pyright: ignore[reportPrivateUsage]
+from tiergate.guard.loader import MAX_POLICY_DOC_BYTES, is_clean_str
+from tiergate.models import JsonValue, PolicyGateVerdict, canonical_json_dumps
+from tiergate.policies import ToolPolicy
+
+_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_DEFAULT_APPROVAL_TTL_SECONDS = 120.0
+_DEFAULT_MAX_RESPONSE_CHARS = 16_384
+_MIN_MAX_RESPONSE_CHARS = 256
+_DEFAULT_SCENARIO_ID = "mcp-proxy"
+_M25_UNAVAILABLE_MSG = (
+    "Stdio MCP Proxy runner (tiergate.proxy) is not yet available; "
+    "tiergate.proxy ships in M25 (#77)."
+)
+
+
+@dataclass(frozen=True)
+class McpProxyConfig:
+    """Validated CLI configuration for tiergate mcp-proxy."""
+
+    policy_path: str
+    upstream_argv: tuple[str, ...]
+    audit_jsonl: str | None = None
+    audit_fail_closed: bool = True
+    scrub_env: bool = False
+    env_allowlist: tuple[str, ...] = ()
+    enable_elicitation: bool = False
+    approval_ttl_seconds: float | None = None
+    quarantine_responses: bool = False
+    quarantine_mode: Literal["wrap", "block"] = "wrap"
+    max_response_chars: int = _DEFAULT_MAX_RESPONSE_CHARS
+    allow_binary_responses: bool = False
+    scenario_id: str = _DEFAULT_SCENARIO_ID
+
+
+class CliUsageError(ValueError):
+    """Raised when CLI arguments fail stdlib argparse validation."""
+
+
+class _StreamWriteError(OSError):
+    """Raised when writing to stdout or stderr fails."""
+
+
+class _TiergateArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser subclass raising CliUsageError instead of writing directly and exiting."""
+
+    def error(self, message: str) -> NoReturn:
+        if message.startswith("unrecognized arguments:"):
+            raise CliUsageError("unrecognized arguments (check quoting and flag names)")
+        raise CliUsageError(message)
+
+
+def _write_line(text: str, *, err: bool = False) -> None:
+    stream = sys.stderr if err else sys.stdout
+    if stream is None:
+        raise _StreamWriteError("Output stream is unavailable")
+    try:
+        print(text, file=stream)
+    except OSError as exc:
+        raise _StreamWriteError(str(exc)) from exc
+
+
+def _print_json(payload: dict[str, JsonValue]) -> None:
+    _write_line(canonical_json_dumps(payload))
+
+
+def _format_error(exc: Exception) -> str:
+    errors_fn = getattr(exc, "errors", None)
+    if callable(errors_fn):
+        try:
+            raw_errors = errors_fn(include_input=False, include_url=False)
+        except TypeError:
+            raw_errors = None
+        if isinstance(raw_errors, list):
+            parts: list[str] = []
+            for item in cast(list[object], raw_errors):
+                if isinstance(item, dict):
+                    err_map = cast(dict[str, object], item)
+                    loc = err_map.get("loc", ())
+                    loc_str = (
+                        ".".join(str(p) for p in cast(tuple[object, ...], loc))
+                        if isinstance(loc, (tuple, list))
+                        else ""
+                    )
+                    msg = str(err_map.get("msg", "validation error"))
+                    parts.append(f"{loc_str}: {msg}" if loc_str else msg)
+            if parts:
+                return "; ".join(parts)
+    return str(exc)
+
+
+def _emit_error(
+    exc: Exception,
+    *,
+    as_json: bool = False,
+    command: str | None = None,
+    policy_path: str | None = None,
+) -> int:
+    msg = _format_error(exc)
+    if as_json:
+        payload: dict[str, JsonValue] = {
+            "error_type": type(exc).__name__,
+            "error": msg,
+        }
+        if command == "validate":
+            payload["valid"] = False
+            if policy_path is not None:
+                payload["policy_path"] = policy_path
+        _print_json(payload)
+    else:
+        _write_line(f"tiergate: error ({type(exc).__name__}): {msg}", err=True)
+    return 2
+
+
+def _parse_json_object(raw_bytes: bytes, *, source_label: str) -> dict[str, object]:
+    if len(raw_bytes) > MAX_POLICY_DOC_BYTES:
+        raise ValueError(f"{source_label} exceeds 256 KiB ({MAX_POLICY_DOC_BYTES} bytes)")
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeError as exc:
+        raise ValueError(f"Invalid UTF-8 in {source_label}: {exc}") from exc
+
+    def _no_dupes(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        out = dict(pairs)
+        if len(out) != len(pairs):
+            raise ValueError(f"Duplicate JSON key in {source_label}")
+        return out
+
+    def _reject_constant(token: str) -> object:
+        raise ValueError(f"Non-finite JSON constant in {source_label}: {token}")
+
+    try:
+        parsed: object = json.loads(
+            text,
+            object_pairs_hook=_no_dupes,
+            parse_constant=_reject_constant,
+        )
+    except (json.JSONDecodeError, RecursionError) as exc:
+        raise ValueError(f"Invalid JSON in {source_label}: {exc}") from exc
+    if type(parsed) is not dict:
+        raise ValueError(f"{source_label} must be a JSON object")
+    return cast(dict[str, object], parsed)
+
+
+def _load_simulate_args(raw_args: str | None, args_file: str | None) -> dict[str, object]:
+    if raw_args is not None:
+        return _parse_json_object(raw_args.encode("utf-8"), source_label="--args")
+    if args_file is None:
+        return {}
+    if args_file == "-":
+        if sys.stdin is None or sys.stdin.closed:
+            raise ValueError("--args-file - requires an open stdin stream")
+        buf = getattr(sys.stdin, "buffer", None)
+        if buf is not None:
+            raw_bytes = cast(bytes, buf.read(MAX_POLICY_DOC_BYTES + 1))
+        else:
+            raw_bytes = sys.stdin.read(MAX_POLICY_DOC_BYTES + 1).encode("utf-8")
+        return _parse_json_object(raw_bytes, source_label="--args-file -")
+    with Path(args_file).open("rb") as fh:
+        raw_bytes = fh.read(MAX_POLICY_DOC_BYTES + 1)
+    return _parse_json_object(raw_bytes, source_label=f"--args-file {args_file}")
+
+
+def _validate_env_allowlist(raw_values: Sequence[str] | None) -> tuple[str, ...]:
+    if raw_values is None:
+        return ()
+    keys: list[str] = []
+    seen: set[str] = set()
+    pos = 0
+    for entry in raw_values:
+        for key in entry.split(","):
+            pos += 1
+            if not _ENV_KEY_RE.fullmatch(key):
+                if "=" in key:
+                    prefix = key.split("=", 1)[0][:32]
+                    raise ValueError(
+                        f"Invalid environment variable name at --env-allowlist position {pos} "
+                        f"({prefix!r}=...; expected key name without '=value')"
+                    )
+                raise ValueError(
+                    f"Invalid environment variable name at --env-allowlist position {pos}"
+                )
+            if key not in seen:
+                seen.add(key)
+                keys.append(key)
+    return tuple(keys)
+
+
+def _validate_approval_ttl(raw_ttl: float) -> float:
+    if not math.isfinite(raw_ttl) or raw_ttl <= 0.0:
+        raise ValueError("--approval-ttl-seconds must be a positive finite number")
+    try:
+        us = round(raw_ttl * 1_000_000)
+        if us < 1:
+            raise ValueError("--approval-ttl-seconds out of range")
+        _ = timedelta(microseconds=us)
+    except OverflowError as exc:
+        raise ValueError("--approval-ttl-seconds out of range") from exc
+    return raw_ttl
+
+
+def _build_mcp_proxy_config(
+    args: argparse.Namespace,
+    *,
+    has_sep: bool,
+    upstream_argv: tuple[str, ...],
+) -> McpProxyConfig:
+    if not has_sep or not upstream_argv or not upstream_argv[0].strip():
+        raise ValueError("mcp-proxy requires '-- <cmd> [args...]' with a non-empty command")
+    if args.env_allowlist is not None and not args.scrub_env:
+        raise ValueError("--env-allowlist requires --scrub-env")
+    if args.approval_ttl_seconds is not None and not args.enable_elicitation:
+        raise ValueError("--approval-ttl-seconds requires --enable-elicitation")
+    if args.quarantine_mode is not None and not args.quarantine_responses:
+        raise ValueError("--quarantine-mode requires --quarantine-responses")
+    if args.max_response_chars is not None and not args.quarantine_responses:
+        raise ValueError("--max-response-chars requires --quarantine-responses")
+    if args.allow_binary_responses and not args.quarantine_responses:
+        raise ValueError("--allow-binary-responses requires --quarantine-responses")
+
+    env_allowlist = _validate_env_allowlist(args.env_allowlist)
+    ttl: float | None = None
+    if args.enable_elicitation:
+        raw_ttl = (
+            _DEFAULT_APPROVAL_TTL_SECONDS
+            if args.approval_ttl_seconds is None
+            else float(args.approval_ttl_seconds)
+        )
+        ttl = _validate_approval_ttl(raw_ttl)
+
+    max_chars = (
+        _DEFAULT_MAX_RESPONSE_CHARS
+        if args.max_response_chars is None
+        else int(args.max_response_chars)
+    )
+    if max_chars < _MIN_MAX_RESPONSE_CHARS:
+        raise ValueError(f"--max-response-chars must be at least {_MIN_MAX_RESPONSE_CHARS}")
+
+    scenario_id = _DEFAULT_SCENARIO_ID if args.scenario_id is None else str(args.scenario_id)
+    if not is_clean_str(scenario_id):
+        raise ValueError("--scenario-id must be a non-empty trimmed string without control chars")
+    audit_jsonl = None if args.audit_jsonl is None else str(args.audit_jsonl)
+    if audit_jsonl is not None and not is_clean_str(audit_jsonl):
+        raise ValueError("--audit-jsonl must be a non-empty trimmed path without control chars")
+
+    q_mode: Literal["wrap", "block"] = (
+        "wrap"
+        if args.quarantine_mode is None
+        else cast(Literal["wrap", "block"], args.quarantine_mode)
+    )
+    audit_fc = True if args.audit_fail_closed is None else bool(args.audit_fail_closed)
+
+    return McpProxyConfig(
+        policy_path=str(args.policy),
+        upstream_argv=upstream_argv,
+        audit_jsonl=audit_jsonl,
+        audit_fail_closed=audit_fc,
+        scrub_env=bool(args.scrub_env),
+        env_allowlist=env_allowlist,
+        enable_elicitation=bool(args.enable_elicitation),
+        approval_ttl_seconds=ttl,
+        quarantine_responses=bool(args.quarantine_responses),
+        quarantine_mode=q_mode,
+        max_response_chars=max_chars,
+        allow_binary_responses=bool(args.allow_binary_responses),
+        scenario_id=scenario_id,
+    )
+
+
+def _run_validate(args: argparse.Namespace) -> int:
+    policy_path = str(args.policy)
+    as_json = bool(args.as_json)
+    policy = load_tool_policy(policy_path)
+    counts: dict[str, int] = {"allow": 0, "require_approval": 0, "deny": 0}
+    tools: list[JsonValue] = []
+    for name, rule in sorted(policy.rules.items()):
+        verdict = rule.verdict.value
+        counts[verdict] += 1
+        tool_entry: dict[str, JsonValue] = {
+            "name": name,
+            "verdict": verdict,
+            "arg_keys": tuple(sorted(rule.args_model.model_fields)),
+            "target_arg_keys": tuple(sorted(rule.target_arg_keys)),
+            "unverified_text_arg_keys": tuple(sorted(rule.unverified_text_arg_keys)),
+        }
+        tools.append(tool_entry)
+    if as_json:
+        verdict_counts: dict[str, JsonValue] = {k: v for k, v in counts.items()}
+        _print_json(
+            {
+                "valid": True,
+                "policy_path": policy_path,
+                "schema_version": 1,
+                "tool_count": len(policy.rules),
+                "verdict_counts": verdict_counts,
+                "tools": tuple(tools),
+            }
+        )
+    else:
+        _write_line(
+            f"Valid Policy Document: {policy_path} "
+            f"(schema_version=1, tools={len(policy.rules)}: "
+            f"allow={counts['allow']}, "
+            f"require_approval={counts['require_approval']}, "
+            f"deny={counts['deny']})"
+        )
+    return 0
+
+
+def _run_simulate(args: argparse.Namespace) -> int:
+    policy = load_tool_policy(str(args.policy))
+    parsed_args = _load_simulate_args(args.args, args.args_file)
+    raw_tool = str(args.tool)
+    ok_n = is_clean_str(raw_tool)
+    canonical_name = raw_tool if ok_n else "<invalid>"
+    dec, _sjson, rb, ut, sha = _eval_call(
+        policy, None, canonical_name, ok_n, parsed_args, False, False
+    )
+    payload: dict[str, JsonValue] = {
+        "tool_name": dec.tool_name,
+        "verdict": dec.verdict.value,
+        "reason_code": dec.reason_code.value,
+        "detail": dec.detail,
+        "readback_summary": rb,
+        "unverified_agent_text": ut,
+        "call_sha256": sha,
+    }
+    if args.as_json:
+        _print_json(payload)
+    else:
+        _write_line(f"tool_name: {dec.tool_name}")
+        _write_line(f"verdict: {dec.verdict.value}")
+        _write_line(f"reason_code: {dec.reason_code.value}")
+        _write_line(f"detail: {dec.detail}")
+        _write_line(f"readback_summary: {rb if rb is not None else 'none'}")
+        _write_line(f"unverified_agent_text: {ut if ut is not None else 'none'}")
+        _write_line(f"call_sha256: {sha if sha is not None else 'none'}")
+    if dec.verdict is PolicyGateVerdict.ALLOW:
+        return 0
+    if dec.verdict is PolicyGateVerdict.REQUIRE_APPROVAL:
+        return 4
+    return 3
+
+
+def _dispatch_mcp_proxy(config: McpProxyConfig, policy: ToolPolicy) -> int:
+    _ = (config, policy)
+    _write_line(f"tiergate: {_M25_UNAVAILABLE_MSG}", err=True)
+    return 2
+
+
+def _run_mcp_proxy(
+    args: argparse.Namespace,
+    *,
+    has_sep: bool,
+    upstream_argv: tuple[str, ...],
+) -> int:
+    config = _build_mcp_proxy_config(args, has_sep=has_sep, upstream_argv=upstream_argv)
+    policy = load_tool_policy(config.policy_path)
+    return _dispatch_mcp_proxy(config, policy)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Construct the stdlib argparse parser for the tiergate Policy CLI."""
+    parser = _TiergateArgumentParser(
+        prog="tiergate",
+        description="TierGate Policy CLI: validate policies, simulate decisions, and run proxy.",
+        allow_abbrev=False,
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    p_val = subparsers.add_parser(
+        "validate",
+        help="Validate a schema_version: 1 Policy Document.",
+        allow_abbrev=False,
+    )
+    p_val.add_argument("--policy", required=True, help="Path to JSON or YAML Policy Document.")
+    p_val.add_argument(
+        "--json",
+        dest="as_json",
+        action="store_true",
+        help="Emit single-line canonical JSON output.",
+    )
+
+    p_sim = subparsers.add_parser(
+        "simulate",
+        help="Simulate one tool call offline without executing any tool.",
+        allow_abbrev=False,
+    )
+    p_sim.add_argument("--policy", required=True, help="Path to JSON or YAML Policy Document.")
+    p_sim.add_argument("--tool", required=True, help="Candidate tool name.")
+    arg_src = p_sim.add_mutually_exclusive_group()
+    arg_src.add_argument("--args", default=None, help="Candidate tool arguments as a JSON object.")
+    arg_src.add_argument(
+        "--args-file",
+        default=None,
+        help="Path to JSON object file (or '-' for stdin, max 256 KiB).",
+    )
+    p_sim.add_argument(
+        "--json",
+        dest="as_json",
+        action="store_true",
+        help="Emit single-line canonical JSON output.",
+    )
+
+    p_proxy = subparsers.add_parser(
+        "mcp-proxy",
+        help="Wrap a local stdio MCP server command behind TierGate Policy Gate.",
+        allow_abbrev=False,
+    )
+    p_proxy.add_argument("--policy", required=True, help="Path to JSON or YAML Policy Document.")
+    p_proxy.add_argument("--audit-jsonl", default=None, help="Optional 0o600 JSONL audit file.")
+    audit_mode = p_proxy.add_mutually_exclusive_group()
+    audit_mode.add_argument(
+        "--audit-fail-closed",
+        dest="audit_fail_closed",
+        action="store_true",
+        default=None,
+        help="Latch session fail-closed on audit sink failures (default).",
+    )
+    audit_mode.add_argument(
+        "--no-audit-fail-closed",
+        dest="audit_fail_closed",
+        action="store_false",
+        help="Switch audit sink to best-effort mode.",
+    )
+    p_proxy.add_argument(
+        "--scrub-env",
+        action="store_true",
+        help="Scrub child subprocess environment to a minimal OS/SDK baseline.",
+    )
+    p_proxy.add_argument(
+        "--env-allowlist",
+        action="append",
+        default=None,
+        metavar="KEY[,KEY...]",
+        help="Allow additional parent env keys when --scrub-env is set.",
+    )
+    p_proxy.add_argument(
+        "--enable-elicitation",
+        action="store_true",
+        help="Enable opt-in handshake-era MCP Elicitation confirmations.",
+    )
+    p_proxy.add_argument(
+        "--approval-ttl-seconds",
+        type=float,
+        default=None,
+        help="Approval TTL in seconds (requires --enable-elicitation; default 120.0).",
+    )
+    p_proxy.add_argument(
+        "--quarantine-responses",
+        action="store_true",
+        help="Enable opt-in client-boundary MCP Response Quarantine.",
+    )
+    p_proxy.add_argument(
+        "--quarantine-mode",
+        choices=("wrap", "block"),
+        default=None,
+        help="Response quarantine mode (requires --quarantine-responses; default wrap).",
+    )
+    p_proxy.add_argument(
+        "--max-response-chars",
+        type=int,
+        default=None,
+        help="Pre-wrap char budget >= 256 (requires --quarantine-responses; default 16384).",
+    )
+    p_proxy.add_argument(
+        "--allow-binary-responses",
+        action="store_true",
+        help="Permit binary media items when --quarantine-responses is enabled.",
+    )
+    p_proxy.add_argument(
+        "--scenario-id",
+        default=None,
+        help="Audit scenario identifier (default: mcp-proxy).",
+    )
+    return parser
+
+
+def _split_mcp_proxy_argv(raw_argv: Sequence[str]) -> tuple[list[str], bool, tuple[str, ...]]:
+    argv_list = list(raw_argv)
+    if argv_list and argv_list[0] == "mcp-proxy":
+        rest = argv_list[1:]
+        if "--" in rest:
+            idx = rest.index("--")
+            return ["mcp-proxy", *rest[:idx]], True, tuple(rest[idx + 1 :])
+    return argv_list, False, ()
+
+
+def _redirect_stream_to_devnull(stream: object) -> None:
+    fileno = getattr(stream, "fileno", None)
+    if not callable(fileno):
+        return
+    try:
+        fd: object = fileno()
+        if not isinstance(fd, int) or isinstance(fd, bool) or fd < 0:
+            return
+        devnull_fd = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(devnull_fd, fd)
+        finally:
+            os.close(devnull_fd)
+    except (OSError, ValueError):
+        return
+
+
+def _main(argv: Sequence[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    parsed_args: argparse.Namespace | None = None
+    try:
+        flag_argv, has_sep, upstream_argv = _split_mcp_proxy_argv(raw_argv)
+        parser = build_parser()
+        parsed_args = parser.parse_args(flag_argv)
+        if parsed_args.command == "validate":
+            return _run_validate(parsed_args)
+        if parsed_args.command == "simulate":
+            return _run_simulate(parsed_args)
+        if parsed_args.command == "mcp-proxy":
+            return _run_mcp_proxy(parsed_args, has_sep=has_sep, upstream_argv=upstream_argv)
+        raise ValueError(f"Unsupported command: {parsed_args.command!r}")
+    except (_StreamWriteError, BrokenPipeError):
+        raise
+    except SystemExit as exc:
+        return 0 if exc.code in (None, 0) else 2
+    except Exception as exc:
+        as_json = (
+            bool(getattr(parsed_args, "as_json", False))
+            if parsed_args is not None
+            else ("--json" in raw_argv)
+        )
+        command = (
+            cast(str | None, getattr(parsed_args, "command", None))
+            if parsed_args is not None
+            else (raw_argv[0] if raw_argv else None)
+        )
+        policy_path = (
+            str(parsed_args.policy)
+            if parsed_args is not None and hasattr(parsed_args, "policy")
+            else None
+        )
+        return _emit_error(exc, as_json=as_json, command=command, policy_path=policy_path)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Console script entrypoint for the tiergate Policy CLI."""
+    try:
+        rc = _main(argv)
+        for stream in (sys.stdout, sys.stderr):
+            if stream is not None:
+                stream.flush()
+        return rc
+    except OSError:
+        for stream in (sys.stdout, sys.stderr):
+            if stream is not None:
+                try:
+                    stream.flush()
+                except OSError:
+                    _redirect_stream_to_devnull(stream)
+        return 2
+
+
+__all__ = ["CliUsageError", "McpProxyConfig", "build_parser", "main"]
