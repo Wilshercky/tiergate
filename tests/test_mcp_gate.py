@@ -180,6 +180,7 @@ def _parse_blocked_payload(result: Any) -> dict[str, Any]:
         "reason_code",
         "detail",
         "readback_summary",
+        "unverified_agent_text",
         "call_sha256",
     }
     assert parsed["tiergate_blocked"] is True
@@ -345,6 +346,7 @@ def test_spec_worked_fixture_digests_single_predicate_eval_and_redaction() -> No
             "readback_summary": (
                 'issue_refund(amount_usd=500.0, currency="USD", order_id="ORD-1042", tags=null)'
             ),
+            "unverified_agent_text": None,
             "call_sha256": "8fc79bcb84a6c2cfe498ce1f5e920158737c623ee2ca038ae0da9fbb0c804407",
         }
         assert len(pred_calls) == 1
@@ -1437,6 +1439,7 @@ def test_spec_54_exact_7field_predicate_deny_and_full_matrix_on_both_wrappers() 
         "readback_summary": (
             'issue_refund(amount_usd=500.0, currency="USD", order_id="ORD-1042", tags=null)'
         ),
+        "unverified_agent_text": None,
         "call_sha256": "8fc79bcb84a6c2cfe498ce1f5e920158737c623ee2ca038ae0da9fbb0c804407",
     }
 

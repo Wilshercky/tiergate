@@ -31,7 +31,8 @@ _NM, _V, _RC = (None, None, None, None), m.PolicyGateVerdict, m.PolicyReasonCode
 _AK, _D = au.AuditEventKind, au.REASON_CODE_DEFAULT_DETAILS
 _MARA, _LAT = _RC.MUTATING_ACTION_REQUIRES_APPROVAL, au.DETAIL_AUDIT_LATCHED
 _E1 = "timestamp_utc sequence kind scenario_id invocation_id tool_name verdict reason_code"
-_EK = (*_E1.split(), "call_sha256", "readback_summary", "issued_at_utc", "expires_at_utc", "detail")
+_E2 = "call_sha256 readback_summary issued_at_utc expires_at_utc taint_signals detail"
+_EK = (*_E1.split(), *_E2.split())
 _R1 = "tool_name readback_summary unverified_agent_text call_sha256"
 _RK = (*_R1.split(), "issued_at_utc", "expires_at_utc", "reason_code", "invocation_id")
 
@@ -319,7 +320,9 @@ class ToolGuard:
             self._emit(s, _AK.POLICY_GATE, n, _V.DENY, _RC.INTERNAL_ERROR, _NM, _LAT)
             raise _derr(n, _RC.INTERNAL_ERROR)
 
-    def _emit(self, s: _S, k: Any, n: str, v: Any, rc: Any, m4: Any = _NM, det: Any = None) -> bool:
+    def _emit(
+        self, s: _S, k: Any, n: str, v: Any, rc: Any, m4: Any = _NM, det: Any = None, tsig: Any = ()
+    ) -> bool:
         if self._sink is None:
             return True
         strict, clk = self._fc and det != _LAT, self._now()
@@ -327,7 +330,8 @@ class ToolGuard:
             s.err = s.err or au.DETAIL_AUDIT_CLOCK_FAILED
             return False
         ts = au.FALLBACK_TIMESTAMP_UTC if clk is None else clk[1]
-        v1 = (ts, next(s.seq), k, s.sid, s.iid, n, v, rc, *m4, det or _D[rc])
+        d = det if det is not None else _D[rc]
+        v1 = (ts, next(s.seq), k, s.sid, s.iid, n, v, rc, *m4, tsig, d)
         try:
             self._sink.emit(au.AuditEvent.model_validate(dict(zip(_EK, v1, strict=True))))
         except Exception:
@@ -335,6 +339,18 @@ class ToolGuard:
                 s.err = s.err or au.DETAIL_AUDIT_SINK_FAILED
                 return False
         return True
+
+    def _emit_quarantine(
+        self, s: _S, n: str, sha: _OptStr, v: m.PolicyGateVerdict, rc: Any, tsig: tuple[str, ...]
+    ) -> bool:
+        if s.closed or (self._fc and s.err is not None):
+            return False
+        m4 = (sha, None, None, None)
+        return self._emit(s, _AK.TOOL_QUARANTINE, n, v, rc, m4, au.DETAIL_TOOL_QUARANTINE, tsig)
+
+    def _close_call(self, s: _S, ep: bool) -> None:
+        if ep:
+            s.closed = True
 
     def _begin(self, s: _S, tn: Any, r: Any, bf: bool, nae: bool, sy: bool, sig: Any = None) -> Any:
         ok_n, pg = is_clean_str(tn), _AK.POLICY_GATE
@@ -355,7 +371,7 @@ class ToolGuard:
         if dec.verdict is _V.ALLOW:
             if out_v is None or not self._emit(s, pg, n, _V.ALLOW, dec.reason_code, m4):
                 raise _derr(n, _RC.INTERNAL_ERROR, rb=rb, ut=ut, sha=sha)
-            return n, out_v
+            return n, out_v, sha
         req(not (sy and _is_async(self._handler)), "Async approval_handler", TypeError)
         clk = self._now(self._ttl_us)
         if clk is None and (self._ttl_us or self._fc):
@@ -383,7 +399,7 @@ class ToolGuard:
                 rv, rc = (_V.DENY, _RC.CONFIRMATION_EXPIRED) if exp else (_V.ALLOW, _MARA)
         det = au.DETAIL_HITL_VERIFIED if rv is _V.ALLOW else None
         if self._emit(s, _AK.HITL_RESOLVED, n, rv, rc, hm, det) and rv is _V.ALLOW:
-            return n, out_v
+            return n, out_v, sha
         err_rc = _RC.INTERNAL_ERROR if rv is _V.ALLOW else rc
         raise _derr(n, err_rc, rb=rb, ut=rq.unverified_agent_text, sha=sha)
 
@@ -392,8 +408,8 @@ class ToolGuard:
     ) -> Any:
         s, ep = self._acquire()
         try:
-            if len(out := self._begin(s, tn, raw, bf, nae, True, sig)) == 2:
-                return out
+            if len(out := self._begin(s, tn, raw, bf, nae, True, sig)) == 3:
+                return out[:2]
             try:
                 res, fail = cast(object, out[4](out[5])), False
             except Exception:
@@ -404,26 +420,43 @@ class ToolGuard:
                 req(not s.closed, f"Cannot run in closed session {s.iid!r}", RuntimeError)
                 self._emit(s, _AK.HITL_RESOLVED, out[0], _V.DENY, _RC.INTERNAL_ERROR, out[8])
                 raise TypeError("Sync ToolGuard call received awaitable from approval_handler")
-            return self._finish(s, out, res, fail)
+            return self._finish(s, out, res, fail)[:2]
         finally:
             if ep:
                 s.closed = True
 
     async def _gate_async(
-        self, tn: Any, raw: Any, bf: bool = False, nae: bool = False, sig: Any = None
+        self,
+        tn: Any,
+        raw: Any,
+        bf: bool = False,
+        nae: bool = False,
+        sig: Any = None,
+        keep: bool = False,
     ) -> Any:
-        s, ep = self._acquire()
+        (s, ep), kept = self._acquire(), False
         try:
-            if len(out := self._begin(s, tn, raw, bf, nae, False, sig)) == 2:
-                return out
-            try:
-                res: object = out[4](out[5])
-                val, fail = (await res if inspect.isawaitable(res) else res), False
-            except Exception:
-                val, fail = None, True
-            return self._finish(s, out, val, fail)
+            if len(out := self._begin(s, tn, raw, bf, nae, False, sig)) == 3:
+                done = out
+            else:
+                try:
+                    res: object = out[4](out[5])
+                    val, fail = (await res if inspect.isawaitable(res) else res), False
+                except Exception:
+                    val, fail = None, True
+                except BaseException:
+                    if not s.closed:
+                        self._emit(
+                            s, _AK.HITL_RESOLVED, out[0], _V.DENY, _RC.INTERNAL_ERROR, out[8]
+                        )
+                    raise
+                done = self._finish(s, out, val, fail)
+            if keep:
+                kept = True
+                return (*done, s, ep)
+            return done[:2]
         finally:
-            if ep:
+            if ep and not kept:
                 s.closed = True
 
     def _run_s(self, fn: Any, a: Any, kw: Any, sig: Any = None, tn: Any = _UNSET) -> Any:
