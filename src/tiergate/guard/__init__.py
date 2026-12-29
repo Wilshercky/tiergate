@@ -166,7 +166,7 @@ def _eval_call(pol: ToolPolicy, q: Any, n: str, ok_n: bool, raw: Any, bf: bool, 
     dec = _dec(n, ev.decision.verdict, ev.decision.reason_code)
     if ev.validated_json_args is None:
         return dec, None, None, None, None
-    uk = rule.unverified_text_arg_keys if rule is not None else frozenset[str]()
+    uk = rule.resolved_unverified_text_arg_keys if rule is not None else frozenset[str]()
     snap = au.freeze_json_mapping(cast(Mapping[str, object], ev.validated_json_args))
     sha = hashlib.sha256(m.canonical_json_dumps({"tool_name": n, "arguments": snap}).encode())
     rb = au.format_readback_summary(n, snap, unverified_text_keys=uk)

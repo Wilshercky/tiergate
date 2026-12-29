@@ -41,8 +41,8 @@ _WORKED_MODULE_LOCS: dict[str, int] = {
     "context": 585,
     "graph": 597,
     "meta": 686,
-    "policies": 553,
-    "audit": 448,
+    "policies": 583,
+    "audit": 457,
     "guard": 717,
     "adapters/adk": 2525,
     "adapters/mcp": 479,
@@ -567,12 +567,12 @@ def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> 
             "| `meta` | `src/tiergate/meta/` | 687 | 700 |",
         ),
         (
-            "| `policies` | `src/tiergate/policies/` | 553 | 600 |",
-            "| `policies` | `src/tiergate/policies/` | 554 | 600 |",
+            "| `policies` | `src/tiergate/policies/` | 583 | 600 |",
+            "| `policies` | `src/tiergate/policies/` | 584 | 600 |",
         ),
         (
-            "| `audit` | `src/tiergate/audit/` | 448 | 460 |",
-            "| `audit` | `src/tiergate/audit/` | 449 | 460 |",
+            "| `audit` | `src/tiergate/audit/` | 457 | 460 |",
+            "| `audit` | `src/tiergate/audit/` | 458 | 460 |",
         ),
         (
             "| `guard` | `src/tiergate/guard/` | 717 | 740 |",

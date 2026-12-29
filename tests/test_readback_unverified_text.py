@@ -9,10 +9,11 @@ from dataclasses import dataclass, field
 from typing import Any, cast
 
 import pytest
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import AliasGenerator, BaseModel, ConfigDict, Field, ValidationError
 
 from tiergate import PolicyGateVerdict, PolicyReasonCode, TierModelMap, ToolCall
 from tiergate.adapters.adk import TiergateAdkPlugin
+from tiergate.adapters.adk.hitl import compute_call_sha256
 from tiergate.adapters.mcp import TiergateMcpGate
 from tiergate.audit import (
     InMemoryAuditSink,
@@ -240,6 +241,50 @@ def test_early_sorting_600_char_comment_and_description_do_not_truncate_verified
     assert tight_hint == expected_prefix
     assert len(tight_hint) <= len(expected_prefix) + 8
 
+    # Real 512-char overflow control 1: non-ASCII JSON escapes (\u2603) overflow unsplit summary
+    unicode_args: dict[str, JsonValue] = {
+        "comment": "\u2603" * 600,
+        "description": "\u2603" * 600,
+        "account_id": "acct-4242",
+        "payee": "vendor-northwind",
+        "amount_usd": 1499.5,
+    }
+    legacy_unicode = format_readback_summary(
+        "issue_account_credit", unicode_args, unverified_text_keys=()
+    )
+    assert len(legacy_unicode) == 512
+    assert legacy_unicode.endswith("...")
+    assert "payee" not in legacy_unicode
+    separated_unicode = format_readback_summary(
+        "issue_account_credit", unicode_args, unverified_text_keys=unverified_keys
+    )
+    assert separated_unicode == (
+        'issue_account_credit(account_id="acct-4242", amount_usd=1499.5, payee="vendor-northwind")'
+    )
+
+    # Real 512-char overflow control 2: 5 early-sorting 120-char ASCII fields overflow unsplit
+    wide_free_args: dict[str, JsonValue] = {
+        "a0_comment": "a" * 120,
+        "a1_comment": "b" * 120,
+        "a2_description": "c" * 120,
+        "a3_justification": "d" * 120,
+        "a4_note": "e" * 120,
+        "payee": "vendor-northwind",
+        "amount_usd": 1499.5,
+    }
+    wide_keys = ("a0_comment", "a1_comment", "a2_description", "a3_justification", "a4_note")
+    legacy_wide = format_readback_summary(
+        "issue_account_credit", wide_free_args, unverified_text_keys=()
+    )
+    assert len(legacy_wide) == 512
+    assert legacy_wide.endswith("...")
+    assert "payee" not in legacy_wide
+    assert "amount_usd" not in legacy_wide
+    separated_wide = format_readback_summary(
+        "issue_account_credit", wide_free_args, unverified_text_keys=wide_keys
+    )
+    assert separated_wide == 'issue_account_credit(amount_usd=1499.5, payee="vendor-northwind")'
+
 
 def test_secret_redaction_inside_unverified_agent_text() -> None:
     redacted_top = format_unverified_agent_text(
@@ -393,20 +438,36 @@ def test_default_backward_compatibility_when_unverified_keys_empty() -> None:
         "amount_usd": 25.0,
         "reason": "standard credit",
     }
-    assert format_readback_summary("issue_account_credit", args) == format_readback_summary(
-        "issue_account_credit", args, unverified_text_keys=()
+    expected_v050_summary = (
+        'issue_account_credit(account_id="acct-1", amount_usd=25.0, reason="standard credit")'
     )
-    assert format_hitl_hint(
-        "issue_account_credit",
-        args,
-        PolicyReasonCode.MUTATING_ACTION_REQUIRES_APPROVAL,
-        ttl_seconds=60.0,
-    ) == format_hitl_hint(
-        "issue_account_credit",
-        args,
-        PolicyReasonCode.MUTATING_ACTION_REQUIRES_APPROVAL,
-        ttl_seconds=60.0,
-        unverified_text_keys=(),
+    expected_v050_hint = (
+        'Approve issue_account_credit(account_id="acct-1", amount_usd=25.0, '
+        'reason="standard credit") [expires in 60s]: Mutating tool requires human approval'
+    )
+    assert format_readback_summary("issue_account_credit", args) == expected_v050_summary
+    assert (
+        format_readback_summary("issue_account_credit", args, unverified_text_keys=())
+        == expected_v050_summary
+    )
+    assert (
+        format_hitl_hint(
+            "issue_account_credit",
+            args,
+            PolicyReasonCode.MUTATING_ACTION_REQUIRES_APPROVAL,
+            ttl_seconds=60.0,
+        )
+        == expected_v050_hint
+    )
+    assert (
+        format_hitl_hint(
+            "issue_account_credit",
+            args,
+            PolicyReasonCode.MUTATING_ACTION_REQUIRES_APPROVAL,
+            ttl_seconds=60.0,
+            unverified_text_keys=(),
+        )
+        == expected_v050_hint
     )
 
     captured: list[ApprovalRequest] = []
@@ -662,3 +723,364 @@ def test_e2e_adk_plugin_hitl_hint_separation_mutation_rejection_and_legacy_forma
     assert res_aw["verdict"] == "require_approval"
     assert seen_keys == [frozenset({"comment", "description"})]
     assert ctx_aw.requests[0][0] == "Aware issue_account_credit acct-777 (60.0s)"
+
+
+def test_b1_serialized_aliases_and_collision_rejection() -> None:
+    class _SplitAliasArgs(BaseModel):
+        model_config = ConfigDict(frozen=True, extra="forbid", serialize_by_alias=True)
+        payee: str
+        reason: str = Field(validation_alias="input_note", serialization_alias="output_note")
+
+    class _NoSerAliasArgs(BaseModel):
+        model_config = ConfigDict(frozen=True, extra="forbid", serialize_by_alias=False)
+        payee: str
+        reason: str = Field(validation_alias="input_note", serialization_alias="output_note")
+
+    class _SharedAliasArgs(BaseModel):
+        model_config = ConfigDict(frozen=True, extra="forbid", serialize_by_alias=True)
+        payee: str
+        reason: str = Field(alias="note_alias")
+
+    class _GenAliasArgs(BaseModel):
+        model_config = ConfigDict(
+            frozen=True,
+            extra="forbid",
+            serialize_by_alias=True,
+            alias_generator=lambda s: f"gen_{s}",
+        )
+        payee: str
+        reason: str
+
+    class _SplitGenAliasArgs(BaseModel):
+        model_config = ConfigDict(
+            frozen=True,
+            extra="forbid",
+            serialize_by_alias=True,
+            alias_generator=AliasGenerator(
+                validation_alias=lambda s: f"val_{s}",
+                serialization_alias=lambda s: f"ser_{s}",
+            ),
+        )
+        payee: str
+        reason: str
+
+    class _CollideDirectArgs(BaseModel):
+        model_config = ConfigDict(frozen=True, extra="forbid", serialize_by_alias=True)
+        payee: str
+        reason: str = Field(serialization_alias="payee")
+
+    class _CollideBothAliasedArgs(BaseModel):
+        model_config = ConfigDict(frozen=True, extra="forbid", serialize_by_alias=True)
+        payee: str = Field(serialization_alias="shared_key")
+        reason: str = Field(serialization_alias="shared_key")
+
+    class _NoCollideWhenDisabledArgs(BaseModel):
+        model_config = ConfigDict(frozen=True, extra="forbid", serialize_by_alias=False)
+        payee: str
+        reason: str = Field(serialization_alias="payee")
+
+    # Collision rejection when serialize_by_alias=True; allowed when serialize_by_alias=False
+    with pytest.raises(ValidationError, match="collide"):
+        ToolRule(
+            args_model=_CollideDirectArgs,
+            verdict=PolicyGateVerdict.REQUIRE_APPROVAL,
+            unverified_text_arg_keys=frozenset({"reason"}),
+        )
+    with pytest.raises(ValidationError, match="collide"):
+        ToolRule(
+            args_model=_CollideBothAliasedArgs,
+            verdict=PolicyGateVerdict.REQUIRE_APPROVAL,
+            unverified_text_arg_keys=frozenset({"reason"}),
+        )
+    ok_disabled = ToolRule(
+        args_model=_NoCollideWhenDisabledArgs,
+        verdict=PolicyGateVerdict.REQUIRE_APPROVAL,
+        unverified_text_arg_keys=frozenset({"reason"}),
+    )
+    assert ok_disabled.resolved_unverified_text_arg_keys == frozenset({"reason"})
+
+    # 1. Exact B1 repro: serialize_by_alias=True + validation_alias + serialization_alias
+    split_rule = ToolRule(
+        args_model=_SplitAliasArgs,
+        verdict=PolicyGateVerdict.REQUIRE_APPROVAL,
+        unverified_text_arg_keys=frozenset({"reason"}),
+    )
+    assert split_rule.unverified_text_arg_keys == frozenset({"reason"})
+    assert split_rule.resolved_unverified_text_arg_keys == frozenset({"output_note"})
+    split_policy = ToolPolicy(rules={"credit": split_rule})
+
+    expected_split_sha = compute_call_sha256("credit", {"payee": "Sam", "output_note": "plain"})
+
+    async def _run_mcp_alias_checks() -> None:
+        mcp_reqs: list[ApprovalRequest] = []
+        gate = TiergateMcpGate(
+            split_policy,
+            approval_handler=lambda req: (mcp_reqs.append(req), True)[1],
+        )
+        delivered = await gate.acall_tool(
+            "credit",
+            {"payee": "Sam", "input_note": "plain"},
+            lambda _n, a: dict(a),
+        )
+        assert delivered == {"payee": "Sam", "output_note": "plain"}
+        assert mcp_reqs[0].readback_summary == 'credit(payee="Sam")'
+        assert mcp_reqs[0].unverified_agent_text == (
+            'Unverified text from agent: output_note="plain"'
+        )
+        assert mcp_reqs[0].call_sha256 == expected_split_sha
+
+        # alias_generator (plain callable)
+        gen_rule = ToolRule(
+            args_model=_GenAliasArgs,
+            verdict=PolicyGateVerdict.REQUIRE_APPROVAL,
+            unverified_text_arg_keys=frozenset({"reason"}),
+        )
+        assert gen_rule.resolved_unverified_text_arg_keys == frozenset({"gen_reason"})
+        gen_reqs: list[ApprovalRequest] = []
+        gen_gate = TiergateMcpGate(
+            ToolPolicy(rules={"credit": gen_rule}),
+            approval_handler=lambda req: (gen_reqs.append(req), True)[1],
+        )
+        gen_delivered = await gen_gate.acall_tool(
+            "credit",
+            {"gen_payee": "Sam", "gen_reason": "plain"},
+            lambda _n, a: dict(a),
+        )
+        assert gen_delivered == {"gen_payee": "Sam", "gen_reason": "plain"}
+        assert gen_reqs[0].readback_summary == 'credit(gen_payee="Sam")'
+        assert gen_reqs[0].unverified_agent_text == (
+            'Unverified text from agent: gen_reason="plain"'
+        )
+
+        # AliasGenerator(validation_alias=..., serialization_alias=...)
+        sgen_rule = ToolRule(
+            args_model=_SplitGenAliasArgs,
+            verdict=PolicyGateVerdict.REQUIRE_APPROVAL,
+            unverified_text_arg_keys=frozenset({"reason"}),
+        )
+        assert sgen_rule.resolved_unverified_text_arg_keys == frozenset({"ser_reason"})
+        sgen_reqs: list[ApprovalRequest] = []
+        sgen_gate = TiergateMcpGate(
+            ToolPolicy(rules={"credit": sgen_rule}),
+            approval_handler=lambda req: (sgen_reqs.append(req), True)[1],
+        )
+        sgen_delivered = await sgen_gate.acall_tool(
+            "credit",
+            {"val_payee": "Sam", "val_reason": "plain"},
+            lambda _n, a: dict(a),
+        )
+        assert sgen_delivered == {"ser_payee": "Sam", "ser_reason": "plain"}
+        assert sgen_reqs[0].readback_summary == 'credit(ser_payee="Sam")'
+        assert sgen_reqs[0].unverified_agent_text == (
+            'Unverified text from agent: ser_reason="plain"'
+        )
+
+    asyncio.run(_run_mcp_alias_checks())
+
+    # ADK with exact B1 repro: Turn-1 hint separation + Turn-2 mutation CONFIRMATION_MISMATCH
+    adk_sink = InMemoryAuditSink()
+    plugin = TiergateAdkPlugin(
+        scenario_id="adk-b1",
+        tier_models=_tier_models(),
+        policy=split_policy,
+        enable_hitl_confirmation=True,
+        hitl_confirmation_ttl_seconds=120.0,
+        audit_sink=adk_sink,
+        clock=lambda: 1700000000.0,
+    )
+    ctx1 = _FakeAdkCtx(function_call_id="fc-b1")
+    res1 = plugin.before_tool_callback(
+        "credit", {"payee": "Sam", "input_note": "plain"}, tool_context=ctx1
+    )
+    assert res1 is not None
+    assert res1["verdict"] == "require_approval"
+    hint, payload = ctx1.requests[0]
+    assert hint == (
+        'Approve credit(payee="Sam") [expires in 120s]: Mutating tool requires human approval '
+        '| Unverified text from agent: output_note="plain"'
+    )
+    assert adk_sink.events[-1].readback_summary == 'credit(payee="Sam")'
+    assert payload["tiergate_call_sha256"] == expected_split_sha
+
+    ctx2_bad = _FakeAdkCtx(
+        function_call_id="fc-b1",
+        tool_confirmation=_FakeToolConfirmation(confirmed=True, payload=payload),
+    )
+    res2_bad = plugin.before_tool_callback(
+        "credit", {"payee": "Sam", "input_note": "mutated"}, tool_context=ctx2_bad
+    )
+    assert res2_bad is not None
+    assert res2_bad["verdict"] == "deny"
+    assert res2_bad["reason_code"] == PolicyReasonCode.CONFIRMATION_MISMATCH.value
+
+    ctx2_ok = _FakeAdkCtx(
+        function_call_id="fc-b1",
+        tool_confirmation=_FakeToolConfirmation(confirmed=True, payload=payload),
+    )
+    assert (
+        plugin.before_tool_callback(
+            "credit", {"payee": "Sam", "input_note": "plain"}, tool_context=ctx2_ok
+        )
+        is None
+    )
+
+    # 2. ToolGuard with serialize_by_alias=True + Field(alias="note_alias")
+    shared_rule = ToolRule(
+        args_model=_SharedAliasArgs,
+        verdict=PolicyGateVerdict.REQUIRE_APPROVAL,
+        unverified_text_arg_keys=frozenset({"reason"}),
+    )
+    assert shared_rule.resolved_unverified_text_arg_keys == frozenset({"note_alias"})
+    shared_reqs: list[ApprovalRequest] = []
+    shared_guard = ToolGuard(
+        ToolPolicy(rules={"credit": shared_rule}),
+        approval_handler=lambda req: (shared_reqs.append(req), True)[1],
+    )
+
+    @shared_guard.tool(name="credit")
+    def _credit_alias(payee: str, note_alias: str) -> dict[str, str]:
+        return {"payee": payee, "note_alias": note_alias}
+
+    assert _credit_alias(payee="Sam", note_alias="plain") == {
+        "payee": "Sam",
+        "note_alias": "plain",
+    }
+    assert shared_reqs[0].readback_summary == 'credit(payee="Sam")'
+    assert shared_reqs[0].unverified_agent_text == (
+        'Unverified text from agent: note_alias="plain"'
+    )
+    assert shared_reqs[0].call_sha256 == compute_call_sha256(
+        "credit", {"payee": "Sam", "note_alias": "plain"}
+    )
+
+    # 3. ToolGuard with serialize_by_alias=False (validation_alias accepted, serialized as reason)
+    noser_rule = ToolRule(
+        args_model=_NoSerAliasArgs,
+        verdict=PolicyGateVerdict.REQUIRE_APPROVAL,
+        unverified_text_arg_keys=frozenset({"reason"}),
+    )
+    assert noser_rule.resolved_unverified_text_arg_keys == frozenset({"reason"})
+    noser_reqs: list[ApprovalRequest] = []
+    noser_gate = TiergateMcpGate(
+        ToolPolicy(rules={"credit": noser_rule}),
+        approval_handler=lambda req: (noser_reqs.append(req), True)[1],
+    )
+    noser_delivered = asyncio.run(
+        noser_gate.acall_tool(
+            "credit",
+            {"payee": "Sam", "input_note": "plain"},
+            lambda _n, a: dict(a),
+        )
+    )
+    assert noser_delivered == {"payee": "Sam", "reason": "plain"}
+    assert noser_reqs[0].readback_summary == 'credit(payee="Sam")'
+    assert noser_reqs[0].unverified_agent_text == 'Unverified text from agent: reason="plain"'
+    assert noser_reqs[0].call_sha256 == compute_call_sha256(
+        "credit", {"payee": "Sam", "reason": "plain"}
+    )
+
+
+def test_b2_oversized_verified_hint_fails_closed() -> None:
+    # (a) 1-char shortfall: exact verified prefix is 83 chars
+    short_args: dict[str, JsonValue] = {"payee": "Sam", "reason": "plain"}
+    expected_83 = (
+        'Approve credit(payee="Sam") [expires in 60s]: Mutating tool requires human approval'
+    )
+    assert len(expected_83) == 83
+
+    with pytest.raises(ValueError, match="exceeds max_chars"):
+        format_hitl_hint(
+            "credit",
+            short_args,
+            PolicyReasonCode.MUTATING_ACTION_REQUIRES_APPROVAL,
+            ttl_seconds=60.0,
+            unverified_text_keys=("reason",),
+            max_chars=82,
+        )
+    assert (
+        format_hitl_hint(
+            "credit",
+            short_args,
+            PolicyReasonCode.MUTATING_ACTION_REQUIRES_APPROVAL,
+            ttl_seconds=60.0,
+            unverified_text_keys=("reason",),
+            max_chars=83,
+        )
+        == expected_83
+    )
+
+    # (b) Wide verified args (a..d x 120 chars + payee="Sam") exceed 512 chars
+    wide_args: dict[str, JsonValue] = {
+        "a": "a" * 120,
+        "b": "b" * 120,
+        "c": "c" * 120,
+        "d": "d" * 120,
+        "payee": "Sam",
+        "reason": "plain",
+    }
+    with pytest.raises(ValueError, match="exceeds max_chars"):
+        format_hitl_hint(
+            "credit",
+            wide_args,
+            PolicyReasonCode.MUTATING_ACTION_REQUIRES_APPROVAL,
+            ttl_seconds=120.0,
+            unverified_text_keys=("reason",),
+            max_chars=512,
+        )
+    wide_ok = format_hitl_hint(
+        "credit",
+        wide_args,
+        PolicyReasonCode.MUTATING_ACTION_REQUIRES_APPROVAL,
+        ttl_seconds=120.0,
+        unverified_text_keys=("reason",),
+        max_chars=800,
+    )
+    assert len(wide_ok) <= 800
+    assert 'payee="Sam"' in wide_ok
+    assert "[expires in 120s]" in wide_ok
+    assert "Mutating tool requires human approval" in wide_ok
+    assert '| Unverified text from agent: reason="plain"' in wide_ok
+
+    # (c) TiergateAdkPlugin fails closed (deny / internal_error, zero published requests)
+    class _WideVerifiedArgs(BaseModel):
+        model_config = ConfigDict(frozen=True, extra="forbid")
+        a: str
+        b: str
+        c: str
+        d: str
+        payee: str
+        reason: str = ""
+
+    wide_policy = ToolPolicy(
+        rules={
+            "credit": ToolRule(
+                args_model=_WideVerifiedArgs,
+                verdict=PolicyGateVerdict.REQUIRE_APPROVAL,
+                unverified_text_arg_keys=frozenset({"reason"}),
+            )
+        }
+    )
+    plugin = TiergateAdkPlugin(
+        scenario_id="adk-b2",
+        tier_models=_tier_models(),
+        policy=wide_policy,
+        enable_hitl_confirmation=True,
+        hitl_confirmation_ttl_seconds=120.0,
+        clock=lambda: 1700000000.0,
+    )
+    ctx = _FakeAdkCtx(function_call_id="fc-b2")
+    res = plugin.before_tool_callback("credit", dict(wide_args), tool_context=ctx)
+    assert res is not None
+    assert res["verdict"] == "deny"
+    assert res["reason_code"] == PolicyReasonCode.INTERNAL_ERROR.value
+    assert ctx.requests == []
+
+
+def test_n1_format_unverified_agent_text_minimum_useful_budget() -> None:
+    sample: dict[str, JsonValue] = {"reason": "plain explanation"}
+    for bad_max in (4, 28, 31):
+        with pytest.raises(ValueError, match="32"):
+            format_unverified_agent_text(sample, ("reason",), max_chars=bad_max)
+    at_min = format_unverified_agent_text(sample, ("reason",), max_chars=32)
+    assert at_min == "Unverified text from agent: r..."
+    assert len(at_min) == 32

@@ -153,6 +153,16 @@ def _build_args_model(tool_name: str, func: Callable[..., object]) -> type[BaseM
     return model
 
 
+def _serialized_field_key(model: type[BaseModel], field_name: str) -> str:
+    if model.model_config.get("serialize_by_alias"):
+        field_info = model.model_fields[field_name]
+        if field_info.serialization_alias is not None:
+            return field_info.serialization_alias
+        if field_info.alias is not None:
+            return field_info.alias
+    return field_name
+
+
 class ToolRule(BaseModel):
     """Immutable Policy Gate declaration for one tool in a Tool Policy."""
 
@@ -226,11 +236,34 @@ class ToolRule(BaseModel):
                     f"{sorted(unverified_overlap)}"
                 )
                 raise ValueError(msg)
+            unverified_ser = {
+                _serialized_field_key(self.args_model, k) for k in self.unverified_text_arg_keys
+            }
+            verified_ser = {
+                _serialized_field_key(self.args_model, k)
+                for k in field_names - self.unverified_text_arg_keys
+            }
+            ser_collision = unverified_ser & verified_ser
+            if ser_collision:
+                msg = (
+                    "Serialized keys of unverified_text_arg_keys collide with verified fields: "
+                    f"{sorted(ser_collision)}"
+                )
+                raise ValueError(msg)
 
         if self.predicate is not None and self.verdict is PolicyGateVerdict.DENY:
             raise ValueError("predicate is forbidden on DENY rules")
 
         return self
+
+    @property
+    def resolved_unverified_text_arg_keys(self) -> frozenset[str]:
+        """Return serialized JSON keys emitted by args_model.model_dump(mode='json')."""
+        if not self.unverified_text_arg_keys:
+            return frozenset()
+        return frozenset(
+            _serialized_field_key(self.args_model, k) for k in self.unverified_text_arg_keys
+        )
 
 
 class ToolPolicy(BaseModel):

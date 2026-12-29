@@ -688,7 +688,7 @@ class TiergateAdkPlugin:
             else (hitl.validated_runbook_args(call) if call is not None else None)
         )
         rule = self._policy.rules.get(call.name) if (self._policy and call) else None
-        uk = rule.unverified_text_arg_keys if rule is not None else frozenset[str]()
+        uk = rule.resolved_unverified_text_arg_keys if rule is not None else frozenset[str]()
         c_sha = hitl.compute_call_sha256(call.name, vargs) if (call and vargs is not None) else None
         rb = (
             audit.format_readback_summary(call.name, vargs, unverified_text_keys=uk)

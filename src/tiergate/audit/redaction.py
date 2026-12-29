@@ -13,6 +13,7 @@ from tiergate.models import JsonValue, PolicyReasonCode
 
 MAX_JSON_DEPTH = 64
 _UNVERIFIED_PREFIX = "Unverified text from agent: "
+_MIN_UNVERIFIED_CHARS = len(_UNVERIFIED_PREFIX) + 4
 SENSITIVE_KEY_SUBSTRINGS: tuple[str, ...] = (
     "password",
     "secret",
@@ -149,8 +150,8 @@ def format_unverified_agent_text(
     max_chars: int = 512,
 ) -> str | None:
     """Format redacted unverified free-text args separately, or None when absent/blank."""
-    if max_chars < 4:
-        raise ValueError("max_chars must be at least 4")
+    if max_chars < _MIN_UNVERIFIED_CHARS:
+        raise ValueError(f"max_chars must be at least {_MIN_UNVERIFIED_CHARS}")
     keys, raw = _normalize_unverified_keys(unverified_text_keys), _as_mapping(validated_json_args)
     if not keys or not (selected := {k: v for k, v in raw.items() if k in keys}):
         return None
@@ -188,8 +189,16 @@ def format_hitl_hint(
     keys, raw = _normalize_unverified_keys(unverified_text_keys), _as_mapping(validated_json_args)
     v_args = {k: v for k, v in raw.items() if k not in keys} if keys else raw
     body = f"Approve {_format_sig(tool_name, v_args)}{_format_ttl_suffix(ttl_seconds)}"
-    verified = _truncate(f"{body}: {REASON_CODE_DEFAULT_DETAILS[reason_code]}", max_chars)
-    if not keys or (remaining := max_chars - len(verified) - 3) < len(_UNVERIFIED_PREFIX) + 4:
+    verified = f"{body}: {REASON_CODE_DEFAULT_DETAILS[reason_code]}"
+    if not keys:
+        return _truncate(verified, max_chars)
+    if max_chars < 4:
+        raise ValueError("max_chars must be at least 4")
+    if len(verified) > max_chars:
+        raise ValueError(
+            f"Verified HITL hint ({len(verified)} chars) exceeds max_chars ({max_chars})"
+        )
+    if (remaining := max_chars - len(verified) - 3) < _MIN_UNVERIFIED_CHARS:
         return verified
     unverified = format_unverified_agent_text(raw, keys, max_chars=remaining)
     return f"{verified} | {unverified}" if unverified is not None else verified
