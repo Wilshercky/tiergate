@@ -45,7 +45,7 @@ _WORKED_MODULE_LOCS: dict[str, int] = {
     "audit": 492,
     "guard": 777,
     "adapters/adk": 2525,
-    "adapters/mcp": 647,
+    "adapters/mcp": 648,
     "cli": 518,
     "proxy": 0,
 }
@@ -594,8 +594,8 @@ def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> 
             "| 2,526 | 2,530 |",
         ),
         (
-            "| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 647 | 650 |",
             "| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 648 | 650 |",
+            "| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 649 | 650 |",
         ),
         (
             "| `cli` | `src/tiergate/cli/` | 518 | 600 |",

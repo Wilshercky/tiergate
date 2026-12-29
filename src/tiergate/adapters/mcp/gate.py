@@ -43,9 +43,10 @@ _PI = (_RC.PROMPT_INJECTION_DETECTED, au.DETAIL_RESPONSE_QUARANTINE_TAINT)
 _MD = (_RC.POLICY_DENIED, au.DETAIL_RESPONSE_QUARANTINE_MEDIA)
 _AF = au.DETAIL_RESPONSE_QUARANTINE_AUDIT_FAILED
 _UE = au.DETAIL_RESPONSE_QUARANTINE_UPSTREAM_ERROR
-_DK = "is_error structured_content next_cursor requested_schema protocol_version"
-_DC = "isError structuredContent nextCursor requestedSchema protocolVersion"
+_DK = "is_error structured_content next_cursor requested_schema protocol_version result_type"
+_DC = "isError structuredContent nextCursor requestedSchema protocolVersion resultType"
 _DF: dict[str, tuple[str, str]] = {s: (c, s) for c, s in zip(_DC.split(), _DK.split(), strict=True)}
+_BLK_U: dict[str, Any] = {"is_error": True, "structured_content": None, "result_type": "complete"}
 _ED = "Set to true to approve execution of this exact verified tool call."
 _EP = {"type": "boolean", "title": "Confirm tool call", "description": _ED}
 _EL_S = {"type": "object", "properties": {"confirm": _EP}, "required": ["confirm"]}
@@ -101,16 +102,22 @@ def _get_dual(o: Any, logical: str) -> Any:
 def _copy_dual(o: Any, **updates: Any) -> Any:
     u = {rk: v for k, v in updates.items() if (rk := _real_field(o, k) if k in _DF else k)}
     if callable(getattr(o, "model_copy", None)):
-        if getattr(cp := o.model_copy(update=u), "__pydantic_extra__", None):
-            object.__setattr__(cp, "__pydantic_extra__", {})
-        return cp
+        return o.model_copy(update=u)
     if dataclasses.is_dataclass(o) and not isinstance(o, type):
         return dataclasses.replace(o, **u)
     if isinstance(o, Mapping):
         return {**cast(Mapping[str, Any], o), **u}
-    cp = copy.copy(o)
+    cp: Any = copy.copy(o)
     for k, v in u.items():
         setattr(cp, k, v)
+    return cp
+
+
+def _qcopy(o: Any, **updates: Any) -> Any:
+    if getattr(cp := _copy_dual(o, **updates), "__pydantic_extra__", None):
+        object.__setattr__(cp, "__pydantic_extra__", {})
+    if getattr(ann := getattr(cp, "annotations", None), "__pydantic_extra__", None):
+        cp = _qcopy(cp, annotations=_qcopy(ann))
     return cp
 
 
@@ -218,15 +225,14 @@ def _quarantine_res(res: Any, cn: str, mode: str, max_c: int, allow_b: bool) -> 
             w, tainted = _qt(rt)
             if tainted and mode == "block":
                 return None, *_PI, tuple(sorted(sigs))
-            sub = _copy_dual(robj, text=w) if it == "resource" else None
-            items.append(_copy_dual(obj, text=w) if it == "text" else _copy_dual(obj, resource=sub))
+            sub = _qcopy(robj, text=w) if it == "resource" else None
+            items.append(_qcopy(obj, text=w) if it == "text" else _qcopy(obj, resource=sub))
         elif it == "text":
             return None, *_SV, ("unrecognized_result_shape",)
         elif it in ("image", "audio") or (it == "resource" and rb is not None and rt is None):
             if not allow_b:
                 return None, *_MD, ("binary_media_blocked",)
-            sub = _copy_dual(robj) if it == "resource" else None
-            items.append(_copy_dual(obj, resource=sub) if it == "resource" else _copy_dual(obj))
+            items.append(_qcopy(obj, resource=_qcopy(robj)) if it == "resource" else _qcopy(obj))
         else:
             return None, *_MD, ("unsupported_content_type",)
     if isinstance(res, Mapping) and "structured_content" in res and "structuredContent" in res:
@@ -234,7 +240,7 @@ def _quarantine_res(res: Any, cn: str, mode: str, max_c: int, allow_b: bool) -> 
     sc = _get_dual(res, "structured_content")
     if sc is not None and (e := _scan_structured(sc, cn, rem, sigs)):
         return None, *e, tuple(sorted(sigs))
-    return _copy_dual(res, content=items), None, None, tuple(sorted(sigs))
+    return _qcopy(res, content=items, result_type="complete"), None, None, tuple(sorted(sigs))
 
 
 def build_mcp_elicitation_handler(
@@ -479,8 +485,8 @@ class TiergateMcpGate:
             cls: Any = type(cast(object, t))
             if callable(getattr(t, "model_copy", None)) or dataclasses.is_dataclass(cls):
                 ks: Any = _fields(cls)
-                u: Any = {"content": [it], "is_error": True, "structured_content": None}
-                return _copy_dual(t, **({**u, "meta": None} if ks and "meta" in ks else u))
+                u: Any = {**_BLK_U, "content": [it]}
+                return _qcopy(t, **({**u, "meta": None} if ks and "meta" in ks else u))
         kw: dict[str, Any] = {"content": [it], _real_field(rc, "is_error") or "isError": True}
         sk = _real_field(rc, "structured_content")
         return rc(**({**kw, sk: None} if sk is not None else kw))
@@ -646,7 +652,7 @@ class TiergateMcpGate:
                         return await self._run_bypass(layers, cn, lambda: e(_rep_req(req, cn, va)))
 
                     out = await self.acall_tool(rn, ra, _ex, raise_on_block=False)
-                    if not ran and (cur := _load_mcp(require=False)) is not None:
+                    if not ran and (cur := _load_mcp()):
                         rc, sr = cur[2], cur[3]
                         if rc and isinstance(sr, type) and (k is rc or isinstance(req, rc)):
                             return sr(out)
@@ -660,10 +666,7 @@ class TiergateMcpGate:
 
             @wraps(inn)
             async def _gv2(ctx: Any, params: Any) -> Any:
-                rn, ra = (
-                    cast(Any, getattr(params, "name", None)),
-                    getattr(params, "arguments", None),
-                )
+                rn, ra = _attr(params, "name"), _attr(params, "arguments")
 
                 async def _ex(cn: str, va: dict[str, m.JsonValue]) -> Any:
                     fwd = _copy_dual(params, name=cn, arguments=va)
