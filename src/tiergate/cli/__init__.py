@@ -5,13 +5,14 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import re
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
-from typing import Literal, cast
+from typing import Literal, NoReturn, cast
 
 from tiergate.guard import _eval_call, load_tool_policy  # pyright: ignore[reportPrivateUsage]
 from tiergate.guard.loader import MAX_POLICY_DOC_BYTES, is_clean_str
@@ -48,8 +49,60 @@ class McpProxyConfig:
     scenario_id: str = _DEFAULT_SCENARIO_ID
 
 
+class CliUsageError(ValueError):
+    """Raised when CLI arguments fail stdlib argparse validation."""
+
+
+class _StreamWriteError(OSError):
+    """Raised when writing to stdout or stderr fails."""
+
+
+class _TiergateArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser subclass raising CliUsageError instead of writing directly and exiting."""
+
+    def error(self, message: str) -> NoReturn:
+        if message.startswith("unrecognized arguments:"):
+            raise CliUsageError("unrecognized arguments (check quoting and flag names)")
+        raise CliUsageError(message)
+
+
+def _write_line(text: str, *, err: bool = False) -> None:
+    stream = sys.stderr if err else sys.stdout
+    if stream is None:
+        raise _StreamWriteError("Output stream is unavailable")
+    try:
+        print(text, file=stream)
+    except OSError as exc:
+        raise _StreamWriteError(str(exc)) from exc
+
+
 def _print_json(payload: dict[str, JsonValue]) -> None:
-    print(canonical_json_dumps(payload))
+    _write_line(canonical_json_dumps(payload))
+
+
+def _format_error(exc: Exception) -> str:
+    errors_fn = getattr(exc, "errors", None)
+    if callable(errors_fn):
+        try:
+            raw_errors = errors_fn(include_input=False, include_url=False)
+        except TypeError:
+            raw_errors = None
+        if isinstance(raw_errors, list):
+            parts: list[str] = []
+            for item in cast(list[object], raw_errors):
+                if isinstance(item, dict):
+                    err_map = cast(dict[str, object], item)
+                    loc = err_map.get("loc", ())
+                    loc_str = (
+                        ".".join(str(p) for p in cast(tuple[object, ...], loc))
+                        if isinstance(loc, (tuple, list))
+                        else ""
+                    )
+                    msg = str(err_map.get("msg", "validation error"))
+                    parts.append(f"{loc_str}: {msg}" if loc_str else msg)
+            if parts:
+                return "; ".join(parts)
+    return str(exc)
 
 
 def _emit_error(
@@ -59,10 +112,11 @@ def _emit_error(
     command: str | None = None,
     policy_path: str | None = None,
 ) -> int:
+    msg = _format_error(exc)
     if as_json:
         payload: dict[str, JsonValue] = {
             "error_type": type(exc).__name__,
-            "error": str(exc),
+            "error": msg,
         }
         if command == "validate":
             payload["valid"] = False
@@ -70,7 +124,7 @@ def _emit_error(
                 payload["policy_path"] = policy_path
         _print_json(payload)
     else:
-        print(f"tiergate: error ({type(exc).__name__}): {exc}", file=sys.stderr)
+        _write_line(f"tiergate: error ({type(exc).__name__}): {msg}", err=True)
     return 2
 
 
@@ -110,6 +164,8 @@ def _load_simulate_args(raw_args: str | None, args_file: str | None) -> dict[str
     if args_file is None:
         return {}
     if args_file == "-":
+        if sys.stdin is None or sys.stdin.closed:
+            raise ValueError("--args-file - requires an open stdin stream")
         buf = getattr(sys.stdin, "buffer", None)
         if buf is not None:
             raw_bytes = cast(bytes, buf.read(MAX_POLICY_DOC_BYTES + 1))
@@ -126,13 +182,20 @@ def _validate_env_allowlist(raw_values: Sequence[str] | None) -> tuple[str, ...]
         return ()
     keys: list[str] = []
     seen: set[str] = set()
+    pos = 0
     for entry in raw_values:
-        parts = entry.split(",")
-        if not parts:
-            raise ValueError("--env-allowlist must not be empty")
-        for key in parts:
+        for key in entry.split(","):
+            pos += 1
             if not _ENV_KEY_RE.fullmatch(key):
-                raise ValueError(f"Invalid environment variable name in --env-allowlist: {key!r}")
+                if "=" in key:
+                    prefix = key.split("=", 1)[0][:32]
+                    raise ValueError(
+                        f"Invalid environment variable name at --env-allowlist position {pos} "
+                        f"({prefix!r}=...; expected key name without '=value')"
+                    )
+                raise ValueError(
+                    f"Invalid environment variable name at --env-allowlist position {pos}"
+                )
             if key not in seen:
                 seen.add(key)
                 keys.append(key)
@@ -250,7 +313,7 @@ def _run_validate(args: argparse.Namespace) -> int:
             }
         )
     else:
-        print(
+        _write_line(
             f"Valid Policy Document: {policy_path} "
             f"(schema_version=1, tools={len(policy.rules)}: "
             f"allow={counts['allow']}, "
@@ -281,13 +344,13 @@ def _run_simulate(args: argparse.Namespace) -> int:
     if args.as_json:
         _print_json(payload)
     else:
-        print(f"tool_name: {dec.tool_name}")
-        print(f"verdict: {dec.verdict.value}")
-        print(f"reason_code: {dec.reason_code.value}")
-        print(f"detail: {dec.detail}")
-        print(f"readback_summary: {rb if rb is not None else 'none'}")
-        print(f"unverified_agent_text: {ut if ut is not None else 'none'}")
-        print(f"call_sha256: {sha if sha is not None else 'none'}")
+        _write_line(f"tool_name: {dec.tool_name}")
+        _write_line(f"verdict: {dec.verdict.value}")
+        _write_line(f"reason_code: {dec.reason_code.value}")
+        _write_line(f"detail: {dec.detail}")
+        _write_line(f"readback_summary: {rb if rb is not None else 'none'}")
+        _write_line(f"unverified_agent_text: {ut if ut is not None else 'none'}")
+        _write_line(f"call_sha256: {sha if sha is not None else 'none'}")
     if dec.verdict is PolicyGateVerdict.ALLOW:
         return 0
     if dec.verdict is PolicyGateVerdict.REQUIRE_APPROVAL:
@@ -297,7 +360,7 @@ def _run_simulate(args: argparse.Namespace) -> int:
 
 def _dispatch_mcp_proxy(config: McpProxyConfig, policy: ToolPolicy) -> int:
     _ = (config, policy)
-    print(f"tiergate: {_M25_UNAVAILABLE_MSG}", file=sys.stderr)
+    _write_line(f"tiergate: {_M25_UNAVAILABLE_MSG}", err=True)
     return 2
 
 
@@ -314,13 +377,18 @@ def _run_mcp_proxy(
 
 def build_parser() -> argparse.ArgumentParser:
     """Construct the stdlib argparse parser for the tiergate Policy CLI."""
-    parser = argparse.ArgumentParser(
+    parser = _TiergateArgumentParser(
         prog="tiergate",
         description="TierGate Policy CLI: validate policies, simulate decisions, and run proxy.",
+        allow_abbrev=False,
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    p_val = subparsers.add_parser("validate", help="Validate a schema_version: 1 Policy Document.")
+    p_val = subparsers.add_parser(
+        "validate",
+        help="Validate a schema_version: 1 Policy Document.",
+        allow_abbrev=False,
+    )
     p_val.add_argument("--policy", required=True, help="Path to JSON or YAML Policy Document.")
     p_val.add_argument(
         "--json",
@@ -330,7 +398,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     p_sim = subparsers.add_parser(
-        "simulate", help="Simulate one tool call offline without executing any tool."
+        "simulate",
+        help="Simulate one tool call offline without executing any tool.",
+        allow_abbrev=False,
     )
     p_sim.add_argument("--policy", required=True, help="Path to JSON or YAML Policy Document.")
     p_sim.add_argument("--tool", required=True, help="Candidate tool name.")
@@ -351,6 +421,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_proxy = subparsers.add_parser(
         "mcp-proxy",
         help="Wrap a local stdio MCP server command behind TierGate Policy Gate.",
+        allow_abbrev=False,
     )
     p_proxy.add_argument("--policy", required=True, help="Path to JSON or YAML Policy Document.")
     p_proxy.add_argument("--audit-jsonl", default=None, help="Optional 0o600 JSONL audit file.")
@@ -431,8 +502,24 @@ def _split_mcp_proxy_argv(raw_argv: Sequence[str]) -> tuple[list[str], bool, tup
     return argv_list, False, ()
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """Console script entrypoint for the tiergate Policy CLI."""
+def _redirect_stream_to_devnull(stream: object) -> None:
+    fileno = getattr(stream, "fileno", None)
+    if not callable(fileno):
+        return
+    try:
+        fd: object = fileno()
+        if not isinstance(fd, int) or isinstance(fd, bool) or fd < 0:
+            return
+        devnull_fd = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(devnull_fd, fd)
+        finally:
+            os.close(devnull_fd)
+    except (OSError, ValueError):
+        return
+
+
+def _main(argv: Sequence[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     parsed_args: argparse.Namespace | None = None
     try:
@@ -446,6 +533,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if parsed_args.command == "mcp-proxy":
             return _run_mcp_proxy(parsed_args, has_sep=has_sep, upstream_argv=upstream_argv)
         raise ValueError(f"Unsupported command: {parsed_args.command!r}")
+    except (_StreamWriteError, BrokenPipeError):
+        raise
     except SystemExit as exc:
         return 0 if exc.code in (None, 0) else 2
     except Exception as exc:
@@ -467,4 +556,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _emit_error(exc, as_json=as_json, command=command, policy_path=policy_path)
 
 
-__all__ = ["McpProxyConfig", "build_parser", "main"]
+def main(argv: Sequence[str] | None = None) -> int:
+    """Console script entrypoint for the tiergate Policy CLI."""
+    try:
+        rc = _main(argv)
+        for stream in (sys.stdout, sys.stderr):
+            if stream is not None:
+                stream.flush()
+        return rc
+    except OSError:
+        for stream in (sys.stdout, sys.stderr):
+            if stream is not None:
+                try:
+                    stream.flush()
+                except OSError:
+                    _redirect_stream_to_devnull(stream)
+        return 2
+
+
+__all__ = ["CliUsageError", "McpProxyConfig", "build_parser", "main"]

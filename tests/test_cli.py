@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -711,3 +712,154 @@ def test_cli_subprocess_exit_codes_0_2_3_4(tmp_path: Path) -> None:
     assert r2.returncode == 2
     assert r2.stdout == ""
     assert "M25" in r2.stderr
+
+
+@pytest.mark.parametrize("unbuffered", [True, False])
+@pytest.mark.parametrize(
+    ("broken_stream", "cli_args"),
+    [
+        ("stdout", ["validate", "--policy", "{policy}", "--json"]),
+        ("stdout", ["validate", "--policy", "{policy}"]),
+        (
+            "stdout",
+            ["simulate", "--policy", "{policy}", "--tool", "drop_database", "--json"],
+        ),
+        ("stdout", ["simulate", "--policy", "{policy}", "--tool", "drop_database"]),
+        ("stderr", ["validate", "--policy", "{missing}"]),
+        ("stderr", ["mcp-proxy", "--policy", "{policy}", "--", "uvx", "srv"]),
+    ],
+)
+def test_broken_pipe_exits_2_never_1_or_120(
+    tmp_path: Path,
+    unbuffered: bool,
+    broken_stream: str,
+    cli_args: list[str],
+) -> None:
+    policy_path = _write_policy(tmp_path, _SAMPLE_POLICY)
+    missing_path = tmp_path / "missing.json"
+    rendered = [arg.format(policy=str(policy_path), missing=str(missing_path)) for arg in cli_args]
+    env = dict(os.environ)
+    if unbuffered:
+        env["PYTHONUNBUFFERED"] = "1"
+    else:
+        env.pop("PYTHONUNBUFFERED", None)
+
+    r_fd, w_fd = os.pipe()
+    os.close(r_fd)
+    try:
+        if broken_stream == "stdout":
+            proc = subprocess.run(  # noqa: S603
+                [sys.executable, "-m", "tiergate.cli", *rendered],
+                stdout=w_fd,
+                stderr=subprocess.PIPE,
+                env=env,
+                text=True,
+                check=False,
+            )
+            assert "Traceback" not in proc.stderr
+        else:
+            proc = subprocess.run(  # noqa: S603
+                [sys.executable, "-m", "tiergate.cli", *rendered],
+                stdout=subprocess.PIPE,
+                stderr=w_fd,
+                env=env,
+                text=True,
+                check=False,
+            )
+            assert "Traceback" not in proc.stdout
+    finally:
+        os.close(w_fd)
+    assert proc.returncode == 2
+
+
+def test_cli_usage_errors_json_no_abbrev_redaction_and_closed_stdin(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    policy_path = _write_policy(tmp_path, _SAMPLE_POLICY)
+
+    # N4: Usage errors obey --json and exit 2
+    rc_usage_json = main(["validate", "--json"])
+    out_usage_json = capsys.readouterr()
+    assert rc_usage_json == 2
+    assert out_usage_json.err == ""
+    usage_payload = json.loads(out_usage_json.out)
+    assert usage_payload["valid"] is False
+    assert usage_payload["error_type"] == "CliUsageError"
+    assert "--policy" in usage_payload["error"]
+
+    # N6: Flag abbreviations are rejected with exit 2
+    for abbrev_argv in (
+        ["validate", "--pol", str(policy_path)],
+        ["validate", "--policy", str(policy_path), "--js"],
+        ["mcp-proxy", "--policy", str(policy_path), "--scrub", "--", "uvx", "srv"],
+        [
+            "mcp-proxy",
+            "--policy",
+            str(policy_path),
+            "--scrub-env",
+            "--env",
+            "FOO",
+            "--",
+            "uvx",
+            "srv",
+        ],
+    ):
+        rc_abbr = main(abbrev_argv)
+        out_abbr = capsys.readouterr()
+        assert rc_abbr == 2
+        assert out_abbr.out == ""
+
+    # N5: --env-allowlist KEY=SECRET never echoes secret value after '='
+    demo_env_val = "sk-DEMO-ENV-VALUE-999"
+    rc_env = main(
+        [
+            "mcp-proxy",
+            "--policy",
+            str(policy_path),
+            "--scrub-env",
+            "--env-allowlist",
+            f"API_KEY={demo_env_val}",
+            "--",
+            "uvx",
+            "srv",
+        ]
+    )
+    out_env = capsys.readouterr()
+    assert rc_env == 2
+    assert demo_env_val not in out_env.err
+    assert "API_KEY" in out_env.err
+
+    # N5: Pydantic validation error hides input_value and pydantic URLs
+    demo_bad_val = "sk-DEMO-POLICY-INPUT-888"
+    bad_policy = tmp_path / "bad_policy.json"
+    bad_policy.write_text(
+        json.dumps({"schema_version": 1, "rules": {"t": {"verdict": demo_bad_val, "args": {}}}}),
+        encoding="utf-8",
+    )
+    rc_pyd = main(["validate", "--policy", str(bad_policy), "--json"])
+    out_pyd = capsys.readouterr()
+    assert rc_pyd == 2
+    pyd_payload = json.loads(out_pyd.out)
+    assert demo_bad_val not in pyd_payload["error"]
+    assert "input_value=" not in pyd_payload["error"]
+    assert "errors.pydantic.dev" not in pyd_payload["error"]
+
+    # N9: Closed or None stdin gives clear exit 2 message
+    monkeypatch.setattr(sys, "stdin", None)
+    rc_none_stdin = main(
+        [
+            "simulate",
+            "--policy",
+            str(policy_path),
+            "--tool",
+            "lookup_order",
+            "--args-file",
+            "-",
+        ]
+    )
+    out_none_stdin = capsys.readouterr()
+    assert rc_none_stdin == 2
+    assert "NoneType" not in out_none_stdin.err
+    assert "stdin" in out_none_stdin.err.lower()

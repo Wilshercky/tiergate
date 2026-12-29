@@ -1554,14 +1554,14 @@ def test_allows_valid_cli_imports_and_lazy_proxy_inside_mcp_proxy_dispatch(
         "from . import helper\n\n"
         "def _dispatch_mcp_proxy() -> object:\n"
         "    from tiergate.proxy import run_stdio_proxy\n"
-        "    return run_stdio_proxy\n\n"
-        "async def _run_mcp_proxy_async() -> object:\n"
-        '    return importlib.import_module("tiergate.proxy.runner")\n',
+        "    return run_stdio_proxy\n",
     )
     _write(
         tmp_path,
         "src/tiergate/cli/helper.py",
-        "VALUE = 1\n",
+        "import importlib\n\n"
+        "async def _dispatch_mcp_proxy() -> object:\n"
+        '    return importlib.import_module("tiergate.proxy.runner")\n',
     )
 
     result = _run_guard(tmp_path)
@@ -1625,6 +1625,40 @@ def test_allows_valid_cli_imports_and_lazy_proxy_inside_mcp_proxy_dispatch(
             "def _dispatch_mcp_proxy() -> int:\n"
             "    return 1\n"
         ),
+        (
+            "def not_mcp_proxy_validate() -> object:\n"
+            "    from tiergate.proxy import run_stdio_proxy\n"
+            "    return run_stdio_proxy\n"
+        ),
+        (
+            "def _build_mcp_proxy_config() -> object:\n"
+            "    import tiergate.proxy\n"
+            "    return tiergate.proxy\n"
+        ),
+        (
+            "import importlib\n\n"
+            "def f() -> object:\n"
+            '    return importlib.import_module("..context", package=__package__)\n'
+        ),
+        (
+            "import importlib\n\n"
+            "def f() -> object:\n"
+            '    return importlib.import_module("..adapters.mcp", __package__)\n'
+        ),
+        ('import importlib\n\ndef f() -> object:\n    return importlib.__import__("yaml")\n'),
+        ('def f() -> object:\n    return __import__("tiergate", fromlist=["adapters"])\n'),
+        ('def f() -> object:\n    return __import__("tiergate", fromlist=["proxy"])\n'),
+        (
+            "import importlib\n\n"
+            "def f(name: str) -> object:\n"
+            "    return importlib.import_module(name)\n"
+        ),
+        (
+            "import importlib\n\n"
+            "def f() -> object:\n"
+            "    loader = importlib.import_module\n"
+            '    return loader("yaml")\n'
+        ),
     ],
 )
 def test_rejects_forbidden_cli_imports(tmp_path: Path, snippet: str) -> None:
@@ -1685,6 +1719,8 @@ def test_allows_lazy_function_scoped_mcp_imports_inside_proxy(tmp_path: Path) ->
             "    return 1\n"
         ),
         ('import importlib\n\nMODS = [importlib.import_module("mcp.types") for _ in (1,)]\n'),
+        ('import importlib\n\nMOD = importlib.__import__("mcp")\n'),
+        ('import importlib\n\nMOD = importlib.__import__("mcp.types")\n'),
     ],
 )
 def test_rejects_eager_mcp_imports_inside_proxy(tmp_path: Path, snippet: str) -> None:
@@ -1694,6 +1730,58 @@ def test_rejects_eager_mcp_imports_inside_proxy(tmp_path: Path, snippet: str) ->
     assert result.returncode != 0
     assert "src/tiergate/proxy/runner.py:" in result.stderr
     assert "[proxy-isolation]" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        'import importlib\n\nMOD = importlib.import_module("google.adk")\n',
+        (
+            "import importlib\n\n"
+            "def f() -> object:\n"
+            '    return importlib.import_module("google.adk.agents")\n'
+        ),
+        'def f() -> object:\n    return __import__("google.adk")\n',
+        (
+            "import importlib\n\n"
+            "def f() -> object:\n"
+            '    return importlib.import_module(".adk", "google")\n'
+        ),
+        ('import importlib\n\ndef f() -> object:\n    return importlib.__import__("google.adk")\n'),
+        'def f() -> object:\n    return __import__("google", fromlist=["adk"])\n',
+        "import tiergate.adapters.adk\n",
+        "from tiergate.adapters.adk import TiergateAdkPlugin\n",
+        "from tiergate.adapters import adk\n",
+        "from ..adapters.adk import TiergateAdkPlugin\n",
+        "from ..adapters import adk\n",
+        (
+            "import importlib\n\n"
+            "def f() -> object:\n"
+            '    return importlib.import_module("tiergate.adapters.adk")\n'
+        ),
+        (
+            "import importlib\n\n"
+            "def f() -> object:\n"
+            '    return importlib.import_module(".adk", "tiergate.adapters")\n'
+        ),
+        (
+            "import importlib\n\n"
+            "def f() -> object:\n"
+            '    return importlib.__import__("tiergate.adapters.adk")\n'
+        ),
+    ],
+)
+def test_rejects_dynamic_adk_and_tiergate_adk_imports_inside_proxy(
+    tmp_path: Path, snippet: str
+) -> None:
+    _write(tmp_path, "src/tiergate/proxy/runner.py", snippet)
+
+    result = _run_guard(tmp_path)
+    assert result.returncode != 0
+    assert "src/tiergate/proxy/runner.py:" in result.stderr
+    assert "[proxy-isolation]" in result.stderr
+    assert "[adk-isolation]" not in result.stderr
+    assert "[unbucketed-module]" not in result.stderr
 
 
 @pytest.mark.parametrize(

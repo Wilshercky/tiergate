@@ -40,7 +40,12 @@ def _dec(n: str, v: m.PolicyGateVerdict, rc: m.PolicyReasonCode) -> m.PolicyGate
     return m.PolicyGateDecision(tool_name=n, verdict=v, reason_code=rc, detail=_D[rc])
 
 
-def _derr(n: str, rc: m.PolicyReasonCode, rb: Any = None, sha: Any = None, ut: Any = None) -> Any:
+type _OptStr = str | None
+
+
+def _derr(
+    n: str, rc: m.PolicyReasonCode, *, rb: _OptStr = None, ut: _OptStr = None, sha: _OptStr = None
+) -> ToolPolicyDeniedError:
     return ToolPolicyDeniedError(
         _dec(n, _V.DENY, rc), readback_summary=rb, unverified_agent_text=ut, call_sha256=sha
     )
@@ -349,18 +354,18 @@ class ToolGuard:
         out_v = bind_callable_args(sig, va, rule, rk) if (sig and va is not None) else va
         if dec.verdict is _V.ALLOW:
             if out_v is None or not self._emit(s, pg, n, _V.ALLOW, dec.reason_code, m4):
-                raise _derr(n, _RC.INTERNAL_ERROR, rb, sha, ut)
+                raise _derr(n, _RC.INTERNAL_ERROR, rb=rb, ut=ut, sha=sha)
             return n, out_v
         req(not (sy and _is_async(self._handler)), "Async approval_handler", TypeError)
         clk = self._now(self._ttl_us)
         if clk is None and (self._ttl_us or self._fc):
             self._emit(s, pg, n, _V.DENY, _RC.INTERNAL_ERROR, m4)
-            raise _derr(n, _RC.INTERNAL_ERROR, rb, sha, ut)
+            raise _derr(n, _RC.INTERNAL_ERROR, rb=rb, ut=ut, sha=sha)
         iu_i, iu_s, eu_i, eu_s = (0, au.FALLBACK_TIMESTAMP_UTC, None, None) if clk is None else clk
         hm, rv = (sha, rb, iu_s, eu_s), (n, rb, ut, sha, iu_s, eu_s, dec.reason_code, s.iid)
         rq = ApprovalRequest.model_validate(dict(zip(_RK, rv, strict=True)))
         if not self._emit(s, _AK.HITL_REQUESTED, n, _V.REQUIRE_APPROVAL, dec.reason_code, hm):
-            raise _derr(n, _RC.INTERNAL_ERROR, rb, sha, ut)
+            raise _derr(n, _RC.INTERNAL_ERROR, rb=rb, ut=ut, sha=sha)
         return n, out_v, rb, sha, self._handler, rq, iu_i, eu_i, hm
 
     def _finish(self, s: _S, ctx: Any, val: Any, fail: bool) -> Any:
@@ -379,9 +384,8 @@ class ToolGuard:
         det = au.DETAIL_HITL_VERIFIED if rv is _V.ALLOW else None
         if self._emit(s, _AK.HITL_RESOLVED, n, rv, rc, hm, det) and rv is _V.ALLOW:
             return n, out_v
-        raise _derr(
-            n, _RC.INTERNAL_ERROR if rv is _V.ALLOW else rc, rb, sha, rq.unverified_agent_text
-        )
+        err_rc = _RC.INTERNAL_ERROR if rv is _V.ALLOW else rc
+        raise _derr(n, err_rc, rb=rb, ut=rq.unverified_agent_text, sha=sha)
 
     def _gate_sync(
         self, tn: Any, raw: Any, bf: bool = False, nae: bool = False, sig: Any = None
