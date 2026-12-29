@@ -8,6 +8,7 @@ from collections.abc import Callable, Mapping, Sequence
 from types import MappingProxyType
 from typing import Any, Self, cast, get_type_hints
 
+import pydantic
 from pydantic import BaseModel, ConfigDict, create_model, field_validator, model_validator
 
 from tiergate.models import FrozenJsonObject, JsonValue, PolicyGateDecision, PolicyGateVerdict
@@ -163,6 +164,23 @@ def _serialized_field_key(model: type[BaseModel], field_name: str) -> str:
     return field_name
 
 
+def serialized_field_candidates(model: type[BaseModel]) -> dict[str, tuple[str, ...]]:
+    """Map each serialized JSON key to unique candidate Python parameter names."""
+    out: dict[str, tuple[str, ...]] = {}
+    for fname, fi in model.model_fields.items():
+        skey = _serialized_field_key(model, fname)
+        if skey in out:
+            raise ValueError(f"Serialized key collision on {model.__name__}: {skey!r}")
+        va, ac = fi.validation_alias, pydantic.AliasChoices
+        bad = va is not None and not isinstance(va, (str, ac))
+        ex = (va,) if isinstance(va, str) else (va.choices if isinstance(va, ac) else ())
+        if bad or any(not isinstance(c, str) for c in ex):
+            raise ValueError(f"Unsupported validation_alias on {model.__name__}.{fname}")
+        al = (fi.alias,) if fi.alias is not None else ()
+        out[skey] = tuple(dict.fromkeys((skey, fname, *al, *cast(tuple[str, ...], ex))))
+    return out
+
+
 class ToolRule(BaseModel):
     """Immutable Policy Gate declaration for one tool in a Tool Policy."""
 
@@ -222,34 +240,25 @@ class ToolRule(BaseModel):
                 raise ValueError(msg)
 
         if self.unverified_text_arg_keys:
-            unknown_unverified = self.unverified_text_arg_keys - field_names
-            if unknown_unverified:
-                msg = (
-                    "unverified_text_arg_keys not in args_model fields: "
-                    f"{sorted(unknown_unverified)}"
+            if unk := self.unverified_text_arg_keys - field_names:
+                raise ValueError(
+                    f"unverified_text_arg_keys not in args_model fields: {sorted(unk)}"
                 )
-                raise ValueError(msg)
-            unverified_overlap = self.target_arg_keys & self.unverified_text_arg_keys
-            if unverified_overlap:
-                msg = (
-                    "target_arg_keys and unverified_text_arg_keys must be disjoint: "
-                    f"{sorted(unverified_overlap)}"
+            if ov := self.target_arg_keys & self.unverified_text_arg_keys:
+                raise ValueError(
+                    f"target_arg_keys and unverified_text_arg_keys must be disjoint: {sorted(ov)}"
                 )
-                raise ValueError(msg)
-            unverified_ser = {
+            u_ser = {
                 _serialized_field_key(self.args_model, k) for k in self.unverified_text_arg_keys
             }
-            verified_ser = {
+            v_ser = {
                 _serialized_field_key(self.args_model, k)
                 for k in field_names - self.unverified_text_arg_keys
             }
-            ser_collision = unverified_ser & verified_ser
-            if ser_collision:
-                msg = (
-                    "Serialized keys of unverified_text_arg_keys collide with verified fields: "
-                    f"{sorted(ser_collision)}"
+            if col := u_ser & v_ser:
+                raise ValueError(
+                    f"Serialized keys of unverified args collide with verified: {sorted(col)}"
                 )
-                raise ValueError(msg)
 
         if self.predicate is not None and self.verdict is PolicyGateVerdict.DENY:
             raise ValueError("predicate is forbidden on DENY rules")

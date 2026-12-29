@@ -41,11 +41,11 @@ _WORKED_MODULE_LOCS: dict[str, int] = {
     "context": 585,
     "graph": 597,
     "meta": 686,
-    "policies": 583,
+    "policies": 590,
     "audit": 457,
-    "guard": 717,
+    "guard": 736,
     "adapters/adk": 2525,
-    "adapters/mcp": 479,
+    "adapters/mcp": 477,
 }
 _WORKED_MODULE_LIMITS: dict[str, int] = {
     "core": 2520,
@@ -567,16 +567,16 @@ def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> 
             "| `meta` | `src/tiergate/meta/` | 687 | 700 |",
         ),
         (
-            "| `policies` | `src/tiergate/policies/` | 583 | 600 |",
-            "| `policies` | `src/tiergate/policies/` | 584 | 600 |",
+            "| `policies` | `src/tiergate/policies/` | 590 | 600 |",
+            "| `policies` | `src/tiergate/policies/` | 591 | 600 |",
         ),
         (
             "| `audit` | `src/tiergate/audit/` | 457 | 460 |",
             "| `audit` | `src/tiergate/audit/` | 458 | 460 |",
         ),
         (
-            "| `guard` | `src/tiergate/guard/` | 717 | 740 |",
-            "| `guard` | `src/tiergate/guard/` | 718 | 740 |",
+            "| `guard` | `src/tiergate/guard/` | 736 | 740 |",
+            "| `guard` | `src/tiergate/guard/` | 737 | 740 |",
         ),
         (
             "| `adapters/adk` | `src/tiergate/adapters/adk/` + `adapters/__init__.py` "
@@ -585,8 +585,8 @@ def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> 
             "| 2,526 | 2,530 |",
         ),
         (
-            "| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 479 | 500 |",
-            "| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 480 | 500 |",
+            "| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 477 | 500 |",
+            "| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 478 | 500 |",
         ),
         ("- **`Harness Candidate`**:", "- **`Renamed Candidate`**:"),
         ("fast=gemini-3.5-flash-lite", "fast=gemini-wrong-fast"),

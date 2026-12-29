@@ -9,7 +9,15 @@ from dataclasses import dataclass, field
 from typing import Any, cast
 
 import pytest
-from pydantic import AliasGenerator, BaseModel, ConfigDict, Field, ValidationError
+from pydantic import (
+    AliasChoices,
+    AliasGenerator,
+    AliasPath,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+)
 
 from tiergate import PolicyGateVerdict, PolicyReasonCode, TierModelMap, ToolCall
 from tiergate.adapters.adk import TiergateAdkPlugin
@@ -1084,3 +1092,288 @@ def test_n1_format_unverified_agent_text_minimum_useful_budget() -> None:
     at_min = format_unverified_agent_text(sample, ("reason",), max_chars=32)
     assert at_min == "Unverified text from agent: r..."
     assert len(at_min) == 32
+
+
+def test_b3_split_alias_python_argument_delivery_sync_async_and_mcp() -> None:
+    expected_sha = "e081d6d944381eb1f0d6eb8ff1f64dd2006e8a5592116e01266f25c29ecaa230"
+
+    class _SplitArgs(BaseModel):
+        model_config = ConfigDict(frozen=True, extra="forbid", serialize_by_alias=True)
+        payee: str
+        reason: str = Field(
+            default="schema-fallback",
+            validation_alias="input_note",
+            serialization_alias="output_note",
+        )
+
+    split_policy = ToolPolicy(
+        rules={
+            "credit": ToolRule(
+                args_model=_SplitArgs,
+                verdict=PolicyGateVerdict.REQUIRE_APPROVAL,
+                unverified_text_arg_keys=frozenset({"reason"}),
+            )
+        }
+    )
+
+    # 1. Exact B3 repro: sync guard.call & async guard.acall with defaulted and required params
+    seen_sync: list[ApprovalRequest] = []
+    sync_guard = ToolGuard(
+        split_policy,
+        approval_handler=lambda req: (seen_sync.append(req), True)[1],
+    )
+
+    def credit_defaulted(payee: str, input_note: str = "default") -> tuple[str, str]:
+        return (payee, input_note)
+
+    def credit_required(payee: str, input_note: str) -> tuple[str, str]:
+        return (payee, input_note)
+
+    def credit_posonly(payee: str, input_note: str = "default", /) -> tuple[str, str]:
+        return (payee, input_note)
+
+    w_def = sync_guard.tool(name="credit")(credit_defaulted)
+    w_req = sync_guard.tool(name="credit")(credit_required)
+    w_pos = sync_guard.tool(name="credit")(credit_posonly)
+
+    assert w_def(payee="Sam", input_note="plain") == ("Sam", "plain")
+    assert w_req(payee="Sam", input_note="plain") == ("Sam", "plain")
+    assert w_pos("Sam", "plain") == ("Sam", "plain")
+
+    # Direct guard.call using canonical function name "credit"
+    def credit(payee: str, input_note: str = "default") -> tuple[str, str]:
+        return (payee, input_note)
+
+    assert sync_guard.call(credit, payee="Sam", input_note="plain") == ("Sam", "plain")
+    assert len(seen_sync) == 4
+    for req in seen_sync:
+        assert req.call_sha256 == expected_sha
+        assert req.readback_summary == 'credit(payee="Sam")'
+        assert req.unverified_agent_text == 'Unverified text from agent: output_note="plain"'
+
+    # Async guard.acall & wrapped async callables (defaulted, required, positional-only)
+    async def _run_async() -> None:
+        seen_async: list[ApprovalRequest] = []
+
+        async def _approve_async(req: ApprovalRequest) -> bool:
+            seen_async.append(req)
+            return True
+
+        async_guard = ToolGuard(split_policy, approval_handler=_approve_async)
+
+        async def acredit_defaulted(payee: str, input_note: str = "default") -> tuple[str, str]:
+            return (payee, input_note)
+
+        async def acredit_required(payee: str, input_note: str) -> tuple[str, str]:
+            return (payee, input_note)
+
+        async def acredit_posonly(payee: str, input_note: str = "default", /) -> tuple[str, str]:
+            return (payee, input_note)
+
+        async def credit(payee: str, input_note: str = "default") -> tuple[str, str]:
+            return (payee, input_note)
+
+        assert await async_guard.tool(name="credit")(acredit_defaulted)(
+            payee="Sam", input_note="plain"
+        ) == ("Sam", "plain")
+        assert await async_guard.tool(name="credit")(acredit_required)(
+            payee="Sam", input_note="plain"
+        ) == ("Sam", "plain")
+        assert await async_guard.tool(name="credit")(acredit_posonly)("Sam", "plain") == (
+            "Sam",
+            "plain",
+        )
+        assert await async_guard.acall(credit, payee="Sam", input_note="plain") == (
+            "Sam",
+            "plain",
+        )
+        assert len(seen_async) == 4
+        for req in seen_async:
+            assert req.call_sha256 == expected_sha
+            assert req.readback_summary == 'credit(payee="Sam")'
+            assert req.unverified_agent_text == 'Unverified text from agent: output_note="plain"'
+
+        # 2. Explicit defaulted param + **extra on TiergateMcpGate.wrap_tool_handler (sync + async)
+        mcp_reqs: list[ApprovalRequest] = []
+        mcp_gate = TiergateMcpGate(
+            split_policy,
+            approval_handler=lambda req: (mcp_reqs.append(req), True)[1],
+        )
+
+        def credit_extra_sync(
+            payee: str, input_note: str = "default", **extra: Any
+        ) -> tuple[str, str, dict[str, Any]]:
+            return (payee, input_note, extra)
+
+        async def credit_extra_async(
+            payee: str, input_note: str = "default", **extra: Any
+        ) -> tuple[str, str, dict[str, Any]]:
+            return (payee, input_note, extra)
+
+        assert mcp_gate.wrap_tool_handler("credit", credit_extra_sync)(
+            payee="Sam", input_note="plain"
+        ) == ("Sam", "plain", {})
+        assert await mcp_gate.wrap_tool_handler("credit", credit_extra_async)(
+            payee="Sam", input_note="plain"
+        ) == ("Sam", "plain", {})
+        assert len(mcp_reqs) == 2
+        for req in mcp_reqs:
+            assert req.call_sha256 == expected_sha
+            assert req.readback_summary == 'credit(payee="Sam")'
+            assert req.unverified_agent_text == 'Unverified text from agent: output_note="plain"'
+
+        # ToolGuard still rejects **extra per v0.5.0 spec
+        with pytest.raises(ValueError, match=r"\*\*kwargs"):
+            sync_guard.tool(name="credit")(credit_extra_sync)
+        with pytest.raises(ValueError, match=r"\*\*kwargs"):
+            sync_guard.call(credit_extra_sync, payee="Sam", input_note="plain")
+
+        # 3. Split AliasGenerator(validation_alias=..., serialization_alias=...) sync & async
+        class _SplitGenArgs(BaseModel):
+            model_config = ConfigDict(
+                frozen=True,
+                extra="forbid",
+                serialize_by_alias=True,
+                alias_generator=AliasGenerator(
+                    validation_alias=lambda s: f"val_{s}",
+                    serialization_alias=lambda s: f"ser_{s}",
+                ),
+            )
+            payee: str
+            reason: str = "fallback"
+
+        gen_policy = ToolPolicy(
+            rules={
+                "credit": ToolRule(
+                    args_model=_SplitGenArgs,
+                    verdict=PolicyGateVerdict.REQUIRE_APPROVAL,
+                    unverified_text_arg_keys=frozenset({"reason"}),
+                )
+            }
+        )
+        gen_reqs: list[ApprovalRequest] = []
+        gen_guard = ToolGuard(
+            gen_policy, approval_handler=lambda req: (gen_reqs.append(req), True)[1]
+        )
+
+        def credit_gen(val_payee: str, val_reason: str = "default") -> tuple[str, str]:
+            return (val_payee, val_reason)
+
+        async def acredit_gen(val_payee: str, val_reason: str = "default") -> tuple[str, str]:
+            return (val_payee, val_reason)
+
+        assert gen_guard.tool(name="credit")(credit_gen)(val_payee="Sam", val_reason="plain") == (
+            "Sam",
+            "plain",
+        )
+        assert await gen_guard.tool(name="credit")(acredit_gen)(
+            val_payee="Sam", val_reason="plain"
+        ) == ("Sam", "plain")
+        assert len(gen_reqs) == 2
+        for req in gen_reqs:
+            assert req.readback_summary == 'credit(ser_payee="Sam")'
+            assert req.unverified_agent_text == 'Unverified text from agent: ser_reason="plain"'
+
+        # 4. Ambiguous & unmappable callables fail closed with ValueError BEFORE approval_handler
+        approvals = 0
+
+        def _counting_approve(_req: ApprovalRequest) -> bool:
+            nonlocal approvals
+            approvals += 1
+            return True
+
+        fail_guard = ToolGuard(split_policy, approval_handler=_counting_approve)
+
+        def credit_ambiguous(
+            payee: str, input_note: str = "a", output_note: str = "b"
+        ) -> tuple[str, str, str]:
+            return (payee, input_note, output_note)
+
+        async def acredit_ambiguous(
+            payee: str, input_note: str = "a", output_note: str = "b"
+        ) -> tuple[str, str, str]:
+            return (payee, input_note, output_note)
+
+        def credit_unmappable(payee: str) -> str:
+            return payee
+
+        async def acredit_unmappable(payee: str) -> str:
+            return payee
+
+        with pytest.raises(ValueError, match="Ambiguous"):
+            fail_guard.tool(name="credit")(credit_ambiguous)(payee="Sam", input_note="plain")
+        with pytest.raises(ValueError, match="Ambiguous"):
+            await fail_guard.tool(name="credit")(acredit_ambiguous)(payee="Sam", input_note="plain")
+        with pytest.raises(ValueError, match="Unmappable"):
+            fail_guard.tool(name="credit")(credit_unmappable)(payee="Sam")
+        with pytest.raises(ValueError, match="Unmappable"):
+            await fail_guard.tool(name="credit")(acredit_unmappable)(payee="Sam")
+        assert approvals == 0
+
+        # 5. AliasChoices works; AliasPath fails closed with ValueError before approval
+        class _ChoicesArgs(BaseModel):
+            model_config = ConfigDict(frozen=True, extra="forbid", serialize_by_alias=True)
+            payee: str
+            reason: str = Field(
+                validation_alias=AliasChoices("note_a", "note_b"),
+                serialization_alias="output_note",
+            )
+
+        choices_guard = ToolGuard(
+            ToolPolicy(
+                rules={
+                    "credit": ToolRule(
+                        args_model=_ChoicesArgs,
+                        verdict=PolicyGateVerdict.REQUIRE_APPROVAL,
+                        unverified_text_arg_keys=frozenset({"reason"}),
+                    )
+                }
+            ),
+            approval_handler=lambda _req: True,
+        )
+
+        def credit_choice(payee: str, note_b: str = "default") -> tuple[str, str]:
+            return (payee, note_b)
+
+        assert choices_guard.tool(name="credit")(credit_choice)(payee="Sam", note_b="plain") == (
+            "Sam",
+            "plain",
+        )
+
+        class _PathArgs(BaseModel):
+            model_config = ConfigDict(frozen=True, extra="forbid", serialize_by_alias=True)
+            payee: str
+            reason: str = Field(
+                default="d",
+                validation_alias=AliasPath("meta", "note"),
+                serialization_alias="output_note",
+            )
+
+        path_approvals = 0
+
+        def _count_path(_req: ApprovalRequest) -> bool:
+            nonlocal path_approvals
+            path_approvals += 1
+            return True
+
+        path_guard = ToolGuard(
+            ToolPolicy(
+                rules={
+                    "credit": ToolRule(
+                        args_model=_PathArgs,
+                        verdict=PolicyGateVerdict.REQUIRE_APPROVAL,
+                        unverified_text_arg_keys=frozenset({"reason"}),
+                    )
+                }
+            ),
+            approval_handler=_count_path,
+        )
+
+        def credit_path(payee: str) -> str:
+            return payee
+
+        with pytest.raises(ValueError, match="validation_alias"):
+            path_guard.tool(name="credit")(credit_path)(payee="Sam")
+        assert path_approvals == 0
+
+    asyncio.run(_run_async())
