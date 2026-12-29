@@ -71,3 +71,15 @@ _Avoid_: Policy config, rule file, policy pack
 **Tool Guard**:
 A runtime enforcement boundary that validates, gates, enforces approval requirements, and audits tool invocations against a policy without requiring a specific agent framework.
 _Avoid_: Tool middleware, interceptor, policy wrapper
+
+**Policy CLI**:
+Command-line interface for validating declarative policy documents, simulating tool decisions with separated readback, and launching the stdio proxy.
+_Avoid_: admin tool, policy runner, CLI wrapper
+
+**Stdio MCP Proxy**:
+Local subprocess bridge that exposes a closed-by-default tool-only MCP server over standard I/O in front of an existing MCP server command.
+_Avoid_: proxy daemon, HTTP gateway, middleware server
+
+**Response Quarantine**:
+Opt-in inspection and isolation of untrusted tool outputs using prompt-injection detection, delimited wrapping, or fail-closed blocking before returning content to a model.
+_Avoid_: output sanitizer, response filter, prompt cleaner
