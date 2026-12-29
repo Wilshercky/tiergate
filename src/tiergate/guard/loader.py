@@ -28,7 +28,14 @@ _SMAP: dict[_Scalar, type[Any]] = {"str": str, "int": int, "float": float, "bool
 _TNAME: dict[type[Any], _Scalar] = {v: k for k, v in _SMAP.items()}
 _SUFF: dict[str, Literal["json", "yaml"]] = {".json": "json", ".yaml": "yaml", ".yml": "yaml"}
 _CFG = ConfigDict(frozen=True, extra="forbid", regex_engine="python-re")
-_RK = ("args_model", "verdict", "target_arg_keys", "allow_untrusted_arg_keys", "predicate")
+_RK = (
+    "args_model",
+    "verdict",
+    "target_arg_keys",
+    "allow_untrusted_arg_keys",
+    "unverified_text_arg_keys",
+    "predicate",
+)
 
 
 def _load_yaml_module() -> Any:
@@ -106,6 +113,7 @@ class _RuleSpec(BaseModel):
     args: Annotated[dict[str, _ArgFieldSpec] | None, BeforeValidator(partial(_opt, _DV))] = None
     target_arg_keys: _StrList = Field(default_factory=list)
     allow_untrusted_arg_keys: _StrList = Field(default_factory=list)
+    unverified_text_arg_keys: _StrList = Field(default_factory=list)
     predicate: _Str | None = None
 
 
@@ -354,8 +362,11 @@ def _compile_doc(raw: dict[str, Any], functions: Any, predicates: Any) -> ToolPo
         req(set(model.model_fields) == set(defs), f"Model fields drifted for {tool!r}")
         req(rspec.predicate is None or rspec.predicate in pmap, "Unknown predicate")
         pred = pmap[rspec.predicate] if rspec.predicate else None
+        ut_list = [_check_name(k, is_field=True) for k in rspec.unverified_text_arg_keys]
+        utk = frozenset(ut_list)
+        req(len(utk) == len(ut_list), f"Duplicate unverified_text_arg_keys on {tool!r}")
         rk, uk = frozenset(rspec.target_arg_keys), frozenset(rspec.allow_untrusted_arg_keys)
-        rv = (model, PolicyGateVerdict(rspec.verdict), rk, uk, pred)
+        rv = (model, PolicyGateVerdict(rspec.verdict), rk, uk, utk, pred)
         rules[tool] = ToolRule.model_validate(dict(zip(_RK, rv, strict=True)))
     return ToolPolicy(rules=rules)
 

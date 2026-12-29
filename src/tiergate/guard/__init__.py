@@ -31,7 +31,10 @@ _AK, _D = au.AuditEventKind, au.REASON_CODE_DEFAULT_DETAILS
 _MARA, _LAT = _RC.MUTATING_ACTION_REQUIRES_APPROVAL, au.DETAIL_AUDIT_LATCHED
 _E1 = "timestamp_utc sequence kind scenario_id invocation_id tool_name verdict reason_code"
 _E2 = "call_sha256 readback_summary issued_at_utc expires_at_utc detail"
-_R = "tool_name readback_summary call_sha256 issued_at_utc expires_at_utc reason_code invocation_id"
+_R = (
+    "tool_name readback_summary unverified_agent_text call_sha256 "
+    "issued_at_utc expires_at_utc reason_code invocation_id"
+)
 
 
 def _dec(n: str, v: m.PolicyGateVerdict, rc: m.PolicyReasonCode) -> m.PolicyGateDecision:
@@ -48,6 +51,7 @@ class ApprovalRequest(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", regex_engine="python-re")
     tool_name: m.NonEmptyStr
     readback_summary: Annotated[str, Field(max_length=512)]
+    unverified_agent_text: Annotated[str, Field(max_length=512)] | None = None
     call_sha256: Annotated[str, Field(pattern=r"\A[0-9a-f]{64}\Z")]
     issued_at_utc: str
     expires_at_utc: str | None = None
@@ -145,7 +149,7 @@ def _apply(sig: inspect.Signature, va: dict[str, Any], fn: Any) -> Any:
 
 
 def _eval_call(pol: ToolPolicy, q: Any, n: str, ok_n: bool, raw: Any, bf: bool, nae: bool) -> Any:
-    sv = (_dec(n, _V.DENY, _RC.SCHEMA_VIOLATION), None, None, None)
+    sv = (_dec(n, _V.DENY, _RC.SCHEMA_VIOLATION), None, None, None, None)
     ao: object = {} if (nae and raw is None) else raw
     if not ok_n or bf or not isinstance(ao, Mapping):
         return sv
@@ -161,10 +165,13 @@ def _eval_call(pol: ToolPolicy, q: Any, n: str, ok_n: bool, raw: Any, bf: bool, 
     ev = evaluate_tool_policy_detailed(call, policy=pol, quarantine=q)
     dec = _dec(n, ev.decision.verdict, ev.decision.reason_code)
     if ev.validated_json_args is None:
-        return dec, None, None, None
+        return dec, None, None, None, None
+    uk = rule.unverified_text_arg_keys if rule is not None else frozenset[str]()
     snap = au.freeze_json_mapping(cast(Mapping[str, object], ev.validated_json_args))
     sha = hashlib.sha256(m.canonical_json_dumps({"tool_name": n, "arguments": snap}).encode())
-    return dec, m.canonical_json_dumps(snap), au.format_readback_summary(n, snap), sha.hexdigest()
+    rb = au.format_readback_summary(n, snap, unverified_text_keys=uk)
+    ut = au.format_unverified_agent_text(snap, uk)
+    return dec, m.canonical_json_dumps(snap), rb, ut, sha.hexdigest()
 
 
 class _S:
@@ -307,7 +314,7 @@ class ToolGuard:
         ok_n, pg = is_clean_str(tn), _AK.POLICY_GATE
         n = cast(str, tn) if ok_n else "<invalid>"
         self._check_latch(s, n)
-        dec, sjson, rb, sha = _eval_call(self._policy, self._q, n, ok_n, raw, bf, nae)
+        dec, sjson, rb, ut, sha = _eval_call(self._policy, self._q, n, ok_n, raw, bf, nae)
         m4 = (sha, rb, None, None)
         if dec.verdict is _V.DENY or (dec.verdict is not _V.ALLOW and self._handler is None):
             self._emit(s, pg, n, dec.verdict, dec.reason_code, m4)
@@ -323,7 +330,7 @@ class ToolGuard:
             self._emit(s, pg, n, _V.DENY, _RC.INTERNAL_ERROR, m4)
             raise _derr(n, _RC.INTERNAL_ERROR, rb, sha)
         iu_i, iu_s, eu_i, eu_s = (0, au.FALLBACK_TIMESTAMP_UTC, None, None) if clk is None else clk
-        hm, rv = (sha, rb, iu_s, eu_s), (n, rb, sha, iu_s, eu_s, dec.reason_code, s.iid)
+        hm, rv = (sha, rb, iu_s, eu_s), (n, rb, ut, sha, iu_s, eu_s, dec.reason_code, s.iid)
         rq = ApprovalRequest.model_validate(dict(zip(_R.split(), rv, strict=True)))
         if not self._emit(s, _AK.HITL_REQUESTED, n, _V.REQUIRE_APPROVAL, dec.reason_code, hm):
             raise _derr(n, _RC.INTERNAL_ERROR, rb, sha)

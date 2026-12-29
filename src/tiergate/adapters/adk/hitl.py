@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import inspect
 import re
 from collections import OrderedDict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import cast
+from typing import Protocol, cast
 
 from pydantic import ValidationError
 
@@ -49,6 +50,18 @@ class HitlOutcome:
     already_audited: bool = False
 
 
+type _Args = Mapping[str, m.JsonValue]
+
+
+class _HintFmtKeys(Protocol):
+    def __call__(
+        self, n: str, a: _Args, t: float | None, *, unverified_text_keys: Collection[str] = ()
+    ) -> str: ...
+
+
+type HitlHintFormatter = Callable[[str, _Args, float | None], str] | _HintFmtKeys
+
+
 @dataclass(frozen=True, slots=True)
 class HitlRuntime:
     """Shared HITL stores, clock, TTL, and optional formatter passed from TiergateAdkPlugin."""
@@ -58,7 +71,19 @@ class HitlRuntime:
     clock: Callable[[], float]
     ttl_s: float | None
     ttl_us: int | None
-    hint_fmt: Callable[[str, Mapping[str, m.JsonValue], float | None], str] | None
+    hint_fmt: HitlHintFormatter | None
+
+
+def _hint_kw(fn: HitlHintFormatter, uk: Collection[str]) -> dict[str, object]:
+    try:
+        ps = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return {}
+    p = ps.get("unverified_text_keys")
+    ok = (p is not None and p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)) or any(
+        x.kind is x.VAR_KEYWORD for x in ps.values()
+    )
+    return {"unverified_text_keys": frozenset(uk)} if ok else {}
 
 
 def fifo_put[T](
@@ -183,6 +208,8 @@ def handle_hitl_confirmation(
     rt: HitlRuntime,
     emit_t1: Callable[[str, str, str | None], tuple[m.PolicyGateDecision, bool]],
     emit_pub_fail: Callable[[str, str], None],
+    *,
+    unverified_text_keys: Collection[str] = (),
 ) -> HitlOutcome:
     """Execute Turn-1 audit-before-publish pause or 10-step Turn-2 server-bound verification."""
     rc, ak = m.PolicyReasonCode, audit.AuditEventKind
@@ -214,12 +241,19 @@ def handle_hitl_confirmation(
             except Exception:
                 return _d(rc.INTERNAL_ERROR, "HITL clock failure", ak.POLICY_GATE)
             try:
-                if rt.hint_fmt is None:
+                uk = unverified_text_keys
+                if (fmt := rt.hint_fmt) is None:
                     hint = audit.format_hitl_hint(
-                        call.name, vargs, decision.reason_code, ttl_seconds=rt.ttl_s
+                        call.name,
+                        vargs,
+                        decision.reason_code,
+                        ttl_seconds=rt.ttl_s,
+                        unverified_text_keys=uk,
                     )
                 else:
-                    hint = rt.hint_fmt(call.name, vargs, rt.ttl_s)
+                    hint = cast(Callable[..., str], fmt)(
+                        call.name, vargs, rt.ttl_s, **_hint_kw(fmt, uk)
+                    )
                     if not isinstance(hint, str) or not hint.strip():  # pyright: ignore[reportUnnecessaryIsInstance]
                         raise ValueError("Invalid HITL hint formatter output")
             except Exception:

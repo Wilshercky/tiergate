@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from types import MappingProxyType
 from typing import cast
 
@@ -12,6 +12,7 @@ from tiergate.audit.models import REASON_CODE_DEFAULT_DETAILS
 from tiergate.models import JsonValue, PolicyReasonCode
 
 MAX_JSON_DEPTH = 64
+_UNVERIFIED_PREFIX = "Unverified text from agent: "
 SENSITIVE_KEY_SUBSTRINGS: tuple[str, ...] = (
     "password",
     "secret",
@@ -93,18 +94,70 @@ def _dump(value: JsonValue) -> str:
     return json.dumps(_thaw(value), sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
-def _format_sig(tool_name: str, args: Mapping[str, JsonValue]) -> str:
-    if not isinstance(cast(object, args), Mapping):
-        raise ValueError(f"Expected a JSON object mapping, got {type(args).__name__}")
+def _as_mapping(value: Mapping[str, JsonValue]) -> Mapping[str, JsonValue]:
+    if not isinstance(cast(object, value), Mapping):
+        raise ValueError(f"Expected a JSON object mapping, got {type(value).__name__}")
+    return value
+
+
+def _normalize_unverified_keys(unverified_text_keys: Collection[str]) -> frozenset[str]:
+    raw = cast(object, unverified_text_keys)
+    if isinstance(raw, (str, bytes, bytearray)) or not isinstance(raw, Collection):
+        raise ValueError("unverified_text_keys must be a collection of str, not str/bytes")
+    items = cast(Collection[object], raw)
+    if any(not isinstance(x, str) for x in items):
+        raise ValueError("unverified_text_keys items must be str")
+    return frozenset(cast(Collection[str], items))
+
+
+def _has_non_whitespace_text(value: JsonValue) -> bool:
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, Mapping):
+        return any(_has_non_whitespace_text(v) for v in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_has_non_whitespace_text(x) for x in value)
+    return value is not None
+
+
+def _format_kv(args: Mapping[str, JsonValue]) -> str:
     red = cast(Mapping[str, JsonValue], redact_json_value(args))
-    return f"{tool_name}({', '.join(f'{k}={_dump(red[k])}' for k in sorted(red))})"
+    return ", ".join(f"{k}={_dump(red[k])}" for k in sorted(red))
+
+
+def _format_sig(tool_name: str, args: Mapping[str, JsonValue]) -> str:
+    return f"{tool_name}({_format_kv(_as_mapping(args))})"
 
 
 def format_readback_summary(
-    tool_name: str, validated_json_args: Mapping[str, JsonValue], *, max_chars: int = 512
+    tool_name: str,
+    validated_json_args: Mapping[str, JsonValue],
+    *,
+    unverified_text_keys: Collection[str] = (),
+    max_chars: int = 512,
 ) -> str:
     """Format a deterministic, redacted, length-capped tool call read-back summary."""
-    return _truncate(_format_sig(tool_name, validated_json_args), max_chars)
+    keys, raw = _normalize_unverified_keys(unverified_text_keys), _as_mapping(validated_json_args)
+    args = {k: v for k, v in raw.items() if k not in keys} if keys else raw
+    return _truncate(_format_sig(tool_name, args), max_chars)
+
+
+def format_unverified_agent_text(
+    validated_json_args: Mapping[str, JsonValue],
+    unverified_text_keys: Collection[str],
+    *,
+    max_chars: int = 512,
+) -> str | None:
+    """Format redacted unverified free-text args separately, or None when absent/blank."""
+    if max_chars < 4:
+        raise ValueError("max_chars must be at least 4")
+    keys, raw = _normalize_unverified_keys(unverified_text_keys), _as_mapping(validated_json_args)
+    if not keys or not (selected := {k: v for k, v in raw.items() if k in keys}):
+        return None
+    present = {
+        k: v for k, v in freeze_json_mapping(selected).items() if _has_non_whitespace_text(v)
+    }
+    return _truncate(f"{_UNVERIFIED_PREFIX}{_format_kv(present)}", max_chars) if present else None
 
 
 def _format_ttl_suffix(ttl_seconds: float | None) -> str:
@@ -128,8 +181,15 @@ def format_hitl_hint(
     reason_code: PolicyReasonCode,
     *,
     ttl_seconds: float | None = None,
+    unverified_text_keys: Collection[str] = (),
     max_chars: int = 512,
 ) -> str:
     """Build canonical Turn-1 HITL approval prompt using redacted args and static details."""
-    body = f"Approve {_format_sig(tool_name, validated_json_args)}{_format_ttl_suffix(ttl_seconds)}"
-    return _truncate(f"{body}: {REASON_CODE_DEFAULT_DETAILS[reason_code]}", max_chars)
+    keys, raw = _normalize_unverified_keys(unverified_text_keys), _as_mapping(validated_json_args)
+    v_args = {k: v for k, v in raw.items() if k not in keys} if keys else raw
+    body = f"Approve {_format_sig(tool_name, v_args)}{_format_ttl_suffix(ttl_seconds)}"
+    verified = _truncate(f"{body}: {REASON_CODE_DEFAULT_DETAILS[reason_code]}", max_chars)
+    if not keys or (remaining := max_chars - len(verified) - 3) < len(_UNVERIFIED_PREFIX) + 4:
+        return verified
+    unverified = format_unverified_agent_text(raw, keys, max_chars=remaining)
+    return f"{verified} | {unverified}" if unverified is not None else verified

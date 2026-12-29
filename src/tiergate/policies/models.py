@@ -162,6 +162,7 @@ class ToolRule(BaseModel):
     verdict: PolicyGateVerdict
     target_arg_keys: frozenset[str] = frozenset()
     allow_untrusted_arg_keys: frozenset[str] = frozenset()
+    unverified_text_arg_keys: frozenset[str] = frozenset()
     predicate: ToolPolicyPredicate | None = None
 
     @field_validator("args_model", mode="before")
@@ -207,6 +208,22 @@ class ToolRule(BaseModel):
                 msg = (
                     "target_arg_keys and allow_untrusted_arg_keys must be disjoint: "
                     f"{sorted(overlap)}"
+                )
+                raise ValueError(msg)
+
+        if self.unverified_text_arg_keys:
+            unknown_unverified = self.unverified_text_arg_keys - field_names
+            if unknown_unverified:
+                msg = (
+                    "unverified_text_arg_keys not in args_model fields: "
+                    f"{sorted(unknown_unverified)}"
+                )
+                raise ValueError(msg)
+            unverified_overlap = self.target_arg_keys & self.unverified_text_arg_keys
+            if unverified_overlap:
+                msg = (
+                    "target_arg_keys and unverified_text_arg_keys must be disjoint: "
+                    f"{sorted(unverified_overlap)}"
                 )
                 raise ValueError(msg)
 

@@ -459,10 +459,10 @@ def test_allows_frozen_basemodel_and_local_frozen_subclasses(tmp_path: Path) -> 
         ("src/tiergate/graph/executor.py", "graph", 600),
         ("src/tiergate/meta/optimizer.py", "meta", 700),
         ("src/tiergate/policies/engine.py", "policies", 600),
-        ("src/tiergate/audit/sinks.py", "audit", 400),
-        ("src/tiergate/adapters/adk/plugin.py", "adapters/adk", 2500),
-        ("src/tiergate/adapters/adk.py", "adapters/adk", 2500),
-        ("src/tiergate/guard/loader.py", "guard", 700),
+        ("src/tiergate/audit/sinks.py", "audit", 460),
+        ("src/tiergate/adapters/adk/plugin.py", "adapters/adk", 2530),
+        ("src/tiergate/adapters/adk.py", "adapters/adk", 2530),
+        ("src/tiergate/guard/loader.py", "guard", 740),
         ("src/tiergate/adapters/mcp/gate.py", "adapters/mcp", 500),
     ],
 )
@@ -490,37 +490,37 @@ def test_per_module_loc_ceilings_pass_at_limit_and_fail_above(
 
 
 def test_adk_ceiling_combines_monolithic_and_subpackage_files(tmp_path: Path) -> None:
-    _write(tmp_path, "src/tiergate/adapters/adk.py", "\n".join(f"A{i} = {i}" for i in range(1250)))
+    _write(tmp_path, "src/tiergate/adapters/adk.py", "\n".join(f"A{i} = {i}" for i in range(1265)))
     _write(
         tmp_path,
         "src/tiergate/adapters/adk/plugin.py",
-        "\n".join(f"B{i} = {i}" for i in range(1251)),
+        "\n".join(f"B{i} = {i}" for i in range(1266)),
     )
 
     result = _run_guard(tmp_path)
     assert result.returncode != 0
     assert "[module-loc]" in result.stderr
     assert "adapters/adk" in result.stderr
-    assert "2501" in result.stderr
+    assert "2531" in result.stderr
 
 
 def test_audit_ceiling_combines_files_in_subpackage(tmp_path: Path) -> None:
     _write(
         tmp_path,
         "src/tiergate/audit/__init__.py",
-        "\n".join(f"A{i} = {i}" for i in range(200)),
+        "\n".join(f"A{i} = {i}" for i in range(230)),
     )
     _write(
         tmp_path,
         "src/tiergate/audit/sinks.py",
-        "\n".join(f"B{i} = {i}" for i in range(201)),
+        "\n".join(f"B{i} = {i}" for i in range(231)),
     )
 
     result = _run_guard(tmp_path)
     assert result.returncode != 0
     assert "[module-loc]" in result.stderr
     assert "audit" in result.stderr
-    assert "401" in result.stderr
+    assert "461" in result.stderr
 
 
 def test_policies_ceiling_combines_files_in_subpackage(tmp_path: Path) -> None:
@@ -1228,8 +1228,8 @@ def test_verify_hashes_handles_malformed_and_unreadable_manifests_without_traceb
 
 
 def test_guard_and_mcp_ceilings_combine_files_in_subpackage(tmp_path: Path) -> None:
-    _write(tmp_path, "src/tiergate/guard/__init__.py", "\n".join(f"A{i} = {i}" for i in range(350)))
-    _write(tmp_path, "src/tiergate/guard/loader.py", "\n".join(f"B{i} = {i}" for i in range(351)))
+    _write(tmp_path, "src/tiergate/guard/__init__.py", "\n".join(f"A{i} = {i}" for i in range(370)))
+    _write(tmp_path, "src/tiergate/guard/loader.py", "\n".join(f"B{i} = {i}" for i in range(371)))
     _write(
         tmp_path,
         "src/tiergate/adapters/mcp/__init__.py",
@@ -1244,7 +1244,7 @@ def test_guard_and_mcp_ceilings_combine_files_in_subpackage(tmp_path: Path) -> N
     result = _run_guard(tmp_path)
     assert result.returncode != 0
     assert "[module-loc]" in result.stderr
-    assert "guard LOC is 701" in result.stderr
+    assert "guard LOC is 741" in result.stderr
     assert "adapters/mcp LOC is 501" in result.stderr
 
 

@@ -19,6 +19,7 @@ from tiergate.audit.redaction import MAX_JSON_DEPTH as MAX_JSON_DEPTH
 from tiergate.audit.redaction import SENSITIVE_KEY_SUBSTRINGS as SENSITIVE_KEY_SUBSTRINGS
 from tiergate.audit.redaction import format_hitl_hint as format_hitl_hint
 from tiergate.audit.redaction import format_readback_summary as format_readback_summary
+from tiergate.audit.redaction import format_unverified_agent_text as format_unverified_agent_text
 from tiergate.audit.redaction import freeze_json_mapping as freeze_json_mapping
 from tiergate.audit.redaction import freeze_json_value as freeze_json_value
 from tiergate.audit.redaction import redact_json_value as redact_json_value
