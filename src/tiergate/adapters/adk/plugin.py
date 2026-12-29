@@ -289,8 +289,7 @@ class TiergateAdkPlugin:
         context_facts: Sequence[cm.ContextFact] | None = None,
         hitl_confirmation_ttl_seconds: float | None = None,
         clock: Callable[[], float] | None = None,
-        hitl_hint_formatter: Callable[[str, Mapping[str, m.JsonValue], float | None], str]
-        | None = None,
+        hitl_hint_formatter: hitl.HitlHintFormatter | None = None,
         audit_sink: audit.AuditSink | None = None,
         audit_fail_closed: bool = True,
         enable_model_routing: bool = False,
@@ -688,9 +687,11 @@ class TiergateAdkPlugin:
             if self._policy is not None and ev is not None
             else (hitl.validated_runbook_args(call) if call is not None else None)
         )
+        rule = self._policy.rules.get(call.name) if (self._policy and call) else None
+        uk = rule.resolved_unverified_text_arg_keys if rule is not None else frozenset[str]()
         c_sha = hitl.compute_call_sha256(call.name, vargs) if (call and vargs is not None) else None
         rb = (
-            audit.format_readback_summary(call.name, vargs)
+            audit.format_readback_summary(call.name, vargs, unverified_text_keys=uk)
             if (call and vargs is not None)
             else None
         )
@@ -712,7 +713,7 @@ class TiergateAdkPlugin:
                 self._emit_non_tool(inv, ak.POLICY_GATE, audit.DETAIL_HITL_PUBLISH_FAILED, kw)
 
             out = hitl.handle_hitl_confirmation(
-                d, call, vargs, tool_context, self._hitl_rt, _t1, _pf
+                d, call, vargs, tool_context, self._hitl_rt, _t1, _pf, unverified_text_keys=uk
             )
             d = out.decision
             if not out.already_audited:

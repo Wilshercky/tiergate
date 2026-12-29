@@ -16,9 +16,16 @@ from functools import partial, wraps
 from typing import Annotated, Any, Literal, Union, cast, get_args, get_origin, get_type_hints
 
 from tiergate.audit import REASON_CODE_DEFAULT_DETAILS, AuditSink
-from tiergate.guard import ApprovalHandler, GuardSession, ToolGuard, ToolPolicyBlockedError
+from tiergate.guard import (
+    ApprovalHandler,
+    GuardSession,
+    ToolGuard,
+    ToolPolicyBlockedError,
+    bind_callable_args,
+)
 from tiergate.models import JsonValue, PolicyGateVerdict, QuarantinedTicket, canonical_json_dumps
 from tiergate.policies import ToolPolicy
+from tiergate.policies.models import serialized_field_candidates
 
 _MCP_ERR = "MCP SDK support requires optional extra tiergate[mcp]: pip install 'tiergate[mcp]'"
 _EMPTY: frozenset[int] = frozenset()
@@ -136,19 +143,6 @@ def _is_map_ann(ann: Any) -> bool:
     return inner in _MAP_T or get_origin(inner) in _MAP_T
 
 
-def _can_deliver(sig: inspect.Signature, fields: set[str]) -> bool:
-    po = [p.name for p in sig.parameters.values() if p.kind is p.POSITIONAL_ONLY]
-    pos = [None for n in po if n in fields]
-    if len(pos) < len(po) and any(n in fields for n in po[len(pos) :]):
-        return False
-    ps = set(po)
-    try:
-        sig.bind(*pos, **{k: None for k in fields if k not in ps})
-    except TypeError:
-        return False
-    return True
-
-
 def _prep_call(
     sig: inspect.Signature,
     p0: inspect.Parameter | None,
@@ -177,19 +171,10 @@ def _prep_call(
     return (False, raw, False) if deliver_ok else (False, None, True)
 
 
-def _invoke(
-    use_map: bool,
-    sig: inspect.Signature,
-    p0: inspect.Parameter | None,
-    fn: Callable[..., Any],
-    va: dict[str, JsonValue],
-) -> Any:
+def _invoke(use_map: bool, p0: inspect.Parameter | None, fn: Callable[..., Any], va: Any) -> Any:
     if use_map and p0 is not None:
         return fn(**{p0.name: va}) if p0.kind is p0.KEYWORD_ONLY else fn(va)
-    po = [p.name for p in sig.parameters.values() if p.kind is p.POSITIONAL_ONLY]
-    ps = set(po)
-    pos = [va[n] for n in po if n in va]
-    return fn(*pos, **{k: v for k, v in va.items() if k not in ps})
+    return fn(*va[0], **va[1])
 
 
 class _InterceptingHandlers(dict[Any, Any]):
@@ -380,26 +365,40 @@ class TiergateMcpGate:
             isinstance(ann, str) and ann.strip() in ("Any", "typing.Any")
         )
         rule = self._policy.rules.get(rn) if isinstance(rn, str) else None
-        rf = set(rule.args_model.model_fields) if rule is not None else None
+        ok_s, ok_d, rf = True, True, cast(set[str] | None, None)
+        if rule is not None:
+            active = not (self._quarantine and self._quarantine.is_tainted) and (
+                rule.verdict is not PolicyGateVerdict.DENY
+            )
+            try:
+                cands = serialized_field_candidates(rule.args_model)
+                rf = {c for cs in cands.values() for c in cs}
+            except ValueError:
+                ok_s = ok_d = not active
+                rf = set(rule.args_model.model_fields)
+            else:
+                if active:
+                    try:
+                        bind_callable_args(sig, {k: None for k in cands}, rule)
+                    except ValueError:
+                        ok_d = False
         mm = (
             1
             if p0 is not None and (m_ann or (u_any and rf is not None and p0.name not in rf))
             else (2 if p0 is not None and u_any and rf is None else 0)
         )
-        tainted = bool(self._quarantine and self._quarantine.is_tainted)
-        ok_d = True
-        if not tainted and rule and rule.verdict is not PolicyGateVerdict.DENY:
-            ok_d = _can_deliver(sig, rf or set())
         if _is_async(handler):
 
             @wraps(handler)
             async def _aw(*args: Any, **kwargs: Any) -> Any:
                 um, ra, bf = _prep_call(sig, p0, mm, ok_d, args, kwargs)
                 try:
-                    _, va = await self._guard._gate_async(tool_name, ra, bf=bf, nae=True)  # pyright: ignore[reportPrivateUsage]
+                    _, va = await self._guard._gate_async(  # pyright: ignore[reportPrivateUsage]
+                        tool_name, ra, bf=bf or not ok_s, nae=True, sig=None if um else sig
+                    )
                 except ToolPolicyBlockedError as exc:
                     return self._blocked(exc)
-                res = _invoke(um, sig, p0, handler, va)
+                res = _invoke(um, p0, handler, va)
                 return await res if inspect.isawaitable(res) else res
 
             return _aw
@@ -408,10 +407,12 @@ class TiergateMcpGate:
         def _sw(*args: Any, **kwargs: Any) -> Any:
             um, ra, bf = _prep_call(sig, p0, mm, ok_d, args, kwargs)
             try:
-                _, va = self._guard._gate_sync(tool_name, ra, bf=bf, nae=True)  # pyright: ignore[reportPrivateUsage]
+                _, va = self._guard._gate_sync(  # pyright: ignore[reportPrivateUsage]
+                    tool_name, ra, bf=bf or not ok_s, nae=True, sig=None if um else sig
+                )
             except ToolPolicyBlockedError as exc:
                 return self._blocked(exc)
-            return _invoke(um, sig, p0, handler, va)
+            return _invoke(um, p0, handler, va)
 
         return _sw
 

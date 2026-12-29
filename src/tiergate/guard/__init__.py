@@ -8,7 +8,7 @@ import json
 import threading
 import time
 import types
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from contextlib import AbstractAsyncContextManager, AbstractContextManager
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
@@ -23,15 +23,17 @@ from tiergate import models as m
 from tiergate.guard.loader import is_clean_str, req
 from tiergate.guard.loader import load_tool_policy as load_tool_policy
 from tiergate.guard.loader import loads_tool_policy as loads_tool_policy
-from tiergate.policies import ToolPolicy, evaluate_tool_policy_detailed
+from tiergate.policies import ToolPolicy, ToolRule, evaluate_tool_policy_detailed
+from tiergate.policies.models import serialized_field_candidates as _sfc
 
 _EPOCH, _SKEW_US, _UNSET = datetime(1970, 1, 1, tzinfo=UTC), 5_000_000, object()
 _NM, _V, _RC = (None, None, None, None), m.PolicyGateVerdict, m.PolicyReasonCode
 _AK, _D = au.AuditEventKind, au.REASON_CODE_DEFAULT_DETAILS
 _MARA, _LAT = _RC.MUTATING_ACTION_REQUIRES_APPROVAL, au.DETAIL_AUDIT_LATCHED
 _E1 = "timestamp_utc sequence kind scenario_id invocation_id tool_name verdict reason_code"
-_E2 = "call_sha256 readback_summary issued_at_utc expires_at_utc detail"
-_R = "tool_name readback_summary call_sha256 issued_at_utc expires_at_utc reason_code invocation_id"
+_EK = (*_E1.split(), "call_sha256", "readback_summary", "issued_at_utc", "expires_at_utc", "detail")
+_R1 = "tool_name readback_summary unverified_agent_text call_sha256"
+_RK = (*_R1.split(), "issued_at_utc", "expires_at_utc", "reason_code", "invocation_id")
 
 
 def _dec(n: str, v: m.PolicyGateVerdict, rc: m.PolicyReasonCode) -> m.PolicyGateDecision:
@@ -48,6 +50,7 @@ class ApprovalRequest(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", regex_engine="python-re")
     tool_name: m.NonEmptyStr
     readback_summary: Annotated[str, Field(max_length=512)]
+    unverified_agent_text: Annotated[str, Field(max_length=512)] | None = None
     call_sha256: Annotated[str, Field(pattern=r"\A[0-9a-f]{64}\Z")]
     issued_at_utc: str
     expires_at_utc: str | None = None
@@ -138,14 +141,32 @@ def _prep(fn: Any, a: Any, kw: Any, sig: Any, tn: Any) -> tuple[inspect.Signatur
         return s, name, None
 
 
-def _apply(sig: inspect.Signature, va: dict[str, Any], fn: Any) -> Any:
-    ps = [p for p in sig.parameters.values() if p.name in va]
-    pos = [va[p.name] for p in ps if p.kind is p.POSITIONAL_ONLY]
-    return fn(*pos, **{p.name: va[p.name] for p in ps if p.kind is not p.POSITIONAL_ONLY})
+def bind_callable_args(
+    sig: inspect.Signature, va: Mapping[str, Any], rule: ToolRule | None, rk: Collection[str] = ()
+) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    cm, ps = _sfc(rule.args_model) if rule else {}, list(sig.parameters.values())
+    ex = {p.name for p in ps if p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)}
+    po = [p.name for p in ps if p.kind is p.POSITIONAL_ONLY]
+    has_kw, rks, bm = any(p.kind is p.VAR_KEYWORD for p in ps), frozenset(rk), dict[str, Any]()
+    for sk, val in va.items():
+        cs = cm.get(sk, (sk,))
+        ms = [c for c in cs if c in ex]
+        req(len(ms) <= 1, f"Ambiguous parameter mapping for {sk!r}: {ms}")
+        req(bool(ms) or has_kw, f"Unmappable validated argument {sk!r}")
+        tk = ms[0] if ms else (rm[0] if len(rm := [c for c in cs if c in rks]) == 1 else sk)
+        req(tk not in bm, f"Duplicate target parameter {tk!r}")
+        bm[tk] = val
+    req(not any(po[i] in bm and po[i - 1] not in bm for i in range(1, len(po))), "Pos-only gap")
+    pos = [bm.pop(pn) for pn in po if pn in bm]
+    try:
+        sig.bind(*pos, **bm)
+    except TypeError as exc:
+        raise ValueError(f"Cannot bind validated arguments: {exc}") from exc
+    return tuple(pos), bm
 
 
 def _eval_call(pol: ToolPolicy, q: Any, n: str, ok_n: bool, raw: Any, bf: bool, nae: bool) -> Any:
-    sv = (_dec(n, _V.DENY, _RC.SCHEMA_VIOLATION), None, None, None)
+    sv = (_dec(n, _V.DENY, _RC.SCHEMA_VIOLATION), None, None, None, None)
     ao: object = {} if (nae and raw is None) else raw
     if not ok_n or bf or not isinstance(ao, Mapping):
         return sv
@@ -155,24 +176,28 @@ def _eval_call(pol: ToolPolicy, q: Any, n: str, ok_n: bool, raw: Any, bf: bool, 
             if (v := am.get(f)) is not None and type(v) is not list and _is_list(fi.annotation):
                 return sv
     try:
+        if not (q and q.is_tainted) and rule and rule.verdict is not _V.DENY:
+            _sfc(rule.args_model)
         call = m.ToolCall(name=n, arguments=cast(Mapping[str, Any], am))
     except (ValidationError, ValueError, TypeError, RecursionError):
         return sv
     ev = evaluate_tool_policy_detailed(call, policy=pol, quarantine=q)
     dec = _dec(n, ev.decision.verdict, ev.decision.reason_code)
     if ev.validated_json_args is None:
-        return dec, None, None, None
+        return dec, None, None, None, None
+    uk = rule.resolved_unverified_text_arg_keys if rule is not None else frozenset[str]()
     snap = au.freeze_json_mapping(cast(Mapping[str, object], ev.validated_json_args))
     sha = hashlib.sha256(m.canonical_json_dumps({"tool_name": n, "arguments": snap}).encode())
-    return dec, m.canonical_json_dumps(snap), au.format_readback_summary(n, snap), sha.hexdigest()
+    rb = au.format_readback_summary(n, snap, unverified_text_keys=uk)
+    ut = au.format_unverified_agent_text(snap, uk)
+    return dec, m.canonical_json_dumps(snap), rb, ut, sha.hexdigest()
 
 
 class _S:
     __slots__ = ("closed", "err", "iid", "seq", "sid")
 
-    def __init__(self, iid: str, sid: str) -> None:
-        self.iid, self.sid, self.closed, self.seq = iid, sid, False, count(1)
-        self.err: str | None = None
+    def __init__(self, iid: str, sid: str, err: str | None = None) -> None:
+        self.iid, self.sid, self.closed, self.seq, self.err = iid, sid, False, count(1), err
 
 
 class GuardSession(AbstractContextManager[str], AbstractAsyncContextManager[str]):
@@ -294,43 +319,48 @@ class ToolGuard:
             return False
         ts = au.FALLBACK_TIMESTAMP_UTC if clk is None else clk[1]
         v1 = (ts, next(s.seq), k, s.sid, s.iid, n, v, rc, *m4, det or _D[rc])
-        ek = (*_E1.split(), *_E2.split())
         try:
-            self._sink.emit(au.AuditEvent.model_validate(dict(zip(ek, v1, strict=True))))
+            self._sink.emit(au.AuditEvent.model_validate(dict(zip(_EK, v1, strict=True))))
         except Exception:
             if strict:
                 s.err = s.err or au.DETAIL_AUDIT_SINK_FAILED
                 return False
         return True
 
-    def _begin(self, s: _S, tn: object, raw: object, bf: bool, nae: bool, is_sync: bool) -> Any:
+    def _begin(self, s: _S, tn: Any, r: Any, bf: bool, nae: bool, sy: bool, sig: Any = None) -> Any:
         ok_n, pg = is_clean_str(tn), _AK.POLICY_GATE
         n = cast(str, tn) if ok_n else "<invalid>"
         self._check_latch(s, n)
-        dec, sjson, rb, sha = _eval_call(self._policy, self._q, n, ok_n, raw, bf, nae)
+        rule, q = self._policy.rules.get(n) if ok_n else None, self._q
+        if sig and not bf and rule and rule.verdict is not _V.DENY and not (q and q.is_tainted):
+            bind_callable_args(sig, dict.fromkeys(_sfc(rule.args_model)), rule)
+        dec, sjson, rb, ut, sha = _eval_call(self._policy, self._q, n, ok_n, r, bf, nae)
         m4 = (sha, rb, None, None)
         if dec.verdict is _V.DENY or (dec.verdict is not _V.ALLOW and self._handler is None):
             self._emit(s, pg, n, dec.verdict, dec.reason_code, m4)
             ec = ToolPolicyDeniedError if dec.verdict is _V.DENY else ToolApprovalRequiredError
             raise ec(dec, readback_summary=rb, call_sha256=sha)
+        va = cast(dict[str, Any], json.loads(sjson)) if sjson is not None else None
+        rk = cast(Collection[str], r.keys()) if isinstance(r, Mapping) else ()
+        out_v = bind_callable_args(sig, va, rule, rk) if (sig and va is not None) else va
         if dec.verdict is _V.ALLOW:
-            if sjson is None or not self._emit(s, pg, n, _V.ALLOW, dec.reason_code, m4):
+            if out_v is None or not self._emit(s, pg, n, _V.ALLOW, dec.reason_code, m4):
                 raise _derr(n, _RC.INTERNAL_ERROR, rb, sha)
-            return n, cast(dict[str, Any], json.loads(sjson))
-        req(not (is_sync and _is_async(self._handler)), "Async approval_handler", TypeError)
+            return n, out_v
+        req(not (sy and _is_async(self._handler)), "Async approval_handler", TypeError)
         clk = self._now(self._ttl_us)
         if clk is None and (self._ttl_us or self._fc):
             self._emit(s, pg, n, _V.DENY, _RC.INTERNAL_ERROR, m4)
             raise _derr(n, _RC.INTERNAL_ERROR, rb, sha)
         iu_i, iu_s, eu_i, eu_s = (0, au.FALLBACK_TIMESTAMP_UTC, None, None) if clk is None else clk
-        hm, rv = (sha, rb, iu_s, eu_s), (n, rb, sha, iu_s, eu_s, dec.reason_code, s.iid)
-        rq = ApprovalRequest.model_validate(dict(zip(_R.split(), rv, strict=True)))
+        hm, rv = (sha, rb, iu_s, eu_s), (n, rb, ut, sha, iu_s, eu_s, dec.reason_code, s.iid)
+        rq = ApprovalRequest.model_validate(dict(zip(_RK, rv, strict=True)))
         if not self._emit(s, _AK.HITL_REQUESTED, n, _V.REQUIRE_APPROVAL, dec.reason_code, hm):
             raise _derr(n, _RC.INTERNAL_ERROR, rb, sha)
-        return n, sjson, rb, sha, self._handler, rq, iu_i, eu_i, hm
+        return n, out_v, rb, sha, self._handler, rq, iu_i, eu_i, hm
 
     def _finish(self, s: _S, ctx: Any, val: Any, fail: bool) -> Any:
-        n, sjson, rb, sha, _, _, iu, eu, hm = ctx
+        n, out_v, rb, sha, _, _, iu, eu, hm = ctx
         req(not s.closed, f"Cannot run in closed session {s.iid!r}", RuntimeError)
         self._check_latch(s, n)
         rv, rc = _V.DENY, _RC.INTERNAL_ERROR
@@ -344,13 +374,15 @@ class ToolGuard:
                 rv, rc = (_V.DENY, _RC.CONFIRMATION_EXPIRED) if exp else (_V.ALLOW, _MARA)
         det = au.DETAIL_HITL_VERIFIED if rv is _V.ALLOW else None
         if self._emit(s, _AK.HITL_RESOLVED, n, rv, rc, hm, det) and rv is _V.ALLOW:
-            return n, cast(dict[str, Any], json.loads(sjson))
+            return n, out_v
         raise _derr(n, _RC.INTERNAL_ERROR if rv is _V.ALLOW else rc, rb, sha)
 
-    def _gate_sync(self, tn: Any, raw: Any, bf: bool = False, nae: bool = False) -> Any:
+    def _gate_sync(
+        self, tn: Any, raw: Any, bf: bool = False, nae: bool = False, sig: Any = None
+    ) -> Any:
         s, ep = self._acquire()
         try:
-            if len(out := self._begin(s, tn, raw, bf, nae, True)) == 2:
+            if len(out := self._begin(s, tn, raw, bf, nae, True, sig)) == 2:
                 return out
             try:
                 res, fail = cast(object, out[4](out[5])), False
@@ -367,10 +399,12 @@ class ToolGuard:
             if ep:
                 s.closed = True
 
-    async def _gate_async(self, tn: Any, raw: Any, bf: bool = False, nae: bool = False) -> Any:
+    async def _gate_async(
+        self, tn: Any, raw: Any, bf: bool = False, nae: bool = False, sig: Any = None
+    ) -> Any:
         s, ep = self._acquire()
         try:
-            if len(out := self._begin(s, tn, raw, bf, nae, False)) == 2:
+            if len(out := self._begin(s, tn, raw, bf, nae, False, sig)) == 2:
                 return out
             try:
                 res: object = out[4](out[5])
@@ -384,12 +418,13 @@ class ToolGuard:
 
     def _run_s(self, fn: Any, a: Any, kw: Any, sig: Any = None, tn: Any = _UNSET) -> Any:
         s, name, raw = _prep(fn, a, kw, sig, tn)
-        return _apply(s, self._gate_sync(name, raw, bf=raw is None)[1], fn)
+        pos, bkw = self._gate_sync(name, raw, bf=raw is None, sig=s)[1]
+        return fn(*pos, **bkw)
 
     async def _run_a(self, fn: Any, a: Any, kw: Any, sig: Any = None, tn: Any = _UNSET) -> Any:
         s, name, raw = _prep(fn, a, kw, sig, tn)
-        res = _apply(s, (await self._gate_async(name, raw, bf=raw is None))[1], fn)
-        return await res if inspect.isawaitable(res) else res
+        pos, bkw = (await self._gate_async(name, raw, bf=raw is None, sig=s))[1]
+        return await res if inspect.isawaitable(res := fn(*pos, **bkw)) else res
 
     def _wrap[F: Callable[..., Any]](self, fn: F, name: str | None) -> F:
         sig, tn = _inspect_fn(fn), getattr(fn, "__name__", None) if name is None else name

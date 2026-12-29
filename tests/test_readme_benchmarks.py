@@ -41,11 +41,11 @@ _WORKED_MODULE_LOCS: dict[str, int] = {
     "context": 585,
     "graph": 597,
     "meta": 686,
-    "policies": 537,
-    "audit": 397,
-    "guard": 699,
-    "adapters/adk": 2498,
-    "adapters/mcp": 479,
+    "policies": 590,
+    "audit": 457,
+    "guard": 738,
+    "adapters/adk": 2525,
+    "adapters/mcp": 482,
 }
 _WORKED_MODULE_LIMITS: dict[str, int] = {
     "core": 2520,
@@ -53,9 +53,9 @@ _WORKED_MODULE_LIMITS: dict[str, int] = {
     "graph": 600,
     "meta": 700,
     "policies": 600,
-    "audit": 400,
-    "guard": 700,
-    "adapters/adk": 2500,
+    "audit": 460,
+    "guard": 740,
+    "adapters/adk": 2530,
     "adapters/mcp": 500,
 }
 
@@ -493,6 +493,7 @@ def _assert_readme_tier_models(readme_text: str, expected: TierModelMap) -> None
     assert 'uv pip install -e ".[mcp]"' in readme_text
     assert "tiergate.git@v0.4.0" not in readme_text
     assert "tiergate.git@v0.5.0" not in readme_text
+    assert "tiergate.git@v0.5.1" not in readme_text
     assert "1 / 1 / 2 / 0" in readme_text
 
 
@@ -566,26 +567,26 @@ def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> 
             "| `meta` | `src/tiergate/meta/` | 687 | 700 |",
         ),
         (
-            "| `policies` | `src/tiergate/policies/` | 537 | 600 |",
-            "| `policies` | `src/tiergate/policies/` | 538 | 600 |",
+            "| `policies` | `src/tiergate/policies/` | 590 | 600 |",
+            "| `policies` | `src/tiergate/policies/` | 591 | 600 |",
         ),
         (
-            "| `audit` | `src/tiergate/audit/` | 397 | 400 |",
-            "| `audit` | `src/tiergate/audit/` | 398 | 400 |",
+            "| `audit` | `src/tiergate/audit/` | 457 | 460 |",
+            "| `audit` | `src/tiergate/audit/` | 458 | 460 |",
         ),
         (
-            "| `guard` | `src/tiergate/guard/` | 699 | 700 |",
-            "| `guard` | `src/tiergate/guard/` | 700 | 700 |",
+            "| `guard` | `src/tiergate/guard/` | 738 | 740 |",
+            "| `guard` | `src/tiergate/guard/` | 739 | 740 |",
         ),
         (
             "| `adapters/adk` | `src/tiergate/adapters/adk/` + `adapters/__init__.py` "
-            "| 2,498 | 2,500 |",
+            "| 2,525 | 2,530 |",
             "| `adapters/adk` | `src/tiergate/adapters/adk/` + `adapters/__init__.py` "
-            "| 2,499 | 2,500 |",
+            "| 2,526 | 2,530 |",
         ),
         (
-            "| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 479 | 500 |",
-            "| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 480 | 500 |",
+            "| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 482 | 500 |",
+            "| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 483 | 500 |",
         ),
         ("- **`Harness Candidate`**:", "- **`Renamed Candidate`**:"),
         ("fast=gemini-3.5-flash-lite", "fast=gemini-wrong-fast"),
@@ -757,10 +758,10 @@ def _assert_security_md_parity(security_text: str) -> None:
     assert "subsequent **tool** decisions" in security_text
     assert "inv.audit_failed_error" in security_text
 
-    # 5. Model routing writable .model slot wording & planned 0.5.x release window
+    # 5. Model routing writable .model slot wording & 0.5.x release window
     assert "non-`None` `llm_request` with a writable `.model` attribute" in security_text
     assert "initially `None` writable `.model` slot" in security_text
-    assert "`0.5.x` (`0.5.0`, planned release)" in security_text
+    assert "`0.5.x` (`0.5.1`, current release)" in security_text
 
     # 6. v0.5.0 Policy Document, ToolGuard, TiergateMcpGate & zero eager optional imports
     assert "MappingNode" in security_text

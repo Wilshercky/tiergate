@@ -13,7 +13,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_package_exports_version() -> None:
-    assert tiergate.__version__ == "0.5.0"
+    assert tiergate.__version__ == "0.5.1"
 
 
 def test_pyproject_core_dependencies_and_atomic_optional_extras() -> None:
