@@ -83,3 +83,15 @@ _Avoid_: proxy daemon, HTTP gateway, middleware server
 **Response Quarantine**:
 Opt-in inspection and isolation of untrusted tool outputs using prompt-injection detection, delimited wrapping, or fail-closed blocking before returning content to a model.
 _Avoid_: output sanitizer, response filter, prompt cleaner
+
+**Policy Scaffolder**:
+Fail-closed CLI generator that inspects an offline tool schema file or local stdio MCP server and emits a valid Policy Document defaulting discovered rules to deny or require_approval while degrading unsupported schemas to deny.
+_Avoid_: policy generator, auto-allow wizard, schema converter
+
+**Declarative Policy Test**:
+Versioned, data-only assertion suite executed offline by the Policy CLI to verify deterministic Policy Gate verdicts, reason codes, and separated readback outputs across tool, resource, and prompt surfaces.
+_Avoid_: policy spec test, golden fixture, compliance script
+
+**Continuation Elicitation**:
+Single-round 2026-07-28 SEP-2322 MCP approval flow returning InputRequiredResult with an opaque single-use HMAC-SHA256 request_state token and verifying retried arguments and input_responses before upstream execution.
+_Avoid_: stateless prompt retry, callback token, session resume

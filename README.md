@@ -296,7 +296,7 @@ Measured by `scripts/check_harness.py` (non-empty, non-comment code lines):
 
 ## Domain Vocabulary & Project Docs
 
-`tiergate` uses 20 canonical domain terms locked in [GLOSSARY.md](GLOSSARY.md):
+`tiergate` uses 23 canonical domain terms locked in [GLOSSARY.md](GLOSSARY.md):
 
 - **`Stage`**: One bounded logical phase of a workflow (`Triage`, `Plan`, `Execute`, or `Verify`).
 - **`Tier`**: A named capability and cost slot (`fast`, `balanced`, or `frontier`) mapped by configuration to a concrete model for a given `Stage`.
@@ -318,10 +318,13 @@ Measured by `scripts/check_harness.py` (non-empty, non-comment code lines):
 - **`Policy CLI`**: Command-line interface for validating declarative policy documents, simulating tool decisions with separated readback, and launching the stdio proxy.
 - **`Stdio MCP Proxy`**: Local subprocess bridge that exposes a closed-by-default tool-only MCP server over standard I/O in front of an existing MCP server command.
 - **`Response Quarantine`**: Opt-in inspection and isolation of untrusted tool outputs using prompt-injection detection, delimited wrapping, or fail-closed blocking before returning content to a model.
+- **`Policy Scaffolder`**: Fail-closed CLI generator that inspects an offline tool schema file or local stdio MCP server and emits a valid Policy Document defaulting discovered rules to deny or require_approval while degrading unsupported schemas to deny.
+- **`Declarative Policy Test`**: Versioned, data-only assertion suite executed offline by the Policy CLI to verify deterministic Policy Gate verdicts, reason codes, and separated readback outputs across tool, resource, and prompt surfaces.
+- **`Continuation Elicitation`**: Single-round 2026-07-28 SEP-2322 MCP approval flow returning InputRequiredResult with an opaque single-use HMAC-SHA256 request_state token and verifying retried arguments and input_responses before upstream execution.
 
 Core design and governance documents:
 
-- [GLOSSARY.md](GLOSSARY.md): 20 canonical domain terms.
+- [GLOSSARY.md](GLOSSARY.md): 23 canonical domain terms.
 - [ADR-0001](docs/adr/0001-standalone-core-gemini-adk.md): Standalone core, narrow `ProviderClient` protocol, and optional `[adk]` adapter isolation.
 - [ADR-0002](docs/adr/0002-deterministic-eval-cassette-replay.md): Deterministic-first CI grading, offline `Cassette` `Replay`, and personal-key recording cap.
 - [ADR-0003](docs/adr/0003-modular-loc-adk-split-optimizer-boundary.md): Modular per-package LOC ceilings, `[adk]` subpackage split, and SHA-256 immutable optimizer boundary.
