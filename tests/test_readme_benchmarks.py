@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
 import sys
 from collections import Counter
 from collections.abc import Mapping
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
@@ -22,6 +23,11 @@ from tiergate import (
 )
 from tiergate.adapters.adk import DEFAULT_TIER_MODELS as ADK_DEFAULT_TIER_MODELS
 from tiergate.audit import SENSITIVE_KEY_SUBSTRINGS
+from tiergate.cli import (
+    _build_mcp_proxy_config,  # pyright: ignore[reportPrivateUsage]
+    _split_mcp_proxy_argv,  # pyright: ignore[reportPrivateUsage]
+    build_parser,
+)
 from tiergate.context import extract_scenario_contexts
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -508,6 +514,7 @@ def _assert_readme_tier_models(readme_text: str, expected: TierModelMap) -> None
     assert "tiergate.git@v0.5.0" not in readme_text
     assert "tiergate.git@v0.5.1" not in readme_text
     assert "tiergate.git@v0.6.0" not in readme_text
+    assert "tiergate.git@v0.7.0" not in readme_text
     assert "1 / 1 / 2 / 0" in readme_text
     assert "claude_desktop_config.json" in readme_text
     assert ".cursor/mcp.json" in readme_text
@@ -516,6 +523,10 @@ def _assert_readme_tier_models(readme_text: str, expected: TierModelMap) -> None
     assert "Policy CLI" in readme_text
     assert "Stdio MCP Proxy" in readme_text
     assert "Response Quarantine" in readme_text
+    assert "tiergate init" in readme_text
+    assert "tiergate test" in readme_text
+    assert "Continuation Elicitation" in readme_text
+    assert '"written by the agent, not checked"' in readme_text
 
 
 def _assert_readme_metadata(
@@ -696,10 +707,14 @@ def test_readme_adr_links_resolve_to_markdown_files() -> None:
         "ADR-0006",
         "ADR-0007",
         "ADR-0008",
+        "ADR-0009",
         "v0.3.0 Spec",
         "v0.4.0 Spec",
         "v0.5.0 Spec",
         "v0.6.0 Spec",
+        "v0.7.0 Spec",
+        "v0.7.0 Clean-Room Audit",
+        "v0.7.0 Engineering Retro",
         "v0.6.0 Clean-Room Audit",
         "v0.6.0 Engineering Retro",
         "v0.5.0 Clean-Room Audit",
@@ -720,6 +735,10 @@ def test_readme_adr_links_resolve_to_markdown_files() -> None:
         target_path = REPO_ROOT / target_rel
         assert target_path.is_file(), f"{label} link target does not exist: {target_path}"
     for example_rel in (
+        "examples/v070_onboarding_mcp_quickstart.py",
+        "examples/v070_tools_export.json",
+        "examples/v070_policy.json",
+        "examples/v070_policy_tests.json",
         "examples/mcp_proxy_quickstart.py",
         "examples/mcp_proxy_policy.json",
         "examples/policy_guard_quickstart.py",
@@ -730,6 +749,10 @@ def test_readme_adr_links_resolve_to_markdown_files() -> None:
     ):
         assert example_rel in readme_text
         assert (REPO_ROOT / example_rel).is_file()
+    assert "docs/adr/0009-onboarding-cli-modern-elicitation-mcp-surfaces.md" in readme_text
+    assert "docs/specs/v0.7.0-onboarding-mcp-completeness.md" in readme_text
+    assert "docs/audit-v0.7.0.md" in readme_text
+    assert "docs/retro-v0.7.0.md" in readme_text
     assert "docs/adr/0007-policy-document-tool-guard-mcp-gate.md" in readme_text
     assert "docs/specs/v0.5.0-policy-doc-guard-mcp.md" in readme_text
     assert "docs/adr/0008-cli-stdio-mcp-proxy-response-quarantine.md" in readme_text
@@ -805,10 +828,12 @@ def _assert_security_md_parity(security_text: str) -> None:
     assert "subsequent **tool** decisions" in security_text
     assert "inv.audit_failed_error" in security_text
 
-    # 5. Model routing writable .model slot wording & 0.6.x release window
+    # 5. Model routing writable .model slot wording & 0.7.x release window
     assert "non-`None` `llm_request` with a writable `.model` attribute" in security_text
     assert "initially `None` writable `.model` slot" in security_text
-    assert "`0.6.x` (`0.6.0`, current release)" in security_text
+    assert "`0.7.x` (`0.7.0`, current release)" in security_text
+    assert '"written by the agent, not checked"' in security_text
+    assert "card-level truncation indicator" in security_text
 
     # 6. v0.5.0 Policy Document, ToolGuard, TiergateMcpGate & zero eager optional imports
     assert "MappingNode" in security_text
@@ -818,17 +843,28 @@ def _assert_security_md_parity(security_text: str) -> None:
     assert "[yaml-isolation]" in security_text
     assert "[mcp-isolation]" in security_text
 
-    # 7. v0.6.0 Policy CLI, Stdio MCP Proxy, Elicitation, Response Quarantine & scope boundaries
+    # 7. v0.6.0 & v0.7.0 Policy CLI, Stdio MCP Proxy, Elicitation, Surfaces & Quarantine
     assert "--scrub-env" in security_text
     assert "--env-allowlist" in security_text
     assert "<= 2025-11-25" in security_text
     assert "2026-07-28" in security_text
+    assert "HMAC-SHA256" in security_text
+    assert "`256`-entry" in security_text
+    assert "shutdown" in security_text
+    assert "pydantic.ValidationError" in security_text
     assert "tiergate_response_blocked: true" in security_text
     assert "upstream_executed: true" in security_text
     assert "Upstream list_tools failed" in security_text
     assert "Client frame exceeded 4 MiB limit" in security_text
     assert "[cli-isolation]" in security_text
     assert "[proxy-isolation]" in security_text
+    assert "[policy-tools-isolation]" in security_text
+    assert "[mcp-ext-isolation]" in security_text
+    assert "ttl_ms=0" in security_text
+    assert 'cache_scope="private"' in security_text
+    assert "/Secrets.env" in security_text
+    assert "filenames containing spaces" in security_text
+    assert "v0.8.0+" in security_text
     for boundary in (
         "resource.uri",
         "resource.mimeType",
@@ -839,8 +875,32 @@ def _assert_security_md_parity(security_text: str) -> None:
         "grandchild processes",
     ):
         assert boundary in security_text, (
-            f"Missing v0.6.0 scope boundary {boundary!r} in SECURITY.md"
+            f"Missing v0.7.0 scope boundary {boundary!r} in SECURITY.md"
         )
+
+
+def test_readme_desktop_client_json_snippets_parse_and_validate_cli_flags() -> None:
+    """Every JSON desktop client config snippet in README.md parses cleanly and validates flags."""
+    readme_text = README_PATH.read_text(encoding="utf-8")
+    json_blocks = re.findall(r"```json\n(.*?)\n```", readme_text, flags=re.DOTALL)
+    assert len(json_blocks) >= 3, "Expected at least 3 desktop client JSON snippets in README.md"
+    validated_servers = 0
+    parser = build_parser()
+    for raw_block in json_blocks:
+        parsed: Any = json.loads(raw_block)
+        if not isinstance(parsed, dict) or "mcpServers" not in parsed:
+            continue
+        servers = cast(dict[str, Any], parsed["mcpServers"])
+        for entry in servers.values():
+            assert entry["command"] == "tiergate"
+            raw_args = cast(list[str], entry["args"])
+            flag_argv, has_sep, upstream_argv = _split_mcp_proxy_argv(raw_args)
+            ns = parser.parse_args(flag_argv)
+            assert ns.command == "mcp-proxy"
+            cfg = _build_mcp_proxy_config(ns, has_sep=has_sep, upstream_argv=upstream_argv)
+            assert cfg.upstream_argv == upstream_argv
+            validated_servers += 1
+    assert validated_servers == 3
 
 
 def test_security_md_matches_v040_audit_redaction_and_routing_contracts() -> None:

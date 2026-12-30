@@ -1,0 +1,94 @@
+{
+  "schema_version": 1,
+  "rules": {
+    "lookup_order": {
+      "verdict": "allow",
+      "args": {
+        "order_id": {
+          "type": "str",
+          "pattern": "^ORD-[0-9]{4}$"
+        },
+        "cursor": {
+          "type": "str",
+          "required": false,
+          "max_length": 64
+        }
+      }
+    },
+    "issue_refund": {
+      "verdict": "require_approval",
+      "target_arg_keys": [
+        "order_id"
+      ],
+      "unverified_text_arg_keys": [
+        "reason"
+      ],
+      "args": {
+        "order_id": {
+          "type": "str",
+          "min_length": 4,
+          "max_length": 16
+        },
+        "amount_usd": {
+          "type": "float",
+          "gt": 0.0,
+          "le": 1000.0
+        },
+        "api_key": {
+          "type": "str",
+          "required": false
+        },
+        "reason": {
+          "type": "str",
+          "required": false,
+          "max_length": 200
+        }
+      }
+    },
+    "drop_database": {
+      "verdict": "deny",
+      "args": {}
+    }
+  },
+  "resources": {
+    "allowed_schemes": [
+      "file",
+      "docs"
+    ],
+    "allow_uris": [
+      "docs://runbooks/billing.md"
+    ],
+    "allow_uri_prefixes": [
+      "file:///workspace/docs"
+    ],
+    "deny_uris": [
+      "file:///workspace/docs/secrets.env"
+    ],
+    "deny_uri_prefixes": [
+      "file:///workspace/docs/private"
+    ],
+    "allow_templates": false,
+    "max_resource_bytes": 262144
+  },
+  "prompts": {
+    "rules": {
+      "summarize_incident": {
+        "verdict": "allow",
+        "args": {
+          "incident_id": {
+            "type": "str",
+            "pattern": "^INC-[0-9]{4,8}$"
+          },
+          "focus_area": {
+            "type": "str",
+            "required": false
+          }
+        }
+      },
+      "raw_system_override": {
+        "verdict": "deny",
+        "args": {}
+      }
+    }
+  }
+}
