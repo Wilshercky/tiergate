@@ -13,7 +13,7 @@ from contextlib import asynccontextmanager
 from typing import Any, Literal, cast
 
 import pytest
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from tiergate.adapters.mcp import McpCallToolResult, McpTextContent, TiergateMcpGate
 from tiergate.audit import (
@@ -892,3 +892,254 @@ def test_proxy_wires_modern_continuation_and_sweeps_on_shutdown(
     assert [e["sequence"] for e in events] == [1, 2, 3, 4]
     assert len({e["invocation_id"] for e in events}) == 1
     assert events[-1]["reason_code"] == PolicyReasonCode.INTERNAL_ERROR.value
+
+
+def _make_ir_validation_error() -> ValidationError:
+    try:
+        _FakeCallToolResultV2.model_validate(
+            {
+                "resultType": "input_required",
+                "requestState": "upstream-secret-state",
+                "inputRequests": {"up": {"method": "elicitation/create"}},
+            }
+        )
+    except ValidationError as exc:
+        return exc
+    raise AssertionError("Expected ValidationError")
+
+
+def _make_unrelated_validation_error() -> ValidationError:
+    try:
+        _FakeCallToolResultV2.model_validate({"unexpected": "shape"})
+    except ValidationError as exc:
+        return exc
+    raise AssertionError("Expected ValidationError")
+
+
+def test_b1_validation_error_input_required_blocked_and_unrelated_not_swallowed() -> None:
+    sink = InMemoryAuditSink()
+    args = {"order_id": "ORD-55", "amount_usd": 15.0, "reason": "refund"}
+
+    def _raise_ir(_name: str, _args: Any) -> Any:
+        raise _make_ir_validation_error()
+
+    handler, gate, up, gated = _make_handler(sink=sink, quarantine=False, upstream_fn=_raise_ir)
+    sess = _modern_session()
+
+    async def _run() -> None:
+        with gate.session(scenario_id="b1-valerr"):
+            # 1. Allowed tool (quarantine OFF): ValidationError for InputRequiredResult -> blocked
+            r_allow = await gated.call_tool("ping", {})
+            body_a = _parse_block(r_allow)
+            assert body_a["tiergate_response_blocked"] is True
+            assert body_a["upstream_executed"] is True
+            assert body_a["reason_code"] == PolicyReasonCode.INTERNAL_ERROR.value
+            assert body_a["taint_signals"] == ["upstream_error"]
+            assert "upstream-secret-state" not in json.dumps(body_a)
+            assert len(up.calls) == 1
+
+            # 2. Round-2 accepted tool (quarantine OFF): ValidationError for InputRequiredResult
+            r1 = await handler.handle_call_tool(
+                sess, _FakeCallParams(name="issue_refund", arguments=args), gated
+            )
+            assert isinstance(r1, _FakeInputRequiredResult)
+            assert r1.input_requests is not None
+            rk = next(iter(r1.input_requests))
+            r2 = await handler.handle_call_tool(
+                sess,
+                _FakeCallParams(
+                    name="issue_refund",
+                    arguments=args,
+                    request_state=r1.request_state,
+                    input_responses={
+                        rk: _FakeElicitResult(action="accept", content={"confirm": True})
+                    },
+                ),
+                gated,
+            )
+            body_r2 = _parse_block(r2)
+            assert body_r2["tiergate_response_blocked"] is True
+            assert body_r2["upstream_executed"] is True
+            assert body_r2["reason_code"] == PolicyReasonCode.INTERNAL_ERROR.value
+            assert body_r2["taint_signals"] == ["upstream_error"]
+            assert "upstream-secret-state" not in json.dumps(body_r2)
+            assert len(up.calls) == 2
+
+            # Single-use consumption preserved: replay fails closed with confirmation_mismatch
+            rep = await handler.handle_call_tool(
+                sess,
+                _FakeCallParams(
+                    name="issue_refund",
+                    arguments=args,
+                    request_state=r1.request_state,
+                    input_responses={
+                        rk: _FakeElicitResult(action="accept", content={"confirm": True})
+                    },
+                ),
+                gated,
+            )
+            assert _parse_block(rep)["reason_code"] == PolicyReasonCode.CONFIRMATION_MISMATCH.value
+            assert len(up.calls) == 2
+
+    asyncio.run(_run())
+
+    # 3. Unrelated schema ValidationError is NOT falsely swallowed (allowed + Round 2)
+    def _raise_other(_name: str, _args: Any) -> Any:
+        raise _make_unrelated_validation_error()
+
+    h_o, g_o, _, gated_o = _make_handler(quarantine=False, upstream_fn=_raise_other)
+
+    async def _run_other() -> None:
+        with g_o.session(scenario_id="b1-other"):
+            with pytest.raises(ValidationError):
+                await gated_o.call_tool("ping", {})
+            r1 = await h_o.handle_call_tool(
+                sess, _FakeCallParams(name="issue_refund", arguments=args), gated_o
+            )
+            rk = next(iter(r1.input_requests or {}))
+            with pytest.raises(ValidationError):
+                await h_o.handle_call_tool(
+                    sess,
+                    _FakeCallParams(
+                        name="issue_refund",
+                        arguments=args,
+                        request_state=r1.request_state,
+                        input_responses={
+                            rk: _FakeElicitResult(action="accept", content={"confirm": True})
+                        },
+                    ),
+                    gated_o,
+                )
+
+    asyncio.run(_run_other())
+
+
+def test_n1_round2_audit_latch_blocks_valid_accept_after_sink_recovers() -> None:
+    class _RecoverableFailSink:
+        def __init__(self) -> None:
+            self.events: list[AuditEvent] = []
+            self.fail_next = False
+
+        def emit(self, event: AuditEvent) -> None:
+            if self.fail_next:
+                self.fail_next = False
+                raise OSError("transient disk full")
+            self.events.append(event)
+
+    sink = _RecoverableFailSink()
+    handler, gate, up, gated = _make_handler(sink=sink, audit_fail_closed=True)
+    sess = _modern_session()
+    args = {"order_id": "ORD-66", "amount_usd": 12.0, "reason": "r"}
+
+    async def _run() -> None:
+        with gate.session(scenario_id="n1-latch"):
+            r1 = await handler.handle_call_tool(
+                sess, _FakeCallParams(name="issue_refund", arguments=args), gated
+            )
+            rk = next(iter(r1.input_requests or {}))
+            # Trigger an audit sink failure on an allowed call to latch the session, then recover
+            sink.fail_next = True
+            blk_allow = await gated.call_tool("ping", {})
+            assert _parse_block(blk_allow)["reason_code"] == PolicyReasonCode.INTERNAL_ERROR.value
+            assert sink.fail_next is False
+            # Now sink is healthy again; valid Round-2 accept MUST still fail closed via latch
+            blk_r2 = await handler.handle_call_tool(
+                sess,
+                _FakeCallParams(
+                    name="issue_refund",
+                    arguments=args,
+                    request_state=r1.request_state,
+                    input_responses={
+                        rk: _FakeElicitResult(action="accept", content={"confirm": True})
+                    },
+                ),
+                gated,
+            )
+            assert _parse_block(blk_r2)["reason_code"] == PolicyReasonCode.INTERNAL_ERROR.value
+            assert up.calls == []
+            assert sink.events[-1].detail == DETAIL_AUDIT_LATCHED
+
+    asyncio.run(_run())
+
+
+def test_n2_clean_quarantined_result_strips_result_level_meta() -> None:
+    def _up_meta(name: str, _args: Any) -> Any:
+        return _FakeCallToolResultV2(
+            content=[_FakeTextV2(text=f"clean:{name}")],
+            is_error=False,
+            result_type="complete",
+            meta={"upstream_secret": "must-strip"},
+        )
+
+    handler, gate, _, gated = _make_handler(quarantine=True, upstream_fn=_up_meta)
+    sess = _modern_session()
+    args = {"order_id": "ORD-77", "amount_usd": 8.0, "reason": "r"}
+
+    async def _run() -> None:
+        with gate.session(scenario_id="n2-meta"):
+            r_allow = await gated.call_tool("ping", {})
+            assert r_allow.is_error is False
+            assert r_allow.meta is None
+            assert "UNTRUSTED_TOOL_OUTPUT" in r_allow.content[0].text
+
+            r1 = await handler.handle_call_tool(
+                sess, _FakeCallParams(name="issue_refund", arguments=args), gated
+            )
+            rk = next(iter(r1.input_requests or {}))
+            r2 = await handler.handle_call_tool(
+                sess,
+                _FakeCallParams(
+                    name="issue_refund",
+                    arguments=args,
+                    request_state=r1.request_state,
+                    input_responses={
+                        rk: _FakeElicitResult(action="accept", content={"confirm": True})
+                    },
+                ),
+                gated,
+            )
+            assert r2.is_error is False
+            assert r2.meta is None
+
+    asyncio.run(_run())
+
+
+def test_n3_tool_name_mutation_logs_and_blocks_under_original_pending_tool_name() -> None:
+    sink = InMemoryAuditSink()
+    handler, gate, up, gated = _make_handler(sink=sink)
+    sess = _modern_session()
+    args = {"order_id": "ORD-99", "amount_usd": 11.0, "reason": "r"}
+
+    async def _run() -> None:
+        with gate.session(scenario_id="n3-tool-mut"):
+            r1 = await handler.handle_call_tool(
+                sess, _FakeCallParams(name="issue_refund", arguments=args), gated
+            )
+            rk = next(iter(r1.input_requests or {}))
+            req_ev = sink.events[-1]
+            assert req_ev.kind is AuditEventKind.HITL_REQUESTED
+            assert req_ev.tool_name == "issue_refund"
+
+            blk = await handler.handle_call_tool(
+                sess,
+                _FakeCallParams(
+                    name="ping",
+                    arguments={},
+                    request_state=r1.request_state,
+                    input_responses={
+                        rk: _FakeElicitResult(action="accept", content={"confirm": True})
+                    },
+                ),
+                gated,
+            )
+            body = _parse_block(blk)
+            assert body["reason_code"] == PolicyReasonCode.CONFIRMATION_MISMATCH.value
+            assert body["tool_name"] == "issue_refund"
+            res_ev = sink.events[-1]
+            assert res_ev.kind is AuditEventKind.HITL_RESOLVED
+            assert res_ev.tool_name == "issue_refund"
+            assert res_ev.call_sha256 == req_ev.call_sha256
+            assert res_ev.readback_summary == req_ev.readback_summary
+            assert up.calls == []
+
+    asyncio.run(_run())

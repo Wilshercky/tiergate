@@ -17,6 +17,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, cast
 
+from pydantic import ValidationError
+
 from tiergate import audit as au
 from tiergate import guard as gd
 from tiergate import models as m
@@ -268,7 +270,7 @@ class ContinuationElicitationHandler:
                 or not hmac.compare_digest(sha, sha0)
                 or dec.verdict is not _V.REQUIRE_APPROVAL
             ):
-                return self._deny(s, n, _CM, hm, ut)
+                return self._deny(s, ent.tool_name, _CM, hm, ut)
             ok_m = isinstance(ir, Mapping) and set(cast(Mapping[Any, Any], ir)) == {ent.req_key}
             resp = cast(Mapping[Any, Any], ir)[ent.req_key] if ok_m else None
             is_r = ("roots" in resp) if isinstance(resp, Mapping) else hasattr(resp, "roots")
@@ -308,8 +310,8 @@ class ContinuationElicitationHandler:
                 return await self._gate._exec_client_q(s, n, va, sha0, self._call_up)
             try:
                 raw = await self._call_up(n, va)
-            except RuntimeError as exc:
-                if "inputrequiredresult" in str(exc).lower():
+            except (RuntimeError, ValidationError) as exc:
+                if cast(Any, mcp_gate)._is_ir_exc(exc):
                     det = au.DETAIL_RESPONSE_QUARANTINE_UPSTREAM_ERROR
                     return self._gate._pmk(n, _IE, det, sha0, ("upstream_error",))
                 raise

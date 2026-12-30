@@ -12,10 +12,13 @@ import re
 import types
 import weakref
 from collections.abc import Awaitable, Callable, Iterable, Mapping, MutableMapping, Sequence
+from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import partial, wraps
 from typing import Annotated, Any, Literal, Union, cast, get_args, get_origin, get_type_hints
+
+from pydantic import ValidationError
 
 from tiergate import audit as au
 from tiergate import guard as gd
@@ -398,6 +401,17 @@ type _CM = tuple[Any, TiergateMcpGate, bool, bool]
 _CLIENT_META: weakref.WeakKeyDictionary[_GatedClientSession, _CM] = weakref.WeakKeyDictionary()
 
 
+def _is_ir_exc(exc: Exception) -> bool:
+    if isinstance(exc, RuntimeError):
+        return "inputrequiredresult" in str(exc).lower()
+    ks = ("inputRequests", "input_requests", "requestState", "request_state")
+    return isinstance(exc, ValidationError) and any(
+        isinstance(v := e.get("input"), Mapping)
+        and (_get_dual(v, "result_type") == "input_required" or any(k in v for k in ks))
+        for e in exc.errors()
+    )
+
+
 class _GatedClientSession:
     def __init__(self, s: Any, g: TiergateMcpGate, rb: bool, fl: bool, ok: frozenset[str]) -> None:
         self._session, self._gate, self._allowed, self._rb, self._fl = s, g, ok, rb, fl
@@ -414,13 +428,10 @@ class _GatedClientSession:
         return await self._session.__aexit__(*ei)
 
     async def call_tool(self, name: Any, arguments: Any = None, *a: Any, **kw: Any) -> Any:
-        c = self._session.call_tool
-        if "allow_input_required" not in kw:
-            try:
-                if "allow_input_required" in inspect.signature(c).parameters:
-                    kw = {**kw, "allow_input_required": False}
-            except (TypeError, ValueError):
-                pass
+        c, air = self._session.call_tool, "allow_input_required"
+        with suppress(TypeError, ValueError):
+            if air not in kw and air in inspect.signature(c).parameters:
+                kw = {**kw, air: False}
 
         async def _ex(cn: str, va: dict[str, m.JsonValue]) -> Any:
             return await (c(cn, va, *a, **kw) if a else c(cn, arguments=va, **kw))
@@ -430,15 +441,14 @@ class _GatedClientSession:
             return await g._call_client_q(name, arguments, _ex, self._rb)
         try:
             res = await self._gate.acall_tool(name, arguments, _ex, raise_on_block=self._rb)
-        except RuntimeError as exc:
-            if "inputrequiredresult" in str(exc).lower():
-                cn = name if isinstance(name, str) and name else "<invalid>"
-                return g._pmk(cn, _RC.INTERNAL_ERROR, _UE, None, ("upstream_error",))
-            raise
-        if _get_dual(res, "result_type") == "input_required":
+            if _get_dual(res, "result_type") == "input_required":
+                raise RuntimeError("InputRequiredResult")
+            return res
+        except (RuntimeError, ValidationError) as exc:
+            if not _is_ir_exc(exc):
+                raise
             cn = name if isinstance(name, str) and name else "<invalid>"
             return g._pmk(cn, _RC.INTERNAL_ERROR, _UE, None, ("upstream_error",))
-        return res
 
     async def list_tools(self, cursor: str | None = None, *, params: Any = None, **kw: Any) -> Any:
         if cursor is not None and params is not None:
@@ -508,12 +518,8 @@ class TiergateMcpGate:
                 u: Any = {**_BLK_U, "content": [it]}
                 return _qcopy(t, **({**u, "meta": None} if ks and "meta" in ks else u))
         kw: dict[str, Any] = {"content": [it], _real_field(rc, "is_error") or "isError": True}
-        for lk, lv in (("structured_content", None), ("result_type", "complete")):
-            if (rk := _real_field(rc, lk)) is not None:
-                kw[rk] = lv
-        if (ks := _fields(rc)) and "meta" in ks:
-            kw["meta"] = None
-        return rc(**kw)
+        kw |= {rk: v for k, v in _BLK_U.items() if k != "is_error" and (rk := _real_field(rc, k))}
+        return rc(**({**kw, "meta": None} if (ks := _fields(rc)) and "meta" in ks else kw))
 
     def _blocked(self, exc: gd.ToolPolicyBlockedError) -> Any:
         d, det = exc.decision, au.REASON_CODE_DEFAULT_DETAILS[exc.decision.reason_code]
