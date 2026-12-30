@@ -10,7 +10,8 @@
         },
         "cursor": {
           "type": "str",
-          "required": false
+          "required": false,
+          "max_length": 64
         }
       }
     },
@@ -35,13 +36,12 @@
         },
         "api_key": {
           "type": "str",
-          "required": false,
-          "default": ""
+          "required": false
         },
         "reason": {
           "type": "str",
           "required": false,
-          "default": ""
+          "max_length": 200
         }
       }
     },

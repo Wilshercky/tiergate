@@ -77,7 +77,7 @@ Command-line interface for validating declarative policy documents, simulating t
 _Avoid_: admin tool, policy runner, CLI wrapper
 
 **Stdio MCP Proxy**:
-Local subprocess bridge that exposes a closed-by-default tool-only MCP server over standard I/O in front of an existing MCP server command.
+Local subprocess bridge that exposes a closed-by-default MCP server (tools-only by default, with opt-in Resources and Prompts) over standard I/O in front of an existing MCP server command.
 _Avoid_: proxy daemon, HTTP gateway, middleware server
 
 **Response Quarantine**:

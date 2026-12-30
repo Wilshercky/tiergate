@@ -336,7 +336,7 @@ Measured by `scripts/check_harness.py` (non-empty, non-comment code lines):
 - **`Policy Document`**: A declarative, versioned policy specification defining tool rules, argument constraints, and approval requirements independently of any agent runtime.
 - **`Tool Guard`**: A runtime enforcement boundary that validates, gates, enforces approval requirements, and audits tool invocations against a policy without requiring a specific agent framework.
 - **`Policy CLI`**: Command-line interface for validating declarative policy documents, simulating tool decisions with separated readback, and launching the stdio proxy.
-- **`Stdio MCP Proxy`**: Local subprocess bridge that exposes a closed-by-default tool-only MCP server over standard I/O in front of an existing MCP server command.
+- **`Stdio MCP Proxy`**: Local subprocess bridge that exposes a closed-by-default MCP server (tools-only by default, with opt-in Resources and Prompts) over standard I/O in front of an existing MCP server command.
 - **`Response Quarantine`**: Opt-in inspection and isolation of untrusted tool outputs using prompt-injection detection, delimited wrapping, or fail-closed blocking before returning content to a model.
 - **`Policy Scaffolder`**: Fail-closed CLI generator that inspects an offline tool schema file or local stdio MCP server and emits a valid Policy Document defaulting discovered rules to deny or require_approval while degrading unsupported schemas to deny.
 - **`Declarative Policy Test`**: Versioned, data-only assertion suite executed offline by the Policy CLI to verify deterministic Policy Gate verdicts, reason codes, and separated readback outputs across tool, resource, and prompt surfaces.

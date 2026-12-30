@@ -13,7 +13,9 @@ Demonstrates:
   5. `tiergate mcp-proxy` (`run_stdio_proxy`) with opt-in Resources & Prompts, Response Quarantine
      (`_meta` clearing and cache-hint reset), 2026-07-28 SEP-2322 Continuation Elicitation
      (Round-1 InputRequiredResult, Round-2 valid accept, replay confirmation_mismatch), and
-     `0o600` JSONL `Audit Event` logging.
+     `0o600` JSONL `Audit Event` logging. Step 5 runs against an in-process demo SDK
+     (`_make_demo_sdk`) so it remains deterministic across core-only and `mcp 1.x`/`2.x`
+     environments.
 
 Real CLI usage (after `pip install "tiergate[mcp]"`):
     tiergate init --from-tools-json examples/v070_tools_export.json --output ./policy.json

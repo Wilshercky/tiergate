@@ -37,6 +37,9 @@
             "exclusiveMinimum": 0.0,
             "maximum": 1000.0
           },
+          "api_key": {
+            "type": "string"
+          },
           "reason": {
             "type": "string",
             "maxLength": 200
