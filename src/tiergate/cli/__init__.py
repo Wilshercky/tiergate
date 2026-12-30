@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Literal, NoReturn, cast
 
 from tiergate.guard import (
+    PolicyBundle,
     _eval_call,  # pyright: ignore[reportPrivateUsage]
     load_policy_bundle,
     load_tool_policy,
@@ -453,7 +454,7 @@ def _run_test(args: argparse.Namespace) -> int:
     return 0 if report.passed else 1
 
 
-def _dispatch_mcp_proxy(config: McpProxyConfig, policy: ToolPolicy) -> int:
+def _dispatch_mcp_proxy(config: McpProxyConfig, policy: ToolPolicy | PolicyBundle) -> int:
     from tiergate.proxy import run_stdio_proxy_sync
 
     return run_stdio_proxy_sync(config, policy)
@@ -466,8 +467,8 @@ def _run_mcp_proxy(
     upstream_argv: tuple[str, ...],
 ) -> int:
     config = _build_mcp_proxy_config(args, has_sep=has_sep, upstream_argv=upstream_argv)
-    policy = load_tool_policy(config.policy_path)
-    return _dispatch_mcp_proxy(config, policy)
+    bundle = load_policy_bundle(config.policy_path)
+    return _dispatch_mcp_proxy(config, bundle)
 
 
 def build_parser() -> argparse.ArgumentParser:

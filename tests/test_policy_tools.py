@@ -327,7 +327,7 @@ def test_scaffold_rejects_empty_duplicate_nonfinite_and_invalid_live_placeholder
     with pytest.raises(ValueError, match="Non-finite"):
         scaffold_policy_from_tools_json(p_nan)
 
-    with pytest.raises(RuntimeError, match="M28"):
+    with pytest.raises(ImportError, match="tiergate\\[mcp\\]"):
         inspect_live_stdio(("python", "-m", "dummy"))
 
 
@@ -601,3 +601,276 @@ def test_n5_declarative_test_runner_handles_lone_surrogate_without_crashing(
     rep = run_policy_tests(pol, cases)
     assert rep.passed is True
     assert rep.results[0].actual_reason_code == "schema_violation"
+
+
+def test_r2_1_anyof_inner_enum_maps_cleanly_to_nullable_enum(tmp_path: Path) -> None:
+    p = _write_json(
+        tmp_path / "r2_1.json",
+        [
+            {
+                "name": "list_items",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "order": {
+                            "anyOf": [
+                                {"type": "string", "enum": ["asc", "desc"]},
+                                {"type": "null"},
+                            ],
+                            "default": None,
+                        },
+                        "tag": {
+                            "anyOf": [
+                                {"enum": ["v1", "v2"]},
+                                {"type": "null"},
+                            ],
+                        },
+                    },
+                },
+            }
+        ],
+    )
+    res = scaffold_policy_from_tools_json(p, default_verdict="require_approval")
+    assert res.warnings == ()
+    rule = res.document["rules"]["list_items"]
+    assert rule["verdict"] == "require_approval"
+    assert rule["args"]["order"] == {
+        "type": "str",
+        "enum": ["asc", "desc"],
+        "required": False,
+        "nullable": True,
+        "default": None,
+    }
+    assert rule["args"]["tag"] == {
+        "type": "str",
+        "enum": ["v1", "v2"],
+        "required": False,
+        "nullable": True,
+    }
+    bundle = loads_policy_bundle(format_policy_document(res.document, fmt="json"), format="json")
+    model = bundle.tools.rules["list_items"].args_model
+    from pydantic import ValidationError
+
+    assert model.model_validate({}).model_dump()["order"] is None
+    assert model.model_validate({"order": "asc"}).model_dump()["order"] == "asc"
+    assert model.model_validate({"order": None, "tag": "v2"}).model_dump()["tag"] == "v2"
+    with pytest.raises(ValidationError):
+        model.model_validate({"order": "invalid"})
+
+
+def test_inspect_live_stdio_pagination_resources_prompts_and_capabilities() -> None:
+    import types
+    from collections.abc import AsyncGenerator
+    from contextlib import asynccontextmanager
+
+    from tiergate.policy_tools import scaffold_policy_from_descriptors
+
+    recorded: dict[str, Any] = {"client_kwargs": None, "params": None, "tool_cursors": []}
+
+    class _FakeErr(Exception):
+        def __init__(self, code: int, message: str) -> None:
+            super().__init__(message)
+            self.code = code
+
+    @asynccontextmanager
+    async def _stdio_client(
+        params: Any, errlog: Any = None
+    ) -> AsyncGenerator[tuple[Any, Any], None]:
+        recorded["params"] = params
+        recorded["errlog"] = errlog
+        yield ("r", "w")
+
+    class _ClientSess:
+        def __init__(self, r: Any, w: Any, **kw: Any) -> None:
+            _ = (r, w)
+            recorded["client_kwargs"] = kw
+
+        async def __aenter__(self) -> _ClientSess:
+            return self
+
+        async def __aexit__(self, *_: object) -> None:
+            return None
+
+        async def initialize(self) -> dict[str, Any]:
+            return {"protocolVersion": "2026-07-28"}
+
+        async def list_tools(self, *, params: Any = None) -> Any:
+            cur = getattr(params, "cursor", None)
+            recorded["tool_cursors"].append(cur)
+            if cur is None:
+                return types.SimpleNamespace(
+                    tools=[
+                        types.SimpleNamespace(
+                            name="search",
+                            inputSchema={
+                                "type": "object",
+                                "properties": {
+                                    "order": {
+                                        "anyOf": [
+                                            {"type": "string", "enum": ["asc", "desc"]},
+                                            {"type": "null"},
+                                        ],
+                                        "default": None,
+                                    }
+                                },
+                            },
+                        )
+                    ],
+                    nextCursor="p2",
+                )
+            return types.SimpleNamespace(
+                tools=[
+                    types.SimpleNamespace(
+                        name="ping",
+                        input_schema={"type": "object", "properties": {}},
+                    )
+                ],
+                next_cursor=None,
+            )
+
+        async def list_resources(self, *, params: Any = None) -> Any:
+            _ = params
+            return types.SimpleNamespace(
+                resources=[
+                    types.SimpleNamespace(uri="docs://runbooks/ok.md"),
+                    types.SimpleNamespace(uri="file:///bad/%73ecret.env"),
+                ],
+                next_cursor=None,
+            )
+
+        async def list_prompts(self, *, params: Any = None) -> Any:
+            _ = params
+            return types.SimpleNamespace(
+                prompts=[
+                    types.SimpleNamespace(name="summarize"),
+                    types.SimpleNamespace(name="bad name with space"),
+                ],
+                next_cursor=None,
+            )
+
+    def _ns(**kw: Any) -> Any:
+        return types.SimpleNamespace(**kw)
+
+    def _pag(cursor: str | None = None) -> Any:
+        return types.SimpleNamespace(cursor=cursor)
+
+    sdk = types.SimpleNamespace(
+        ClientSession=_ClientSess,
+        StdioServerParameters=_ns,
+        stdio_client=_stdio_client,
+        PaginatedRequestParams=_pag,
+        McpError=_FakeErr,
+    )
+    descs, uris, prompts = inspect_live_stdio(
+        ("python", "-m", "demo"),
+        scrub_env=True,
+        env_allowlist=("PATH",),
+        include_resources=True,
+        include_prompts=True,
+        _sdk=sdk,
+    )
+    assert recorded["client_kwargs"] == {}
+    assert recorded["tool_cursors"] == [None, "p2"]
+    assert [d["name"] for d in descs] == ["search", "ping"]
+    assert uris == ["docs://runbooks/ok.md", "file:///bad/%73ecret.env"]
+    assert prompts == ["summarize", "bad name with space"]
+
+    scaffolded = scaffold_policy_from_descriptors(
+        descs,
+        include_resources=True,
+        include_prompts=True,
+        resource_uris=uris,
+        prompt_names=prompts,
+    )
+    assert "docs" in scaffolded.document["resources"]["allowed_schemes"]
+    assert scaffolded.document["resources"]["deny_uris"] == ["docs://runbooks/ok.md"]
+    assert scaffolded.document["prompts"]["rules"] == {"summarize": {"verdict": "deny", "args": {}}}
+    assert len(scaffolded.warnings) == 2
+    loads_policy_bundle(format_policy_document(scaffolded.document, fmt="json"), format="json")
+
+
+def test_inspect_live_stdio_handles_unsupported_32601_and_rejects_cyclic_cursor() -> None:
+    import types
+    from collections.abc import AsyncGenerator
+    from contextlib import asynccontextmanager
+
+    class _FakeErr(Exception):
+        def __init__(self, code: int, message: str) -> None:
+            super().__init__(message)
+            self.code = code
+
+    @asynccontextmanager
+    async def _stdio_client(
+        params: Any, errlog: Any = None
+    ) -> AsyncGenerator[tuple[Any, Any], None]:
+        _ = (params, errlog)
+        yield ("r", "w")
+
+    class _NoSurfSess:
+        def __init__(self, r: Any, w: Any) -> None:
+            _ = (r, w)
+
+        async def __aenter__(self) -> _NoSurfSess:
+            return self
+
+        async def __aexit__(self, *_: object) -> None:
+            return None
+
+        async def initialize(self) -> dict[str, Any]:
+            return {}
+
+        async def list_tools(self, *, params: Any = None) -> Any:
+            _ = params
+            return types.SimpleNamespace(
+                tools=[types.SimpleNamespace(name="ping", inputSchema={"type": "object"})],
+                next_cursor=None,
+            )
+
+        async def list_resources(self, *, params: Any = None) -> Any:
+            _ = params
+            raise _FakeErr(-32601, "Method not found")
+
+        async def list_prompts(self, *, params: Any = None) -> Any:
+            _ = params
+            raise _FakeErr(-32601, "Method not found")
+
+    def _ns(**kw: Any) -> Any:
+        return types.SimpleNamespace(**kw)
+
+    def _pag(cursor: str | None = None) -> Any:
+        return types.SimpleNamespace(cursor=cursor)
+
+    sdk_ok = types.SimpleNamespace(
+        ClientSession=_NoSurfSess,
+        StdioServerParameters=_ns,
+        stdio_client=_stdio_client,
+        PaginatedRequestParams=_pag,
+        McpError=_FakeErr,
+    )
+    descs, uris, prompts = inspect_live_stdio(
+        ("python", "-m", "demo"),
+        include_resources=True,
+        include_prompts=True,
+        _sdk=sdk_ok,
+    )
+    assert [d["name"] for d in descs] == ["ping"]
+    assert uris == []
+    assert prompts == []
+
+    class _CyclicSess(_NoSurfSess):
+        async def list_tools(self, *, params: Any = None) -> Any:
+            _ = params
+            return types.SimpleNamespace(
+                tools=[types.SimpleNamespace(name="ping", inputSchema={"type": "object"})],
+                next_cursor="loop",
+            )
+
+    sdk_cyc = types.SimpleNamespace(
+        ClientSession=_CyclicSess,
+        StdioServerParameters=_ns,
+        stdio_client=_stdio_client,
+        PaginatedRequestParams=_pag,
+        McpError=_FakeErr,
+    )
+    with pytest.raises(ValueError, match="cyclic cursor"):
+        inspect_live_stdio(("python", "-m", "demo"), _sdk=sdk_cyc)

@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import importlib
 import json
 import math
+import sys
+import types
 from collections.abc import Mapping, Sequence
+from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -20,44 +25,17 @@ from tiergate.guard.surfaces import bad_name, canonicalize_uri, check_regex, req
 type ScaffoldVerdict = Literal["deny", "require_approval"]
 type PolicyFormat = Literal["json", "yaml"]
 
-_ANNOTATIONS = frozenset(
-    [
-        "title",
-        "description",
-        "examples",
-        "deprecated",
-        "readOnly",
-        "writeOnly",
-        "$comment",
-        "$schema",
-        "$id",
-    ]
-)
-_ROOT_ALLOWED = frozenset({"type", "properties", "required", "additionalProperties"}) | _ANNOTATIONS
-_PROP_CONSTRAINTS = frozenset(
-    [
-        "type",
-        "items",
-        "enum",
-        "minLength",
-        "maxLength",
-        "pattern",
-        "minimum",
-        "maximum",
-        "exclusiveMinimum",
-        "exclusiveMaximum",
-        "minItems",
-        "maxItems",
-        "default",
-        "anyOf",
-    ]
-)
-_PROP_ALLOWED = _PROP_CONSTRAINTS | _ANNOTATIONS
-_ITEM_ALLOWED = frozenset({"type"}) | _ANNOTATIONS
+_A1 = ("title", "description", "examples", "deprecated", "readOnly", "writeOnly")
+_ANNOTATIONS = frozenset((*_A1, "$comment", "$schema", "$id"))
+_ROOT_ALLOWED = frozenset(("type", "properties", "required", "additionalProperties")) | _ANNOTATIONS
+_P1 = ("type", "items", "enum", "minLength", "maxLength", "pattern", "minimum", "maximum")
+_P2 = ("exclusiveMinimum", "exclusiveMaximum", "minItems", "maxItems", "default", "anyOf")
+_PROP_ALLOWED = frozenset((*_P1, *_P2)) | _ANNOTATIONS
+_ITEM_ALLOWED = frozenset(("type",)) | _ANNOTATIONS
 _SCALAR_MAP = {"string": "str", "integer": "int", "number": "float", "boolean": "bool"}
-_STR_KEYS = frozenset({"minLength", "maxLength", "pattern"})
-_NUM_KEYS = frozenset({"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"})
-_LIST_KEYS = frozenset({"items", "minItems", "maxItems"})
+_STR_KEYS = frozenset(("minLength", "maxLength", "pattern"))
+_NUM_KEYS = frozenset(("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"))
+_LIST_KEYS = frozenset(("items", "minItems", "maxItems"))
 _NUM_MAP = (
     ("minimum", "ge"),
     ("maximum", "le"),
@@ -65,6 +43,7 @@ _NUM_MAP = (
     ("exclusiveMaximum", "lt"),
 )
 _PY_SCALAR: dict[type[Any], str] = {str: "str", int: "int", float: "float", bool: "bool"}
+_LIVE_TO, _TEARDOWN_TO, _MAX_PAGES, _METHOD_NOT_FOUND = 15.0, 4.8, 50, -32601
 
 
 class _Degrade(ValueError):
@@ -117,9 +96,9 @@ def _is_null_arm(arm: object) -> bool:
     return m.get("type") == "null" and set(m) - _ANNOTATIONS == {"type"}
 
 
-def _unwrap_anyof(schema: dict[str, object]) -> tuple[dict[str, object], bool]:
+def _unwrap_anyof(schema: dict[str, object]) -> tuple[dict[str, object], bool, bool]:
     if "anyOf" not in schema:
-        return schema, False
+        return schema, False, False
     raw_arms = schema["anyOf"]
     req(type(raw_arms) is list, "unsupported 'anyOf'", _Degrade)
     arms = cast(list[object], raw_arms)
@@ -138,7 +117,7 @@ def _unwrap_anyof(schema: dict[str, object]) -> tuple[dict[str, object], bool]:
         if k not in _ANNOTATIONS:
             req(k not in merged, f"conflicting keyword {k!r} in anyOf", _Degrade)
             merged[k] = v
-    return merged, True
+    return merged, True, ("enum" in arm)
 
 
 def _extract_jtype(raw_type: object, nullable: bool) -> tuple[str | None, bool]:
@@ -199,11 +178,11 @@ def _map_property(raw_prop: object, *, is_required: bool) -> dict[str, Any]:
     prop = cast(dict[str, object], raw_prop)
     if unknown := sorted(set(prop) - _PROP_ALLOWED):
         raise _Degrade(f"unallowlisted keyword {unknown[0]!r}")
-    merged, nullable = _unwrap_anyof(prop)
-    jtype, nullable = _extract_jtype(merged.get("type"), nullable)
+    merged, from_anyof, enum_in_arm = _unwrap_anyof(prop)
+    jtype, nullable = _extract_jtype(merged.get("type"), from_anyof)
     spec: dict[str, Any] = {}
     if "enum" in merged:
-        req(not nullable, "nullable 'enum' is unsupported", _Degrade)
+        req(not nullable or enum_in_arm, "nullable 'enum' is unsupported", _Degrade)
         spec["type"], spec["enum"] = _map_enum(merged["enum"], jtype)
     elif jtype == "array":
         raw_items = merged.get("items")
@@ -400,6 +379,96 @@ def format_policy_document(document: Mapping[str, Any], *, fmt: PolicyFormat = "
     return rendered
 
 
+def _load_live_mcp_sdk(err_msg: str) -> Any:
+    mods = ("mcp.client.session", "mcp.client.stdio", "mcp.shared.exceptions", "mcp.types")
+    try:
+        m0, m1, m2, m3 = (importlib.import_module(m) for m in mods)
+    except ImportError as exc:
+        raise ImportError(err_msg) from exc
+    d = {
+        "ClientSession": getattr(m0, "ClientSession", None),
+        "StdioServerParameters": getattr(m1, "StdioServerParameters", None),
+        "stdio_client": getattr(m1, "stdio_client", None),
+        "PaginatedRequestParams": getattr(m3, "PaginatedRequestParams", None),
+        "McpError": getattr(m2, "MCPError", None) or getattr(m2, "McpError", None),
+    }
+    req(all(d.values()), err_msg, ImportError)
+    return types.SimpleNamespace(**d)
+
+
+async def _collect_paginated(
+    fetch: Any, attr: str, pag_cls: Any, err_cls: Any, *, allow_missing: bool = False
+) -> list[Any]:
+    items, seen, cur = list[Any](), set[str](), cast(str | None, None)
+    for _ in range(_MAX_PAGES):
+        try:
+            res = await (fetch(params=pag_cls(cursor=cur)) if cur is not None else fetch())
+        except Exception as exc:
+            code = getattr(exc, "code", None) or getattr(getattr(exc, "error", None), "code", None)
+            if allow_missing and isinstance(exc, err_cls) and code == _METHOD_NOT_FOUND:
+                return []
+            raise
+        batch = getattr(res, attr, None)
+        req(isinstance(batch, Sequence) and not isinstance(batch, (str, bytes)), f"Bad {attr}")
+        items.extend(cast(Sequence[Any], batch))
+        if not (nxt := getattr(res, "next_cursor", None) or getattr(res, "nextCursor", None)):
+            return items
+        req(isinstance(nxt, str) and nxt not in seen, f"Invalid or cyclic cursor on {attr}")
+        seen.add(cur := cast(str, nxt))
+    raise ValueError(f"Pagination exceeded {_MAX_PAGES} pages on {attr}")
+
+
+async def _inspect_live_stdio(
+    upstream_argv: Sequence[str],
+    scrub_env: bool,
+    env_allowlist: Sequence[str],
+    include_resources: bool,
+    include_prompts: bool,
+    _sdk: Any | None,
+) -> tuple[list[dict[str, object]], list[str], list[str]]:
+    from tiergate.proxy import MCP_INSTALL_ERROR, build_child_env, validate_upstream_argv
+
+    argv = validate_upstream_argv(upstream_argv)
+    env = build_child_env(scrub_env=scrub_env, env_allowlist=env_allowlist)
+    sdk, stack = (_load_live_mcp_sdk(MCP_INSTALL_ERROR) if _sdk is None else _sdk), AsyncExitStack()
+    try:
+        async with asyncio.timeout(_LIVE_TO):
+            p = sdk.StdioServerParameters(command=argv[0], args=list(argv[1:]), env=env)
+            r, w = await stack.enter_async_context(sdk.stdio_client(p, errlog=sys.stderr))
+            sess = await stack.enter_async_context(sdk.ClientSession(r, w))
+            await sess.initialize()
+            pc, ec = sdk.PaginatedRequestParams, sdk.McpError
+            rt = await _collect_paginated(sess.list_tools, "tools", pc, ec)
+            descs: list[dict[str, object]] = [
+                {
+                    "name": getattr(t, "name", None),
+                    "inputSchema": s
+                    if (s := getattr(t, "inputSchema", None)) is not None
+                    else getattr(t, "input_schema", None),
+                }
+                for t in rt
+            ]
+            rr = (
+                await _collect_paginated(
+                    sess.list_resources, "resources", pc, ec, allow_missing=True
+                )
+                if include_resources
+                else []
+            )
+            rp = (
+                await _collect_paginated(sess.list_prompts, "prompts", pc, ec, allow_missing=True)
+                if include_prompts
+                else []
+            )
+            uris = [str(u) for x in rr if (u := getattr(x, "uri", None)) is not None]
+            prompts = [n for x in rp if isinstance(n := getattr(x, "name", None), str)]
+            return descs, uris, prompts
+    finally:
+        with suppress(TimeoutError, Exception):
+            async with asyncio.timeout(_TEARDOWN_TO):
+                await stack.aclose()
+
+
 def inspect_live_stdio(
     upstream_argv: Sequence[str],
     *,
@@ -407,10 +476,11 @@ def inspect_live_stdio(
     env_allowlist: Sequence[str] = (),
     include_resources: bool = False,
     include_prompts: bool = False,
+    _sdk: Any | None = None,
 ) -> tuple[list[dict[str, object]], list[str], list[str]]:
-    """Live stdio MCP server inspection entrypoint (wired in M28)."""
-    _ = (upstream_argv, scrub_env, env_allowlist, include_resources, include_prompts)
-    raise RuntimeError(
-        "Live MCP stdio inspection for 'tiergate init -- <cmd>' will be wired in M28; "
-        "use '--from-tools-json <path>' for offline policy scaffolding."
+    """Inspect a live local stdio MCP server via argv-only exec and return descriptors."""
+    return asyncio.run(
+        _inspect_live_stdio(
+            upstream_argv, scrub_env, env_allowlist, include_resources, include_prompts, _sdk
+        )
     )
