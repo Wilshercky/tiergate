@@ -86,10 +86,17 @@ class _McpProxySdk:
     ServerResult: Any
 
 
-def _write_err(err_stream: TextIO, msg: str) -> None:
-    with suppress(OSError, ValueError):
-        err_stream.write(f"tiergate mcp-proxy: {msg}\n")
-        err_stream.flush()
+def _write_err(err_stream: TextIO | None, msg: str) -> None:
+    if err_stream is not None:
+        with suppress(OSError, ValueError, AttributeError):
+            err_stream.write(f"tiergate mcp-proxy: {msg}\n")
+            err_stream.flush()
+
+
+def _abort_oversized(wire_stdout: _AsyncTextWriter, err_stream: TextIO | None) -> int:
+    wire_stdout.abort()
+    _write_err(err_stream, "Client frame exceeded 4 MiB limit")
+    return 2
 
 
 def validate_upstream_argv(argv: Sequence[str]) -> tuple[str, ...]:
@@ -354,12 +361,11 @@ class _CancelableAsyncStdin:
     """Daemon-threaded stdin reader with eager EOF detection and zero O_NONBLOCK side effects."""
 
     def __init__(
-        self, stream: TextIO, loop: asyncio.AbstractEventLoop, eof_event: asyncio.Event
+        self, stream: TextIO | None, loop: asyncio.AbstractEventLoop, eof_event: asyncio.Event
     ) -> None:
         self._stream, self._loop, self._eof = stream, loop, eof_event
         self._queue: asyncio.Queue[str | None] = asyncio.Queue()
-        self._stop = threading.Event()
-        self._started = False
+        self._stop, self._started, self.oversized = threading.Event(), False, False
 
     def start(self) -> None:
         if self._started:
@@ -383,7 +389,11 @@ class _CancelableAsyncStdin:
                 if dup_fd >= 0:
                     pending = bytearray()
                     while not self._stop.is_set():
-                        chunk = os.read(dup_fd, 65536)
+                        try:
+                            chunk = os.read(dup_fd, 65536)
+                        except BlockingIOError:
+                            select.select([dup_fd], [], [], 0.05)
+                            continue
                         if not chunk:
                             if pending:
                                 _emit(pending.decode("utf-8", errors="replace"))
@@ -393,14 +403,17 @@ class _CancelableAsyncStdin:
                             line_bytes = bytes(pending[: nl + 1])
                             del pending[: nl + 1]
                             if len(line_bytes) > _STDIN_READ_LIMIT:
+                                self.oversized = True
                                 return
                             _emit(line_bytes.decode("utf-8", errors="replace"))
                         if len(pending) > _STDIN_READ_LIMIT:
+                            self.oversized = True
                             return
-                else:
+                elif self._stream is not None and callable(getattr(self._stream, "readline", None)):
                     while not self._stop.is_set():
                         line = self._stream.readline()
-                        if not line or len(line) > _STDIN_READ_LIMIT:
+                        if not line or len(line.encode("utf-8", "replace")) > _STDIN_READ_LIMIT:
+                            self.oversized = bool(line)
                             break
                         _emit(line)
             except (OSError, ValueError):
@@ -585,11 +598,10 @@ async def _run_downstream(
     server: Any,
     async_stdin: _CancelableAsyncStdin,
     wire_stdout: _AsyncTextWriter,
-    stop_event: asyncio.Event,
-    upstream_died: asyncio.Event,
-    eof_event: asyncio.Event,
+    events: tuple[asyncio.Event, asyncio.Event, asyncio.Event],
     err_stream: TextIO,
 ) -> int:
+    stop_event, upstream_died, eof_event = events
     init_options = server.create_initialization_options()
 
     async def _serve() -> None:
@@ -611,6 +623,8 @@ async def _run_downstream(
         wire_stdout.abort()
         _write_err(err_stream, "upstream MCP server exited unexpectedly")
         rc = 2
+    elif async_stdin.oversized:
+        rc = _abort_oversized(wire_stdout, err_stream)
     elif eof_t in done and server_task in pending:
         with suppress(TimeoutError, Exception):
             async with asyncio.timeout(_SERVER_CANCEL_SECONDS):
@@ -702,16 +716,17 @@ async def run_stdio_proxy(
                     sdk.ClientSession(_WatchingReadStream(up_r, _on_upstream_eof), up_w)
                 )
                 init_t = asyncio.create_task(up_sess.initialize())
-                stop_w, eof_w = (
-                    asyncio.create_task(stop_event.wait()),
-                    asyncio.create_task(eof_event.wait()),
-                )
+                stop_w = asyncio.create_task(stop_event.wait())
+                eof_w = asyncio.create_task(eof_event.wait())
                 done_i, pend_i = await asyncio.wait(
                     {init_t, stop_w, eof_w}, return_when=asyncio.FIRST_COMPLETED
                 )
                 await _cancel_all(list(pend_i))
                 if init_t not in done_i:
-                    shutting_down, exit_code = True, 0
+                    shutting_down = True
+                    exit_code = (
+                        _abort_oversized(wire_stdout, err_stream) if async_stdin.oversized else 0
+                    )
                     shutdown_deadline = loop.time() + _SHUTDOWN_BOUND_SECONDS
                 else:
                     init_t.result()
@@ -719,15 +734,9 @@ async def run_stdio_proxy(
                         up_sess, raise_on_block=False, filter_listed_tools=True
                     )
                     srv = _build_downstream_server(sdk, gated, downstream_session_var, err_stream)
+                    events = (stop_event, upstream_died, eof_event)
                     exit_code = await _run_downstream(
-                        sdk,
-                        srv,
-                        async_stdin,
-                        wire_stdout,
-                        stop_event,
-                        upstream_died,
-                        eof_event,
-                        err_stream,
+                        sdk, srv, async_stdin, wire_stdout, events, err_stream
                     )
                     shutting_down = True
                     shutdown_deadline = loop.time() + _SHUTDOWN_BOUND_SECONDS

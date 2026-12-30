@@ -47,7 +47,7 @@ _WORKED_MODULE_LOCS: dict[str, int] = {
     "adapters/adk": 2525,
     "adapters/mcp": 648,
     "cli": 518,
-    "proxy": 686,
+    "proxy": 693,
 }
 _WORKED_MODULE_LIMITS: dict[str, int] = {
     "core": 2520,
@@ -503,7 +503,15 @@ def _assert_readme_tier_models(readme_text: str, expected: TierModelMap) -> None
     assert "tiergate.git@v0.4.0" not in readme_text
     assert "tiergate.git@v0.5.0" not in readme_text
     assert "tiergate.git@v0.5.1" not in readme_text
+    assert "tiergate.git@v0.6.0" not in readme_text
     assert "1 / 1 / 2 / 0" in readme_text
+    assert "claude_desktop_config.json" in readme_text
+    assert ".cursor/mcp.json" in readme_text
+    assert "mcp_config.json" in readme_text
+    assert "printf ... | tiergate mcp-proxy ..." in readme_text
+    assert "Policy CLI" in readme_text
+    assert "Stdio MCP Proxy" in readme_text
+    assert "Response Quarantine" in readme_text
 
 
 def _assert_readme_metadata(
@@ -602,8 +610,8 @@ def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> 
             "| `cli` | `src/tiergate/cli/` | 519 | 600 |",
         ),
         (
-            "| `proxy` | `src/tiergate/proxy/` | 686 | 700 |",
-            "| `proxy` | `src/tiergate/proxy/` | 687 | 700 |",
+            "| `proxy` | `src/tiergate/proxy/` | 693 | 700 |",
+            "| `proxy` | `src/tiergate/proxy/` | 694 | 700 |",
         ),
         ("- **`Harness Candidate`**:", "- **`Renamed Candidate`**:"),
         ("fast=gemini-3.5-flash-lite", "fast=gemini-wrong-fast"),
@@ -680,6 +688,8 @@ def test_readme_adr_links_resolve_to_markdown_files() -> None:
         "v0.4.0 Spec",
         "v0.5.0 Spec",
         "v0.6.0 Spec",
+        "v0.6.0 Clean-Room Audit",
+        "v0.6.0 Engineering Retro",
         "v0.5.0 Clean-Room Audit",
         "v0.5.0 Engineering Retro",
         "v0.4.0 Clean-Room Audit",
@@ -698,6 +708,8 @@ def test_readme_adr_links_resolve_to_markdown_files() -> None:
         target_path = REPO_ROOT / target_rel
         assert target_path.is_file(), f"{label} link target does not exist: {target_path}"
     for example_rel in (
+        "examples/mcp_proxy_quickstart.py",
+        "examples/mcp_proxy_policy.json",
         "examples/policy_guard_quickstart.py",
         "examples/mcp_gate_quickstart.py",
         "examples/adk_hitl_audit_quickstart.py",
@@ -710,6 +722,8 @@ def test_readme_adr_links_resolve_to_markdown_files() -> None:
     assert "docs/specs/v0.5.0-policy-doc-guard-mcp.md" in readme_text
     assert "docs/adr/0008-cli-stdio-mcp-proxy-response-quarantine.md" in readme_text
     assert "docs/specs/v0.6.0-cli-mcp-proxy-quarantine.md" in readme_text
+    assert "docs/audit-v0.6.0.md" in readme_text
+    assert "docs/retro-v0.6.0.md" in readme_text
     assert "docs/audit-v0.5.0.md" in readme_text
     assert "docs/retro-v0.5.0.md" in readme_text
     assert "docs/adr/0006-hitl-ttl-audit-events-model-routing.md" in readme_text
@@ -779,10 +793,10 @@ def _assert_security_md_parity(security_text: str) -> None:
     assert "subsequent **tool** decisions" in security_text
     assert "inv.audit_failed_error" in security_text
 
-    # 5. Model routing writable .model slot wording & 0.5.x release window
+    # 5. Model routing writable .model slot wording & 0.6.x release window
     assert "non-`None` `llm_request` with a writable `.model` attribute" in security_text
     assert "initially `None` writable `.model` slot" in security_text
-    assert "`0.5.x` (`0.5.1`, current release)" in security_text
+    assert "`0.6.x` (`0.6.0`, current release)" in security_text
 
     # 6. v0.5.0 Policy Document, ToolGuard, TiergateMcpGate & zero eager optional imports
     assert "MappingNode" in security_text
@@ -791,6 +805,30 @@ def _assert_security_md_parity(security_text: str) -> None:
     assert "1 / 1 / 2 / 0" in security_text
     assert "[yaml-isolation]" in security_text
     assert "[mcp-isolation]" in security_text
+
+    # 7. v0.6.0 Policy CLI, Stdio MCP Proxy, Elicitation, Response Quarantine & scope boundaries
+    assert "--scrub-env" in security_text
+    assert "--env-allowlist" in security_text
+    assert "<= 2025-11-25" in security_text
+    assert "2026-07-28" in security_text
+    assert "tiergate_response_blocked: true" in security_text
+    assert "upstream_executed: true" in security_text
+    assert "Upstream list_tools failed" in security_text
+    assert "Client frame exceeded 4 MiB limit" in security_text
+    assert "[cli-isolation]" in security_text
+    assert "[proxy-isolation]" in security_text
+    for boundary in (
+        "resource.uri",
+        "resource.mimeType",
+        "_meta",
+        "instructions",
+        "list_tools",
+        "split prompt-injection phrases",
+        "grandchild processes",
+    ):
+        assert boundary in security_text, (
+            f"Missing v0.6.0 scope boundary {boundary!r} in SECURITY.md"
+        )
 
 
 def test_security_md_matches_v040_audit_redaction_and_routing_contracts() -> None:

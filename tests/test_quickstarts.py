@@ -1,4 +1,4 @@
-"""Offline core-only smoke tests for all three TierGate quickstarts (M22)."""
+"""Offline core-only smoke tests for all four TierGate quickstarts (M22/M26)."""
 
 from __future__ import annotations
 
@@ -13,6 +13,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES_DIR = REPO_ROOT / "examples"
 POLICY_GUARD_EXAMPLE = EXAMPLES_DIR / "policy_guard_quickstart.py"
 MCP_GATE_EXAMPLE = EXAMPLES_DIR / "mcp_gate_quickstart.py"
+MCP_PROXY_EXAMPLE = EXAMPLES_DIR / "mcp_proxy_quickstart.py"
+MCP_PROXY_POLICY = EXAMPLES_DIR / "mcp_proxy_policy.json"
 ADK_HITL_AUDIT_EXAMPLE = EXAMPLES_DIR / "adk_hitl_audit_quickstart.py"
 
 _SUBPROCESS_TIMEOUT_SECONDS = 15
@@ -182,3 +184,56 @@ def test_adk_hitl_audit_quickstart_runs_offline_core_only() -> None:
     assert "0o600" in out
     assert "demo-payment-key-001" not in out
     assert "demo-dispute-tok-002" not in out
+
+
+@pytest.mark.e2e
+def test_mcp_proxy_quickstart_runs_offline_core_only() -> None:
+    assert MCP_PROXY_EXAMPLE.is_file(), f"Missing quickstart: {MCP_PROXY_EXAMPLE}"
+    assert MCP_PROXY_POLICY.is_file(), f"Missing sample policy: {MCP_PROXY_POLICY}"
+    before = _snapshot_repo_entries()
+
+    proc = _run_quickstart_offline(MCP_PROXY_EXAMPLE)
+    _assert_clean_output(proc)
+    assert _snapshot_repo_entries() == before
+
+    out = proc.stdout
+    assert "TierGate Policy CLI & Stdio MCP Proxy Quickstart" in out
+    assert "validate: valid=True tools=3 exit=0" in out
+    assert (
+        "simulate_exits: allow=0 (allow) require_approval=4 (require_approval) deny=3 (deny)" in out
+    )
+    assert 'api_key="[REDACTED]"' in out
+    assert 'Unverified text from agent: reason="Customer requested refund"' in out
+    assert "listed_tools: ['lookup_order', 'issue_refund']" in out
+    assert "quarantine_wrap: UNTRUSTED_TOOL_OUTPUT" in out
+    assert (
+        "quarantine_block: tiergate_response_blocked=True upstream_executed=True "
+        "reason=prompt_injection_detected"
+    ) in out
+    assert "approval_blocked: tiergate_blocked=True isError=True" in out
+    assert "audit_jsonl: 0o600" in out
+    assert "tool_quarantine" in out
+    assert "demo-proxy-secret-999" not in out
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize("attr_name", ["is_error", "isError"])
+def test_mcp_proxy_quickstart_supports_is_error_and_isError_shapes(attr_name: str) -> None:
+    clean_env = {key: value for key, value in os.environ.items() if not key.endswith("_API_KEY")}
+    clean_env["PYTHONHASHSEED"] = "1"
+    proc = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", _MCP_RESULT_SHAPE_RUNNER, attr_name, str(MCP_PROXY_EXAMPLE)],
+        cwd=REPO_ROOT,
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=_SUBPROCESS_TIMEOUT_SECONDS,
+    )
+    _assert_clean_output(proc)
+    assert "approval_blocked: tiergate_blocked=True isError=True" in proc.stdout
+    assert (
+        "quarantine_block: tiergate_response_blocked=True upstream_executed=True "
+        "reason=prompt_injection_detected"
+    ) in proc.stdout
+    assert "demo-proxy-secret-999" not in proc.stdout
