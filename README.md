@@ -291,10 +291,10 @@ Measured by `scripts/check_harness.py` (non-empty, non-comment code lines):
 | `guard` | `src/tiergate/guard/` | 960 | 960 |
 | `adapters/adk` | `src/tiergate/adapters/adk/` + `adapters/__init__.py` | 2,525 | 2,530 |
 | `adapters/mcp` | `src/tiergate/adapters/mcp/` | 648 | 680 |
-| `cli` | `src/tiergate/cli/` | 653 | 660 |
-| `proxy` | `src/tiergate/proxy/` | 693 | 740 |
-| `policy_tools` | `src/tiergate/policy_tools/` | 610 | 700 |
-| `mcp_ext` | `src/tiergate/mcp_ext/` | 0 | 750 |
+| `cli` | `src/tiergate/cli/` | 654 | 660 |
+| `proxy` | `src/tiergate/proxy/` | 717 | 740 |
+| `policy_tools` | `src/tiergate/policy_tools/` | 695 | 700 |
+| `mcp_ext` | `src/tiergate/mcp_ext/` | 596 | 750 |
 
 ## Domain Vocabulary & Project Docs
 

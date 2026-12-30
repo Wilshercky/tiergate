@@ -21,6 +21,8 @@ from typing import Any, Literal, Protocol, TextIO, cast
 from tiergate import __version__ as _TIERGATE_VERSION
 from tiergate.adapters.mcp import TiergateMcpGate, build_mcp_elicitation_handler
 from tiergate.audit import AuditEvent, AuditSink, JsonlAuditSink
+from tiergate.guard import PolicyBundle
+from tiergate.mcp_ext import SurfaceProxyAdapter
 from tiergate.policies import ToolPolicy
 
 MCP_INSTALL_ERROR = (
@@ -490,8 +492,9 @@ def _build_downstream_server(
     gated_upstream: Any,
     downstream_session_var: ContextVar[Any],
     err_stream: TextIO,
+    surface_adapter: SurfaceProxyAdapter | None = None,
 ) -> Any:
-    """Construct tools-only downstream MCP Server compatible with both mcp 1.x and 2.x."""
+    """Construct downstream MCP Server compatible with both mcp 1.x and 2.x."""
 
     async def _handle_list_tools(cursor: str | None) -> Any:
         try:
@@ -526,11 +529,13 @@ def _build_downstream_server(
                 getattr(ctx, "session", None),
             )
 
+        extra = surface_adapter.build_v2_handlers() if surface_adapter is not None else {}
         return sdk.Server(
             "tiergate-mcp-proxy",
             version=_TIERGATE_VERSION,
             on_list_tools=_on_list_tools,
             on_call_tool=_on_call_tool,
+            **extra,
         )
 
     server = sdk.Server("tiergate-mcp-proxy", version=_TIERGATE_VERSION)
@@ -552,6 +557,8 @@ def _build_downstream_server(
 
     server.request_handlers[sdk.ListToolsRequest] = _req_list_tools
     server.request_handlers[sdk.CallToolRequest] = _req_call_tool
+    if surface_adapter is not None:
+        surface_adapter.register_v1_handlers(server, sdk)
     return server
 
 
@@ -647,13 +654,14 @@ async def _run_downstream(
 
 async def run_stdio_proxy(
     config: StdioProxyConfig,
-    policy: ToolPolicy,
+    policy: ToolPolicy | PolicyBundle,
     *,
     _sdk: Any | None = None,
 ) -> int:
     """Run the zero-code Stdio MCP Proxy and return deterministic exit code (0 or 2)."""
     argv = validate_upstream_argv(config.upstream_argv)
     child_env = build_child_env(scrub_env=config.scrub_env, env_allowlist=config.env_allowlist)
+    bundle = policy if isinstance(policy, PolicyBundle) else PolicyBundle(tools=policy)
     sdk, err_stream = _load_mcp_proxy_sdk() if _sdk is None else _sdk, sys.stderr
     audit_wrapper: _StderrLoggingAuditSink | None = None
     audit_sink: AuditSink | None = None
@@ -673,7 +681,7 @@ async def run_stdio_proxy(
         else None
     )
     gate = TiergateMcpGate(
-        policy,
+        bundle.tools,
         approval_handler=approval_handler,
         approval_ttl_seconds=config.approval_ttl_seconds,
         audit_sink=audit_sink,
@@ -733,7 +741,23 @@ async def run_stdio_proxy(
                     gated = gate.wrap_client_session(
                         up_sess, raise_on_block=False, filter_listed_tools=True
                     )
-                    srv = _build_downstream_server(sdk, gated, downstream_session_var, err_stream)
+                    surf = (
+                        SurfaceProxyAdapter(
+                            bundle,
+                            up_sess,
+                            sdk,
+                            guard=gate._guard,  # pyright: ignore[reportPrivateUsage]
+                            enable_response_quarantine=config.quarantine_responses,
+                            quarantine_mode=config.quarantine_mode,
+                            max_response_chars=config.max_response_chars,
+                            allow_binary_responses=config.allow_binary_responses,
+                        )
+                        if bundle.resources is not None or bundle.prompts is not None
+                        else None
+                    )
+                    srv = _build_downstream_server(
+                        sdk, gated, downstream_session_var, err_stream, surf
+                    )
                     events = (stop_event, upstream_died, eof_event)
                     exit_code = await _run_downstream(
                         sdk, srv, async_stdin, wire_stdout, events, err_stream
@@ -758,7 +782,7 @@ async def run_stdio_proxy(
     return exit_code
 
 
-def run_stdio_proxy_sync(config: StdioProxyConfig, policy: ToolPolicy) -> int:
+def run_stdio_proxy_sync(config: StdioProxyConfig, policy: ToolPolicy | PolicyBundle) -> int:
     """Synchronous entrypoint invoked by tiergate.cli._dispatch_mcp_proxy."""
     try:
         return asyncio.run(run_stdio_proxy(config, policy))
