@@ -708,7 +708,7 @@ async def run_stdio_proxy(
         with (
             _install_signal_handlers(loop, stop_event),
             _reserve_stdout_for_wire(loop, err_stream) as wire_stdout,
-            gate.session(scenario_id=config.scenario_id) as inv_id,
+            gate.session(scenario_id=config.scenario_id),
         ):
             async_stdin.start()
             upstream_stack = AsyncExitStack()
@@ -746,10 +746,7 @@ async def run_stdio_proxy(
                             bundle,
                             up_sess,
                             sdk,
-                            audit_sink=audit_sink,
-                            audit_fail_closed=config.audit_fail_closed,
-                            scenario_id=config.scenario_id,
-                            invocation_id=inv_id,
+                            guard=gate._guard,  # pyright: ignore[reportPrivateUsage]
                             enable_response_quarantine=config.quarantine_responses,
                             quarantine_mode=config.quarantine_mode,
                             max_response_chars=config.max_response_chars,

@@ -427,46 +427,67 @@ async def _inspect_live_stdio(
     _sdk: Any | None,
 ) -> tuple[list[dict[str, object]], list[str], list[str]]:
     from tiergate.proxy import MCP_INSTALL_ERROR, build_child_env, validate_upstream_argv
+    from tiergate.proxy.stdio import (
+        _install_signal_handlers,  # pyright: ignore[reportPrivateUsage]
+    )
 
     argv = validate_upstream_argv(upstream_argv)
     env = build_child_env(scrub_env=scrub_env, env_allowlist=env_allowlist)
-    sdk, stack = (_load_live_mcp_sdk(MCP_INSTALL_ERROR) if _sdk is None else _sdk), AsyncExitStack()
-    try:
-        async with asyncio.timeout(_LIVE_TO):
-            p = sdk.StdioServerParameters(command=argv[0], args=list(argv[1:]), env=env)
-            r, w = await stack.enter_async_context(sdk.stdio_client(p, errlog=sys.stderr))
-            sess = await stack.enter_async_context(sdk.ClientSession(r, w))
-            await sess.initialize()
-            pc, ec = sdk.PaginatedRequestParams, sdk.McpError
-            rt = await _collect_paginated(sess.list_tools, "tools", pc, ec)
-            descs: list[dict[str, object]] = [
-                {
-                    "name": getattr(t, "name", None),
-                    "inputSchema": s
-                    if (s := getattr(t, "inputSchema", None)) is not None
-                    else getattr(t, "input_schema", None),
-                }
-                for t in rt
-            ]
-            rr = (
-                await _collect_paginated(
-                    sess.list_resources, "resources", pc, ec, allow_missing=True
+    sdk = _load_live_mcp_sdk(MCP_INSTALL_ERROR) if _sdk is None else _sdk
+    loop, stop_ev = asyncio.get_running_loop(), asyncio.Event()
+
+    async def _run_inspect() -> tuple[list[dict[str, object]], list[str], list[str]]:
+        stack = AsyncExitStack()
+        try:
+            async with asyncio.timeout(_LIVE_TO):
+                p = sdk.StdioServerParameters(command=argv[0], args=list(argv[1:]), env=env)
+                r, w = await stack.enter_async_context(sdk.stdio_client(p, errlog=sys.stderr))
+                sess = await stack.enter_async_context(sdk.ClientSession(r, w))
+                await sess.initialize()
+                pc, ec = sdk.PaginatedRequestParams, sdk.McpError
+                rt = await _collect_paginated(sess.list_tools, "tools", pc, ec)
+                descs: list[dict[str, object]] = [
+                    {
+                        "name": getattr(t, "name", None),
+                        "inputSchema": s
+                        if (s := getattr(t, "inputSchema", None)) is not None
+                        else getattr(t, "input_schema", None),
+                    }
+                    for t in rt
+                ]
+                rr = (
+                    await _collect_paginated(
+                        sess.list_resources, "resources", pc, ec, allow_missing=True
+                    )
+                    if include_resources
+                    else []
                 )
-                if include_resources
-                else []
-            )
-            rp = (
-                await _collect_paginated(sess.list_prompts, "prompts", pc, ec, allow_missing=True)
-                if include_prompts
-                else []
-            )
-            uris = [str(u) for x in rr if (u := getattr(x, "uri", None)) is not None]
-            prompts = [n for x in rp if isinstance(n := getattr(x, "name", None), str)]
-            return descs, uris, prompts
-    finally:
-        with suppress(TimeoutError, Exception):
-            async with asyncio.timeout(_TEARDOWN_TO):
-                await stack.aclose()
+                rp = (
+                    await _collect_paginated(
+                        sess.list_prompts, "prompts", pc, ec, allow_missing=True
+                    )
+                    if include_prompts
+                    else []
+                )
+                uris = [str(u) for x in rr if (u := getattr(x, "uri", None)) is not None]
+                prompts = [n for x in rp if isinstance(n := getattr(x, "name", None), str)]
+                return descs, uris, prompts
+        finally:
+            with suppress(TimeoutError, Exception):
+                async with asyncio.timeout(_TEARDOWN_TO):
+                    await stack.aclose()
+
+    with _install_signal_handlers(loop, stop_ev):
+        inspect_t = asyncio.create_task(_run_inspect())
+        stop_t = asyncio.create_task(stop_ev.wait())
+        done, pend = await asyncio.wait({inspect_t, stop_t}, return_when=asyncio.FIRST_COMPLETED)
+        for task in pend:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+        if stop_t in done and inspect_t not in done:
+            raise RuntimeError("Live MCP inspection interrupted by signal")
+        return inspect_t.result()
 
 
 def inspect_live_stdio(
@@ -479,8 +500,11 @@ def inspect_live_stdio(
     _sdk: Any | None = None,
 ) -> tuple[list[dict[str, object]], list[str], list[str]]:
     """Inspect a live local stdio MCP server via argv-only exec and return descriptors."""
-    return asyncio.run(
-        _inspect_live_stdio(
-            upstream_argv, scrub_env, env_allowlist, include_resources, include_prompts, _sdk
+    try:
+        return asyncio.run(
+            _inspect_live_stdio(
+                upstream_argv, scrub_env, env_allowlist, include_resources, include_prompts, _sdk
+            )
         )
-    )
+    except KeyboardInterrupt:
+        raise RuntimeError("Live MCP inspection interrupted") from None

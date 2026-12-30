@@ -874,3 +874,130 @@ def test_inspect_live_stdio_handles_unsupported_32601_and_rejects_cyclic_cursor(
     )
     with pytest.raises(ValueError, match="cyclic cursor"):
         inspect_live_stdio(("python", "-m", "demo"), _sdk=sdk_cyc)
+
+
+def test_n6_inspect_live_stdio_teardown_runs_on_success_and_failure() -> None:
+    import types
+    from collections.abc import AsyncGenerator
+    from contextlib import asynccontextmanager
+
+    events: list[str] = []
+
+    @asynccontextmanager
+    async def _stdio_client(
+        params: Any, errlog: Any = None
+    ) -> AsyncGenerator[tuple[Any, Any], None]:
+        _ = (params, errlog)
+        events.append("stdio_enter")
+        try:
+            yield ("r", "w")
+        finally:
+            events.append("stdio_exit")
+
+    def _make_sess(*, fail_init: bool) -> Any:
+        class _Sess:
+            def __init__(self, r: Any, w: Any) -> None:
+                _ = (r, w)
+
+            async def __aenter__(self) -> _Sess:
+                events.append("sess_enter")
+                return self
+
+            async def __aexit__(self, *_: object) -> None:
+                events.append("sess_exit")
+
+            async def initialize(self) -> dict[str, Any]:
+                if fail_init:
+                    raise RuntimeError("init boom")
+                return {}
+
+            async def list_tools(self, *, params: Any = None) -> Any:
+                _ = params
+                return types.SimpleNamespace(
+                    tools=[types.SimpleNamespace(name="ping", inputSchema={"type": "object"})],
+                    next_cursor=None,
+                )
+
+        return _Sess
+
+    def _ns(**kw: Any) -> Any:
+        return types.SimpleNamespace(**kw)
+
+    def _pag(cursor: str | None = None) -> Any:
+        return types.SimpleNamespace(cursor=cursor)
+
+    sdk_ok = types.SimpleNamespace(
+        ClientSession=_make_sess(fail_init=False),
+        StdioServerParameters=_ns,
+        stdio_client=_stdio_client,
+        PaginatedRequestParams=_pag,
+        McpError=RuntimeError,
+    )
+    descs, _, _ = inspect_live_stdio(("python", "-m", "demo"), _sdk=sdk_ok)
+    assert [d["name"] for d in descs] == ["ping"]
+    assert events == ["stdio_enter", "sess_enter", "sess_exit", "stdio_exit"]
+
+    events.clear()
+    sdk_fail = types.SimpleNamespace(
+        ClientSession=_make_sess(fail_init=True),
+        StdioServerParameters=_ns,
+        stdio_client=_stdio_client,
+        PaginatedRequestParams=_pag,
+        McpError=RuntimeError,
+    )
+    with pytest.raises(RuntimeError, match="init boom"):
+        inspect_live_stdio(("python", "-m", "demo"), _sdk=sdk_fail)
+    assert events == ["stdio_enter", "sess_enter", "sess_exit", "stdio_exit"]
+
+
+def test_n1_inspect_live_stdio_signal_cancels_and_tears_down_cleanly() -> None:
+    import asyncio
+    import os
+    import signal
+    import types
+    from collections.abc import AsyncGenerator
+    from contextlib import asynccontextmanager
+
+    closed: list[str] = []
+
+    @asynccontextmanager
+    async def _stdio_client(
+        params: Any, errlog: Any = None
+    ) -> AsyncGenerator[tuple[Any, Any], None]:
+        _ = (params, errlog)
+        try:
+            yield ("r", "w")
+        finally:
+            closed.append("stdio_exit")
+
+    class _HungSess:
+        def __init__(self, r: Any, w: Any) -> None:
+            _ = (r, w)
+
+        async def __aenter__(self) -> _HungSess:
+            return self
+
+        async def __aexit__(self, *_: object) -> None:
+            closed.append("sess_exit")
+
+        async def initialize(self) -> dict[str, Any]:
+            os.kill(os.getpid(), signal.SIGTERM)
+            await asyncio.sleep(30.0)
+            return {}
+
+    def _ns(**kw: Any) -> Any:
+        return types.SimpleNamespace(**kw)
+
+    def _pag(cursor: str | None = None) -> Any:
+        return types.SimpleNamespace(cursor=cursor)
+
+    sdk = types.SimpleNamespace(
+        ClientSession=_HungSess,
+        StdioServerParameters=_ns,
+        stdio_client=_stdio_client,
+        PaginatedRequestParams=_pag,
+        McpError=RuntimeError,
+    )
+    with pytest.raises(RuntimeError, match="interrupted"):
+        inspect_live_stdio(("python", "-m", "demo"), _sdk=sdk)
+    assert closed == ["sess_exit", "stdio_exit"]
