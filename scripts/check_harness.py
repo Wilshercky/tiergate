@@ -1033,10 +1033,14 @@ def _collect_forbidden_call_aliases(
             continue
         if isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name == "os":
+                if alias.name == "os" or (alias.name.startswith("os.") and alias.asname is None):
                     os_mods.add(alias.asname or "os")
-                elif alias.name == "asyncio":
+                elif alias.name == "asyncio" or (
+                    alias.name.startswith("asyncio.") and alias.asname is None
+                ):
                     asyncio_mods.add(alias.asname or "asyncio")
+                elif alias.name == "asyncio.subprocess" and alias.asname is not None:
+                    asyncio_mods.add(alias.asname)
                 elif alias.name == "builtins":
                     builtins_mods.add(alias.asname or "builtins")
         elif isinstance(node, ast.ImportFrom) and node.level == 0:
@@ -1044,7 +1048,7 @@ def _collect_forbidden_call_aliases(
                 for alias in node.names:
                     if alias.name in _FORBIDDEN_OS_CALLS:
                         bad_fns.add(alias.asname or alias.name)
-            elif node.module == "asyncio":
+            elif node.module in {"asyncio", "asyncio.subprocess"}:
                 for alias in node.names:
                     if alias.name == "create_subprocess_shell":
                         bad_fns.add(alias.asname or alias.name)
@@ -1228,6 +1232,15 @@ class _BucketIsolationVisitor(ast.NodeVisitor):
             self._check_target(alias.name, node.lineno, kind="static", check_adk_dyn=False)
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        if (
+            node.level == 0
+            and node.module in {"os", "asyncio", "asyncio.subprocess", "builtins"}
+            and any(alias.name == "*" for alias in node.names)
+        ):
+            self.findings.append(
+                f"{self.rel}:{node.lineno}: [{self._tag}] "
+                f"forbidden wildcard import from {node.module}"
+            )
         target = (
             node.module or ""
             if node.level == 0

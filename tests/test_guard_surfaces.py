@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from tiergate.adapters.adk import TiergateAdkPlugin, before_tool_callback
 from tiergate.adapters.mcp import TiergateMcpGate
 from tiergate.guard import (
     PolicyBundle,
@@ -27,7 +28,13 @@ from tiergate.guard import (
     loads_policy_bundle,
     loads_tool_policy,
 )
-from tiergate.models import PolicyReasonCode, canonical_json_dumps
+from tiergate.models import (
+    PolicyGateVerdict,
+    PolicyReasonCode,
+    ToolCall,
+    canonical_json_dumps,
+)
+from tiergate.policies import evaluate_tool_policy_detailed
 
 
 def test_canonicalize_uri_normalizes_scheme_host_default_ports_and_trailing_slash() -> None:
@@ -410,3 +417,177 @@ def test_b2_omitted_optional_tool_args_dropped_in_guard_and_mcp_gate() -> None:
     assert dispatched == []
     payload = json.loads(res.content[0].text)
     assert payload["reason_code"] == PolicyReasonCode.AMBIGUOUS_ARGUMENTS.value
+
+
+def test_b1_omittable_non_nullable_rejects_explicit_null_in_evaluator_and_adk() -> None:
+    policy = loads_tool_policy(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "rules": {
+                    "search": {
+                        "verdict": "allow",
+                        "args": {
+                            "q": {"type": "str"},
+                            "cursor": {"type": "str", "required": False, "pattern": "^[a-z]+$"},
+                        },
+                    }
+                },
+            }
+        )
+    )
+
+    # Direct evaluate_tool_policy_detailed
+    ev_omitted = evaluate_tool_policy_detailed(
+        ToolCall(name="search", arguments={"q": "hi"}), policy=policy
+    )
+    assert ev_omitted.decision.verdict is PolicyGateVerdict.ALLOW
+
+    ev_null = evaluate_tool_policy_detailed(
+        ToolCall(name="search", arguments={"q": "hi", "cursor": None}), policy=policy
+    )
+    assert ev_null.decision.verdict is PolicyGateVerdict.DENY
+    assert ev_null.decision.reason_code is PolicyReasonCode.SCHEMA_VIOLATION
+
+    ev_bad = evaluate_tool_policy_detailed(
+        ToolCall(name="search", arguments={"q": "hi", "cursor": "A1"}), policy=policy
+    )
+    assert ev_bad.decision.verdict is PolicyGateVerdict.DENY
+    assert ev_bad.decision.reason_code is PolicyReasonCode.SCHEMA_VIOLATION
+
+    # ADK before_tool_callback and TiergateAdkPlugin
+    class _StubTool:
+        name = "search"
+
+    class _StubCtx:
+        def __init__(self) -> None:
+            self.state: dict[str, object] = {}
+            self.invocation_id = "inv-b1"
+
+    assert (
+        before_tool_callback(
+            tool=_StubTool(), args={"q": "hi"}, tool_context=_StubCtx(), policy=policy
+        )
+        is None
+    )
+    blocked_null = before_tool_callback(
+        tool=_StubTool(), args={"q": "hi", "cursor": None}, tool_context=_StubCtx(), policy=policy
+    )
+    assert blocked_null is not None
+    assert blocked_null["reason_code"] == PolicyReasonCode.SCHEMA_VIOLATION.value
+    blocked_bad = before_tool_callback(
+        tool=_StubTool(), args={"q": "hi", "cursor": "A1"}, tool_context=_StubCtx(), policy=policy
+    )
+    assert blocked_bad is not None
+    assert blocked_bad["reason_code"] == PolicyReasonCode.SCHEMA_VIOLATION.value
+
+    plugin = TiergateAdkPlugin(policy=policy)
+    assert (
+        plugin.before_tool_callback(
+            tool=_StubTool(), tool_args={"q": "hi"}, tool_context=_StubCtx()
+        )
+        is None
+    )
+    pl_null = plugin.before_tool_callback(
+        tool=_StubTool(), tool_args={"q": "hi", "cursor": None}, tool_context=_StubCtx()
+    )
+    assert pl_null is not None
+    assert pl_null["reason_code"] == PolicyReasonCode.SCHEMA_VIOLATION.value
+    pl_bad = plugin.before_tool_callback(
+        tool=_StubTool(), tool_args={"q": "hi", "cursor": "A1"}, tool_context=_StubCtx()
+    )
+    assert pl_bad is not None
+    assert pl_bad["reason_code"] == PolicyReasonCode.SCHEMA_VIOLATION.value
+
+
+def test_b2_tool_guard_call_acall_and_tool_decorator_allow_omitted_none_default() -> None:
+    policy = loads_tool_policy(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "rules": {
+                    "search": {
+                        "verdict": "require_approval",
+                        "args": {
+                            "q": {"type": "str"},
+                            "cursor": {"type": "str", "required": False},
+                        },
+                    }
+                },
+            }
+        )
+    )
+    seen_reqs: list[Any] = []
+
+    def approve(req: Any) -> bool:
+        seen_reqs.append(req)
+        return True
+
+    guard = ToolGuard(policy, approval_handler=approve)
+    delivered: list[tuple[str, str | None]] = []
+
+    def search(q: str, cursor: str | None = None) -> tuple[str, str | None]:
+        delivered.append((q, cursor))
+        return (q, cursor)
+
+    async def asearch(q: str, cursor: str | None = None) -> tuple[str, str | None]:
+        delivered.append((q, cursor))
+        return (q, cursor)
+
+    asearch.__name__ = "search"
+
+    expected_omitted_sha = hashlib.sha256(
+        canonical_json_dumps({"tool_name": "search", "arguments": {"q": "hi"}}).encode()
+    ).hexdigest()
+
+    # 1. guard.call omitted cursor -> allowed, dropped from readback & sha, delivered None default
+    assert guard.call(search, "hi") == ("hi", None)
+    assert "cursor" not in seen_reqs[-1].readback_summary
+    assert seen_reqs[-1].call_sha256 == expected_omitted_sha
+
+    # 2. guard.acall omitted cursor -> allowed
+    assert asyncio.run(guard.acall(asearch, "hi")) == ("hi", None)
+    assert seen_reqs[-1].call_sha256 == expected_omitted_sha
+
+    # 3. @guard.tool sync and async omitted cursor -> allowed; supplied cursor -> allowed
+    wrapped_sync = guard.tool(name="search")(search)
+    wrapped_async = guard.tool(name="search")(asearch)
+    assert wrapped_sync("hi") == ("hi", None)
+    assert seen_reqs[-1].call_sha256 == expected_omitted_sha
+    assert wrapped_sync("hi", cursor="next") == ("hi", "next")
+    assert asyncio.run(wrapped_async("hi")) == ("hi", None)
+    assert asyncio.run(wrapped_async("hi", cursor="next")) == ("hi", "next")
+
+    # 4. Explicit cursor=None is still denied with schema_violation on all paths
+    with pytest.raises(ToolPolicyDeniedError) as e_call:
+        guard.call(search, "hi", cursor=None)
+    assert e_call.value.decision.reason_code is PolicyReasonCode.SCHEMA_VIOLATION
+
+    with pytest.raises(ToolPolicyDeniedError) as e_acall:
+        asyncio.run(guard.acall(asearch, "hi", cursor=None))
+    assert e_acall.value.decision.reason_code is PolicyReasonCode.SCHEMA_VIOLATION
+
+    with pytest.raises(ToolPolicyDeniedError) as e_sync:
+        wrapped_sync("hi", cursor=None)
+    assert e_sync.value.decision.reason_code is PolicyReasonCode.SCHEMA_VIOLATION
+
+    with pytest.raises(ToolPolicyDeniedError) as e_async:
+        asyncio.run(wrapped_async("hi", cursor=None))
+    assert e_async.value.decision.reason_code is PolicyReasonCode.SCHEMA_VIOLATION
+
+
+def test_n5_evaluate_prompt_lone_surrogate_fails_closed() -> None:
+    policy = PromptPolicy(
+        rules={
+            "ask": PromptRule.model_validate({"verdict": "allow", "args": {"q": {"type": "str"}}})
+        }
+    )
+    dec = evaluate_prompt("ask", {"q": "\ud800"}, policy)
+    assert dec.verdict == "deny"
+    assert dec.reason_code is PolicyReasonCode.SCHEMA_VIOLATION
+
+
+def test_n6_canonicalize_uri_splits_fragment_before_query() -> None:
+    assert canonicalize_uri("https://x/a#a?b") == ("https://x/a#a?b", "https")
+    assert canonicalize_uri("https://x/a?k=1#a?b") == ("https://x/a?k=1#a?b", "https")
+    assert canonicalize_uri("https://x/a?#f") == ("https://x/a?#f", "https")

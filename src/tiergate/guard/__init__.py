@@ -145,12 +145,16 @@ def _inspect_fn(fn: object) -> inspect.Signature:
     return sig
 
 
-def _prep(fn: Any, a: Any, kw: Any, sig: Any, tn: Any) -> tuple[inspect.Signature, object, Any]:
+def _prep(fn: Any, a: Any, kw: Any, sig: Any, tn: Any, pol: ToolPolicy) -> Any:
     s = _inspect_fn(fn) if sig is None else sig
     name = getattr(fn, "__name__", None) if tn is _UNSET else tn
     try:
-        (b := s.bind(*a, **kw)).apply_defaults()
-        return s, name, dict(b.arguments)
+        b = s.bind(*a, **kw)
+        rule = pol.rules.get(cast(str, name)) if is_clean_str(name) else None
+        sup, om = frozenset(b.arguments), get_omittable_fields(rule.args_model) if rule else ()
+        b.apply_defaults()
+        raw = {k: v for k, v in b.arguments.items() if k in sup or k not in om or v is not None}
+        return s, name, raw
     except TypeError:
         return s, name, None
 
@@ -187,8 +191,6 @@ def _eval_call(pol: ToolPolicy, q: Any, n: str, ok_n: bool, raw: Any, bf: bool, 
     am, rule = cast(Mapping[object, object], ao), pol.rules.get(n)
     om = get_omittable_fields(rule.args_model) if rule else frozenset[str]()
     if not (q and q.is_tainted) and rule and rule.verdict is not _V.DENY:
-        if any(am.get(k, _UNSET) is None for k in om):
-            return sv
         for f, fi in rule.args_model.model_fields.items():
             if (v := am.get(f)) is not None and type(v) is not list and _is_list(fi.annotation):
                 return sv
@@ -235,10 +237,9 @@ class GuardSession(AbstractContextManager[str], AbstractAsyncContextManager[str]
         self._done, (self._iid, self._exit_cb) = True, self._enter()
         return self._iid
 
-    def __exit__(self, *_: object) -> None:
+    def __exit__(self, *a: object) -> None:
         cb, self._exit_cb = self._exit_cb, None
-        if cb is not None:
-            cb()
+        _ = (a, cb() if cb is not None else None)
 
     async def __aenter__(self) -> str:
         return self.__enter__()
@@ -457,12 +458,12 @@ class ToolGuard:
             self._close_call(s, ep and not kept)
 
     def _run_s(self, fn: Any, a: Any, kw: Any, sig: Any = None, tn: Any = _UNSET) -> Any:
-        s, name, raw = _prep(fn, a, kw, sig, tn)
+        s, name, raw = _prep(fn, a, kw, sig, tn, self._policy)
         pos, bkw = self._gate_sync(name, raw, bf=raw is None, sig=s)[1]
         return fn(*pos, **bkw)
 
     async def _run_a(self, fn: Any, a: Any, kw: Any, sig: Any = None, tn: Any = _UNSET) -> Any:
-        s, name, raw = _prep(fn, a, kw, sig, tn)
+        s, name, raw = _prep(fn, a, kw, sig, tn, self._policy)
         pos, bkw = (await self._gate_async(name, raw, bf=raw is None, sig=s))[1]
         return await res if inspect.isawaitable(res := fn(*pos, **bkw)) else res
 

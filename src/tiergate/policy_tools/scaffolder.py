@@ -131,7 +131,9 @@ def _unwrap_anyof(schema: dict[str, object]) -> tuple[dict[str, object], bool]:
     extra = sorted(set(arm) - _PROP_ALLOWED)
     req(not extra, f"unallowlisted keyword {extra[0]!r} in anyOf" if extra else "", _Degrade)
     req("anyOf" not in arm, "nested 'anyOf' is unsupported", _Degrade)
+    req("type" in arm or "enum" in arm, "nullable 'anyOf' arm requires 'type' or 'enum'", _Degrade)
     merged = {k: v for k, v in schema.items() if k != "anyOf"}
+    req("type" not in merged, "outer 'type' conflicts with nullable 'anyOf'", _Degrade)
     for k, v in arm.items():
         if k not in _ANNOTATIONS:
             req(k not in merged, f"conflicting keyword {k!r} in anyOf", _Degrade)
@@ -201,6 +203,7 @@ def _map_property(raw_prop: object, *, is_required: bool) -> dict[str, Any]:
     jtype, nullable = _extract_jtype(merged.get("type"), nullable)
     spec: dict[str, Any] = {}
     if "enum" in merged:
+        req(not nullable, "nullable 'enum' is unsupported", _Degrade)
         spec["type"], spec["enum"] = _map_enum(merged["enum"], jtype)
     elif jtype == "array":
         raw_items = merged.get("items")
@@ -381,17 +384,20 @@ def format_policy_document(document: Mapping[str, Any], *, fmt: PolicyFormat = "
     """Serialize a scaffolded Policy Document to JSON or anchor-free YAML."""
     req(fmt in ("json", "yaml"), f"Unsupported format {fmt!r}")
     if fmt == "json":
-        return json.dumps(document, indent=2)
-    ym = _load_yaml_module()
+        rendered = json.dumps(document, indent=2)
+    else:
+        ym = _load_yaml_module()
 
-    class _NoAliasSafeDumper(ym.SafeDumper):
-        def ignore_aliases(self, data: Any) -> bool:
-            return True
+        class _NoAliasSafeDumper(ym.SafeDumper):
+            def ignore_aliases(self, data: Any) -> bool:
+                return True
 
-    dumped = ym.dump(
-        dict(document), Dumper=_NoAliasSafeDumper, sort_keys=False, default_flow_style=False
-    )
-    return str(dumped).rstrip("\n")
+        dumped = ym.dump(
+            dict(document), Dumper=_NoAliasSafeDumper, sort_keys=False, default_flow_style=False
+        )
+        rendered = str(dumped).rstrip("\n")
+    loads_policy_bundle(rendered, format=fmt)
+    return rendered
 
 
 def inspect_live_stdio(

@@ -1975,6 +1975,17 @@ def test_allows_valid_policy_tools_and_lazy_proxy_only_in_live_init(tmp_path: Pa
         ),
         ("def f(x: str) -> object:\n    return eval(x)\n", "[policy-tools-isolation]"),
         ("def f(x: str) -> None:\n    fn = exec\n    fn(x)\n", "[policy-tools-isolation]"),
+        (
+            "import os.path\n\ndef f() -> int:\n    return os.system('ls')\n",
+            "[policy-tools-isolation]",
+        ),
+        (
+            "from asyncio.subprocess import create_subprocess_shell\n\n"
+            "async def f() -> object:\n"
+            "    return await create_subprocess_shell('ls')\n",
+            "[policy-tools-isolation]",
+        ),
+        ("from os import *\n", "[policy-tools-isolation]"),
     ],
 )
 def test_rejects_forbidden_policy_tools_imports_and_calls(
@@ -2039,6 +2050,17 @@ def test_allows_lazy_mcp_inside_mcp_ext(tmp_path: Path) -> None:
             "import builtins\n\ndef f(x: str) -> None:\n    builtins.exec(x)\n",
             "[mcp-ext-isolation]",
         ),
+        (
+            "import os.path\n\ndef f() -> int:\n    return os.system('ls')\n",
+            "[mcp-ext-isolation]",
+        ),
+        (
+            "from asyncio.subprocess import create_subprocess_shell\n\n"
+            "async def f() -> object:\n"
+            "    return await create_subprocess_shell('ls')\n",
+            "[mcp-ext-isolation]",
+        ),
+        ("from os import *\n", "[mcp-ext-isolation]"),
     ],
 )
 def test_rejects_forbidden_mcp_ext_imports_and_calls(

@@ -533,3 +533,71 @@ def test_declarative_policy_test_yaml_and_strict_schema_rejections(tmp_path: Pat
         "schema_version: 1\nrules:\n  ping:\n    verdict: allow\n    args: {}\n", encoding="utf-8"
     )
     assert "ping" in load_policy_bundle(pol).tools.rules
+
+
+def test_n1_format_policy_document_rejects_oversized_indented_output(tmp_path: Path) -> None:
+    tools = [
+        {
+            "name": f"tool_{i:03d}",
+            "inputSchema": {
+                "type": "object",
+                "properties": {f"arg_{j:02d}": {"type": "string"} for j in range(12)},
+            },
+        }
+        for i in range(300)
+    ]
+    p = _write_json(tmp_path / "large_tools.json", {"tools": tools})
+    res = scaffold_policy_from_tools_json(p)
+    # Compact JSON is under 256 KiB, but indented JSON exceeds 256 KiB and must fail closed
+    assert len(json.dumps(res.document).encode("utf-8")) <= 256 * 1024
+    assert len(json.dumps(res.document, indent=2).encode("utf-8")) > 256 * 1024
+    with pytest.raises(ValueError, match="256 KiB"):
+        format_policy_document(res.document, fmt="json")
+
+
+@pytest.mark.parametrize(
+    "prop_schema",
+    [
+        {"type": ["string", "null"], "enum": ["a", "b"]},
+        {"enum": ["a", "b"], "anyOf": [{"type": "string"}, {"type": "null"}]},
+        {"type": "string", "anyOf": [{"minLength": 1}, {"type": "null"}]},
+    ],
+)
+def test_n2_nullable_enum_and_outer_type_anyof_degrade_fail_closed(
+    tmp_path: Path, prop_schema: dict[str, Any]
+) -> None:
+    p = _write_json(
+        tmp_path / "n2.json",
+        [
+            {
+                "name": "t_bad",
+                "inputSchema": {"type": "object", "properties": {"x": prop_schema}},
+            }
+        ],
+    )
+    res = scaffold_policy_from_tools_json(p, default_verdict="require_approval")
+    assert res.document["rules"]["t_bad"] == {"verdict": "deny", "args": {}}
+    assert any("t_bad" in w for w in res.warnings)
+
+
+def test_n5_declarative_test_runner_handles_lone_surrogate_without_crashing(
+    tmp_path: Path,
+) -> None:
+    pol = _write_json(
+        tmp_path / "pol.json",
+        {
+            "schema_version": 1,
+            "rules": {"ping": {"verdict": "allow", "args": {}}},
+            "prompts": {"rules": {"ask": {"verdict": "allow", "args": {"q": {"type": "str"}}}}},
+        },
+    )
+    cases = tmp_path / "surrogate_cases.json"
+    cases.write_text(
+        '{"schema_version": 1, "cases": [{"id": "surr", "surface": "prompt", '
+        '"prompt": "ask", "args": {"q": "\\ud800"}, "expect_verdict": "deny", '
+        '"expect_reason_code": "schema_violation"}]}',
+        encoding="utf-8",
+    )
+    rep = run_policy_tests(pol, cases)
+    assert rep.passed is True
+    assert rep.results[0].actual_reason_code == "schema_violation"

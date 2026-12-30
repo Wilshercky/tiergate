@@ -48,7 +48,7 @@ _WORKED_MODULE_LOCS: dict[str, int] = {
     "adapters/mcp": 648,
     "cli": 653,
     "proxy": 693,
-    "policy_tools": 604,
+    "policy_tools": 610,
     "mcp_ext": 0,
 }
 _WORKED_MODULE_LIMITS: dict[str, int] = {
@@ -618,8 +618,8 @@ def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> 
             "| `proxy` | `src/tiergate/proxy/` | 694 | 740 |",
         ),
         (
-            "| `policy_tools` | `src/tiergate/policy_tools/` | 604 | 700 |",
-            "| `policy_tools` | `src/tiergate/policy_tools/` | 605 | 700 |",
+            "| `policy_tools` | `src/tiergate/policy_tools/` | 610 | 700 |",
+            "| `policy_tools` | `src/tiergate/policy_tools/` | 611 | 700 |",
         ),
         (
             "| `mcp_ext` | `src/tiergate/mcp_ext/` | 0 | 750 |",

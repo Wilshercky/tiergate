@@ -149,7 +149,7 @@ def _val_enum(ms: Sequence[object], exp: Any, lbl: str) -> tuple[sf.ScalarKind, 
     return (_TNAME[ft] if exp is None else cast(sf.ScalarKind, exp)), cast(tuple[Any], tuple(ms))
 
 
-def _compile_ann(pt: _PType, kw: dict[str, Any]) -> Any:
+def _compile_ann(pt: _PType, kw: dict[str, Any], *, omittable: bool = False) -> Any:
     kind, sub, nullable = pt
     if kind == "list" and isinstance(sub, str):
         vfn, base = partial(sf.list_of, partial(_scalar, sub)), cast(Any, list[_SMAP[sub]])
@@ -159,7 +159,7 @@ def _compile_ann(pt: _PType, kw: dict[str, Any]) -> Any:
         base = cast(Any, _SMAP[sk])
     inner: Any = Annotated[base, Field(**kw)] if kw else base
     vf = partial(sf.opt_val, vfn) if nullable else vfn
-    return Annotated[inner | None if nullable else inner, BeforeValidator(vf)]
+    return Annotated[inner | None if (nullable or omittable) else inner, BeforeValidator(vf)]
 
 
 def _val_default(ann: Any, val: object, lbl: str) -> object:
@@ -201,7 +201,7 @@ def _compile_inline(tool: str, fname: str, s: sf.ArgFieldSpec) -> tuple[_PType, 
         kw.update(_len_kw(s.min_items, s.max_items, lbl))
     pt: _PType = (eff, ev if ev is not None else s.items, s.nullable)
     if not s.required and s.default is _UNSET and not s.nullable:
-        return pt, _compile_ann((pt[0], pt[1], True), kw), None, True
+        return pt, _compile_ann(pt, kw, omittable=True), None, True
     ann = _compile_ann(pt, kw)
     dv = _UNSET if s.required else (None if s.default is _UNSET else s.default)
     req(not s.required or s.default is _UNSET, f"Field {lbl} forbids default when required=true")

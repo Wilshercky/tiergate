@@ -121,7 +121,8 @@ def canonicalize_uri(uri: str, *, is_prefix: bool = False) -> tuple[str, str]:
     np = "" if p.path in {"", "/"} else p.path.rstrip("/")
     req("//" not in p.path and not any(s in {".", ".."} for s in np.split("/") if s), "Bad path")
     req(not is_prefix or bool(nl) or bool(np), "Prefix needs authority or path")
-    b = (f"{sch}://{nl}{np}" if auth else f"{sch}:{np}") + (f"?{p.query}" if "?" in uri else "")
+    q = f"?{p.query}" if "?" in uri.split("#", 1)[0] else ""
+    b = (f"{sch}://{nl}{np}" if auth else f"{sch}:{np}") + q
     return (f"{b}#{p.fragment}" if "#" in uri else b), sch
 
 
@@ -167,9 +168,8 @@ class PromptRule(BaseModel):
     def _validate_args(self) -> PromptRule:
         for fn, sp in (self.args or {}).items():
             ok = is_clean_str(fn) and not fn.startswith("_") and fn not in RESERVED_FIELDS
-            req(ok and sp.type in (None, "str") and not sp.nullable, f"Bad prompt arg: {fn!r}")
-            req(sp.type is not None or sp.enum is not None, f"Need type/enum: {fn!r}")
-            req(all(getattr(sp, k) is None for k in _NON_STR), f"Non-str bound: {fn!r}")
+            ok = ok and sp.type in (None, "str") and not sp.nullable and bool(sp.type or sp.enum)
+            req(ok and all(getattr(sp, k) is None for k in _NON_STR), f"Bad prompt arg: {fn!r}")
             ev, lo, hi, dv = sp.enum, sp.min_length, sp.max_length, sp.default
             ok_e = ev is None or (bool(ev) and all(type(x) is str for x in ev))
             req(ok_e and (ev is None or len(set(ev)) == len(ev)), f"Bad enum: {fn!r}")
@@ -252,8 +252,7 @@ def evaluate_prompt(
     t = cast(str, name) if is_clean_str(name) else "<invalid>"
     if policy is None or bad_name(name):
         return _deny("prompt", t, _RC.POLICY_DENIED if policy is None else _RC.SCHEMA_VIOLATION)
-    pn = cast(str, name)
-    if (rule := policy.rules.get(pn)) is None or rule.verdict == "deny":
+    if (rule := policy.rules.get(pn := cast(str, name))) is None or rule.verdict == "deny":
         return _deny("prompt", pn, _RC.POLICY_DENIED)
     try:
         ra = cast(object, arguments)
@@ -267,9 +266,9 @@ def evaluate_prompt(
             if v is not UNSET:
                 req(_match_str(sp, v), "bad arg")
                 out[fn] = cast(str, v)
+        if any(_tainted(k, v) for k, v in sorted(out.items())):
+            return _deny("prompt", pn, _RC.PROMPT_INJECTION_DETECTED)
     except ValueError:
         return _deny("prompt", pn, _RC.SCHEMA_VIOLATION)
-    if any(_tainted(k, v) for k, v in sorted(out.items())):
-        return _deny("prompt", pn, _RC.PROMPT_INJECTION_DETECTED)
     alw = partial(SurfaceDecision, surface="prompt", target=pn, verdict="allow")
     return alw(reason_code=_RC.ALLOWLISTED_READ_ONLY, validated_args=MappingProxyType(out))
