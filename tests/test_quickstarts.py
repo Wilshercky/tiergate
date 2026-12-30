@@ -1,4 +1,4 @@
-"""Offline core-only smoke tests for all four TierGate quickstarts (M22/M26)."""
+"""Offline core-only smoke tests for all five TierGate quickstarts (M22/M26/M30)."""
 
 from __future__ import annotations
 
@@ -15,6 +15,10 @@ POLICY_GUARD_EXAMPLE = EXAMPLES_DIR / "policy_guard_quickstart.py"
 MCP_GATE_EXAMPLE = EXAMPLES_DIR / "mcp_gate_quickstart.py"
 MCP_PROXY_EXAMPLE = EXAMPLES_DIR / "mcp_proxy_quickstart.py"
 MCP_PROXY_POLICY = EXAMPLES_DIR / "mcp_proxy_policy.json"
+V070_EXAMPLE = EXAMPLES_DIR / "v070_onboarding_mcp_quickstart.py"
+V070_TOOLS_EXPORT = EXAMPLES_DIR / "v070_tools_export.json"
+V070_POLICY = EXAMPLES_DIR / "v070_policy.json"
+V070_CASES = EXAMPLES_DIR / "v070_policy_tests.json"
 ADK_HITL_AUDIT_EXAMPLE = EXAMPLES_DIR / "adk_hitl_audit_quickstart.py"
 
 _SUBPROCESS_TIMEOUT_SECONDS = 15
@@ -237,3 +241,55 @@ def test_mcp_proxy_quickstart_supports_is_error_and_isError_shapes(attr_name: st
         "reason=prompt_injection_detected"
     ) in proc.stdout
     assert "demo-proxy-secret-999" not in proc.stdout
+
+
+@pytest.mark.e2e
+def test_v070_onboarding_mcp_quickstart_runs_offline_core_only() -> None:
+    for required in (V070_EXAMPLE, V070_TOOLS_EXPORT, V070_POLICY, V070_CASES):
+        assert required.is_file(), f"Missing v0.7.0 quickstart artifact: {required}"
+    before = _snapshot_repo_entries()
+
+    proc = _run_quickstart_offline(V070_EXAMPLE)
+    _assert_clean_output(proc)
+    assert _snapshot_repo_entries() == before
+
+    out = proc.stdout
+    assert "TierGate v0.7.0 Onboarding CLI & MCP Completeness Quickstart" in out
+    assert "init_offline: exit=0 degraded_tool=send_email_alert validate_exit=0 valid=True" in out
+    assert "live_init: mode=core_only_fallback exit=2 scaffold_valid=True" in out
+    assert "validate: valid=True tools=3 resources=True prompts=2" in out
+    assert "test: exit=0 passed=8/8 (tool, resource, prompt)" in out
+    assert "proxy_tools: ['lookup_order', 'issue_refund']" in out
+    assert "proxy_resources: listed=['file:///workspace/docs/guide.md'" in out
+    assert "templates=0 quarantined=True meta_cleared=True" in out
+    assert "proxy_prompts: listed=['summarize_incident'] quarantined=True" in out
+    assert (
+        "elicitation_2026_07_28: round1=input_required token_prefix=tg1 "
+        "round2_ok=True replay=confirmation_mismatch upstream_calls=1"
+    ) in out
+    assert "audit_jsonl: 0o600" in out
+    assert "surface_prefixes=resource+prompt" in out
+    assert "demo-v070-secret-999" not in out
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize("attr_name", ["is_error", "isError"])
+def test_v070_quickstart_supports_is_error_and_isError_shapes(attr_name: str) -> None:
+    clean_env = {key: value for key, value in os.environ.items() if not key.endswith("_API_KEY")}
+    clean_env["PYTHONHASHSEED"] = "1"
+    proc = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", _MCP_RESULT_SHAPE_RUNNER, attr_name, str(V070_EXAMPLE)],
+        cwd=REPO_ROOT,
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=_SUBPROCESS_TIMEOUT_SECONDS,
+    )
+    _assert_clean_output(proc)
+    assert "test: exit=0 passed=8/8 (tool, resource, prompt)" in proc.stdout
+    assert (
+        "elicitation_2026_07_28: round1=input_required token_prefix=tg1 "
+        "round2_ok=True replay=confirmation_mismatch upstream_calls=1"
+    ) in proc.stdout
+    assert "demo-v070-secret-999" not in proc.stdout

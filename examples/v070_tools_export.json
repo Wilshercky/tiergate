@@ -1,0 +1,70 @@
+{
+  "tools": [
+    {
+      "name": "lookup_order",
+      "description": "Read-only order lookup with optional pagination cursor.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "order_id": {
+            "type": "string",
+            "pattern": "^ORD-[0-9]{4}$"
+          },
+          "cursor": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "required": [
+          "order_id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "issue_refund",
+      "description": "Refund an order (mutating action).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "order_id": {
+            "type": "string",
+            "minLength": 4,
+            "maxLength": 16
+          },
+          "amount_usd": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "maximum": 1000.0
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 200
+          }
+        },
+        "required": [
+          "order_id",
+          "amount_usd"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "send_email_alert",
+      "description": "Uses unallowlisted JSON Schema format keyword; degrades fail-closed to deny.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "recipient": {
+            "type": "string",
+            "format": "email"
+          }
+        },
+        "required": [
+          "recipient"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
+}
