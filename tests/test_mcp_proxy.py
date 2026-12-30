@@ -1182,3 +1182,157 @@ def test_b2_blocked_stdout_writer_stopped_by_signal_and_eof_exits_0(
     rc, state = asyncio.run(_run())
     assert rc == 0
     assert state["stdio_client_closed"] is True
+
+
+# --- 7. M26 carry-over polish: D1 (>4 MiB frame), D2 (O_NONBLOCK stdin), D4 (<&-) ---
+
+
+@pytest.mark.parametrize("path_kind", ["fd_pipe", "text_fallback"])
+def test_d1_oversized_client_frame_writes_stderr_and_exits_2(
+    path_kind: Literal["fd_pipe", "text_fallback"], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    oversized_payload = "x" * (4 * 1024 * 1024 + 64) + "\n"
+    fake_stdout = io.StringIO()
+    fake_stderr = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", fake_stdout)
+    monkeypatch.setattr(sys, "stderr", fake_stderr)
+
+    async def _idle_scenario(_server: Any, _state: dict[str, Any]) -> None:
+        await asyncio.sleep(5.0)
+
+    r_stream: Any = None
+    w_fd = -1
+    writer_thread: threading.Thread | None = None
+    if path_kind == "fd_pipe":
+        r_fd, w_fd = os.pipe()
+        r_stream = os.fdopen(r_fd, "r", encoding="utf-8")
+        monkeypatch.setattr(sys, "stdin", r_stream)
+
+        def _feed() -> None:
+            try:
+                data = oversized_payload.encode("utf-8")
+                view = memoryview(data)
+                sent = 0
+                while sent < len(view):
+                    n = os.write(w_fd, view[sent : sent + 65536])
+                    if n <= 0:
+                        break
+                    sent += n
+            except OSError:
+                pass
+            finally:
+                with suppress(OSError):
+                    os.close(w_fd)
+
+        writer_thread = threading.Thread(target=_feed, daemon=True)
+        writer_thread.start()
+    else:
+
+        class _OversizedTextStdin:
+            def __init__(self) -> None:
+                self._sent = False
+
+            def readline(self) -> str:
+                if not self._sent:
+                    self._sent = True
+                    return oversized_payload
+                return ""
+
+        monkeypatch.setattr(sys, "stdin", _OversizedTextStdin())
+
+    sdk, state = _make_fake_sdk(major=2, scenario=_idle_scenario)
+    cfg = McpProxyConfig(policy_path="policy.json", upstream_argv=("python3", "srv.py"))
+    try:
+        rc = asyncio.run(asyncio.wait_for(run_stdio_proxy(cfg, _policy(), _sdk=sdk), timeout=5.0))
+    finally:
+        if r_stream is not None:
+            with suppress(OSError):
+                r_stream.close()
+        if writer_thread is not None:
+            writer_thread.join(timeout=2.0)
+
+    assert rc == 2
+    assert fake_stdout.getvalue() == ""
+    assert "Client frame exceeded 4 MiB limit" in fake_stderr.getvalue()
+    assert state["stdio_client_closed"] is True
+
+
+def test_d2_nonblocking_stdin_fd_retries_via_select_instead_of_immediate_eof(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    r_fd, w_fd = os.pipe()
+    os.set_blocking(r_fd, False)
+    r_stream = os.fdopen(r_fd, "r", encoding="utf-8")
+    fake_stdout = io.StringIO()
+    fake_stderr = io.StringIO()
+    monkeypatch.setattr(sys, "stdin", r_stream)
+    monkeypatch.setattr(sys, "stdout", fake_stdout)
+    monkeypatch.setattr(sys, "stderr", fake_stderr)
+
+    received: list[str] = []
+
+    async def _read_scenario(_server: Any, state: dict[str, Any]) -> None:
+        async for line in state["down_stdin"]:
+            received.append(line)
+
+    def _delayed_write() -> None:
+        try:
+            threading.Event().wait(0.12)
+            os.write(w_fd, b'{"jsonrpc":"2.0","id":1}\n')
+            threading.Event().wait(0.05)
+        finally:
+            with suppress(OSError):
+                os.close(w_fd)
+
+    sdk, state = _make_fake_sdk(major=2, scenario=_read_scenario)
+    cfg = McpProxyConfig(policy_path="policy.json", upstream_argv=("python3", "srv.py"))
+    t = threading.Thread(target=_delayed_write, daemon=True)
+    t.start()
+    try:
+        rc = asyncio.run(asyncio.wait_for(run_stdio_proxy(cfg, _policy(), _sdk=sdk), timeout=5.0))
+    finally:
+        t.join(timeout=2.0)
+        with suppress(OSError):
+            r_stream.close()
+
+    assert rc == 0
+    assert received == ['{"jsonrpc":"2.0","id":1}\n']
+    assert fake_stdout.getvalue() == ""
+    assert fake_stderr.getvalue() == ""
+    assert state["stdio_client_closed"] is True
+
+
+def test_d4_closed_stdin_none_emits_no_thread_traceback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_stdout = io.StringIO()
+    fake_stderr = io.StringIO()
+    thread_errors: list[BaseException] = []
+    orig_hook = threading.excepthook
+
+    def _capture_hook(args: threading.ExceptHookArgs) -> None:
+        if args.exc_value is not None:
+            thread_errors.append(args.exc_value)
+
+    monkeypatch.setattr(threading, "excepthook", _capture_hook)
+    monkeypatch.setattr(sys, "stdin", None)
+    monkeypatch.setattr(sys, "stdout", fake_stdout)
+    monkeypatch.setattr(sys, "stderr", fake_stderr)
+
+    async def _idle_scenario(_server: Any, _state: dict[str, Any]) -> None:
+        await asyncio.sleep(5.0)
+
+    sdk, state = _make_fake_sdk(major=2, scenario=_idle_scenario)
+    cfg = McpProxyConfig(policy_path="policy.json", upstream_argv=("python3", "srv.py"))
+    try:
+        rc = asyncio.run(asyncio.wait_for(run_stdio_proxy(cfg, _policy(), _sdk=sdk), timeout=5.0))
+        # Allow daemon reader thread finally block to settle
+        threading.Event().wait(0.05)
+    finally:
+        monkeypatch.setattr(threading, "excepthook", orig_hook)
+
+    assert rc == 0
+    assert thread_errors == []
+    assert fake_stdout.getvalue() == ""
+    assert fake_stderr.getvalue() == ""
+    assert state["stdio_client_closed"] is True

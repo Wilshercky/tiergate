@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "rules": {
+    "lookup_order": {
+      "verdict": "allow",
+      "args": {
+        "order_id": {
+          "type": "str",
+          "pattern": "^ORD-[0-9]{4}$"
+        }
+      }
+    },
+    "issue_refund": {
+      "verdict": "require_approval",
+      "target_arg_keys": [
+        "order_id"
+      ],
+      "unverified_text_arg_keys": [
+        "reason"
+      ],
+      "args": {
+        "order_id": {
+          "type": "str",
+          "min_length": 4,
+          "max_length": 16
+        },
+        "amount_usd": {
+          "type": "float",
+          "gt": 0.0,
+          "le": 1000.0
+        },
+        "api_key": {
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        "reason": {
+          "type": "str",
+          "required": false,
+          "default": ""
+        }
+      }
+    },
+    "drop_database": {
+      "verdict": "deny",
+      "args": {}
+    }
+  }
+}
