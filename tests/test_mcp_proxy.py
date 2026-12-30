@@ -782,17 +782,25 @@ def test_proxy_elicitation_accept_handshake_era_and_fail_closed_2026(
             elicit_calls.append({"message": message, "schema": requested_schema})
             return types.SimpleNamespace(action="accept", content={"confirm": True})
 
-    class _DownSession2026:
+    class _DownSession2026UrlOnly:
         protocol_version = "2026-07-28"
-        client_params = types.SimpleNamespace(
-            protocol_version="2026-07-28",
-            capabilities=types.SimpleNamespace(
-                elicitation=types.SimpleNamespace(form=object(), url=None)
-            ),
+        client_capabilities = types.SimpleNamespace(
+            elicitation=types.SimpleNamespace(form=None, url=object())
         )
+        client_params = None
 
         async def elicit_form(self, message: str, requested_schema: dict[str, Any]) -> Any:
-            raise AssertionError("2026-07-28 must fail closed pre-RPC")
+            raise AssertionError("2026-07-28 must never call elicit_form")
+
+    class _DownSession2026Form:
+        protocol_version = "2026-07-28"
+        client_capabilities = types.SimpleNamespace(
+            elicitation=types.SimpleNamespace(form=object(), url=None)
+        )
+        client_params = None
+
+        async def elicit_form(self, message: str, requested_schema: dict[str, Any]) -> Any:
+            raise AssertionError("2026-07-28 must use InputRequiredResult, not elicit_form")
 
     results: dict[str, Any] = {}
 
@@ -802,9 +810,26 @@ def test_proxy_elicitation_accept_handshake_era_and_fail_closed_2026(
             types.SimpleNamespace(session=_DownSessionLegacy()),
             types.SimpleNamespace(name="issue_refund", arguments=args),
         )
-        results["modern"] = await server.on_call_tool(
-            types.SimpleNamespace(session=_DownSession2026()),
+        results["modern_url_only"] = await server.on_call_tool(
+            types.SimpleNamespace(session=_DownSession2026UrlOnly()),
             types.SimpleNamespace(name="issue_refund", arguments=args),
+        )
+        r1 = await server.on_call_tool(
+            types.SimpleNamespace(session=_DownSession2026Form()),
+            types.SimpleNamespace(name="issue_refund", arguments=args),
+        )
+        results["modern_r1"] = r1
+        rk = next(iter(r1.input_requests))
+        results["modern_r2"] = await server.on_call_tool(
+            types.SimpleNamespace(session=_DownSession2026Form()),
+            types.SimpleNamespace(
+                name="issue_refund",
+                arguments=args,
+                request_state=r1.request_state,
+                input_responses={
+                    rk: types.SimpleNamespace(action="accept", content={"confirm": True})
+                },
+            ),
         )
 
     monkeypatch.setattr(sys, "stdout", io.StringIO())
@@ -822,11 +847,13 @@ def test_proxy_elicitation_accept_handshake_era_and_fail_closed_2026(
     assert 'issue_refund(amount_usd=12.0, order_id="ORD-77")' in elicit_calls[0]["message"]
     assert results["legacy"].isError is False
     assert "ran:issue_refund" in results["legacy"].content[0].text
-    assert results["modern"].isError is True
-    modern_body = json.loads(results["modern"].content[0].text)
+    assert results["modern_url_only"].isError is True
+    modern_body = json.loads(results["modern_url_only"].content[0].text)
     assert modern_body["tiergate_blocked"] is True
     assert modern_body["reason_code"] == PolicyReasonCode.APPROVAL_REJECTED.value
-    assert len(state["upstream_sessions"][0].tool_calls) == 1
+    assert results["modern_r1"].result_type == "input_required"
+    assert results["modern_r2"].isError is False
+    assert len(state["upstream_sessions"][0].tool_calls) == 2
 
 
 def test_proxy_response_quarantine_wrap_block_binary_and_upstream_error(

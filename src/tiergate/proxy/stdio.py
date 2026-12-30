@@ -22,7 +22,7 @@ from tiergate import __version__ as _TIERGATE_VERSION
 from tiergate.adapters.mcp import TiergateMcpGate, build_mcp_elicitation_handler
 from tiergate.audit import AuditEvent, AuditSink, JsonlAuditSink
 from tiergate.guard import PolicyBundle
-from tiergate.mcp_ext import SurfaceProxyAdapter
+from tiergate.mcp_ext import ContinuationElicitationHandler, SurfaceProxyAdapter
 from tiergate.policies import ToolPolicy
 
 MCP_INSTALL_ERROR = (
@@ -493,6 +493,7 @@ def _build_downstream_server(
     downstream_session_var: ContextVar[Any],
     err_stream: TextIO,
     surface_adapter: SurfaceProxyAdapter | None = None,
+    continuation: ContinuationElicitationHandler | None = None,
 ) -> Any:
     """Construct downstream MCP Server compatible with both mcp 1.x and 2.x."""
 
@@ -523,10 +524,11 @@ def _build_downstream_server(
             return await _handle_list_tools(getattr(params, "cursor", None))
 
         async def _on_call_tool(ctx: Any, params: Any) -> Any:
+            sess = getattr(ctx, "session", None)
+            if continuation is not None and continuation.is_modern_session(sess):
+                return await continuation.handle_call_tool(sess, params, gated_upstream)
             return await _handle_call_tool(
-                getattr(params, "name", None),
-                getattr(params, "arguments", None),
-                getattr(ctx, "session", None),
+                getattr(params, "name", None), getattr(params, "arguments", None), sess
             )
 
         extra = surface_adapter.build_v2_handlers() if surface_adapter is not None else {}
@@ -713,6 +715,7 @@ async def run_stdio_proxy(
             async_stdin.start()
             upstream_stack = AsyncExitStack()
             shutdown_deadline = loop.time() + _SHUTDOWN_BOUND_SECONDS
+            cont: ContinuationElicitationHandler | None = None
             try:
                 params = sdk.StdioServerParameters(
                     command=argv[0], args=list(argv[1:]), env=child_env
@@ -755,8 +758,10 @@ async def run_stdio_proxy(
                         if bundle.resources is not None or bundle.prompts is not None
                         else None
                     )
+                    if config.enable_elicitation:
+                        cont = ContinuationElicitationHandler(gate, up_sess, sdk, ttl_seconds=ttl)
                     srv = _build_downstream_server(
-                        sdk, gated, downstream_session_var, err_stream, surf
+                        sdk, gated, downstream_session_var, err_stream, surf, cont
                     )
                     events = (stop_event, upstream_died, eof_event)
                     exit_code = await _run_downstream(
@@ -771,6 +776,9 @@ async def run_stdio_proxy(
                 _write_err(err_stream, f"upstream startup or runtime error ({type(exc).__name__})")
             finally:
                 shutting_down = True
+                if cont is not None:
+                    with suppress(Exception):
+                        await cont.shutdown_sweep()
                 async_stdin.close()
                 with suppress(TimeoutError, Exception):
                     async with asyncio.timeout(max(0.2, shutdown_deadline - loop.time())):

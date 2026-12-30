@@ -240,7 +240,10 @@ def _quarantine_res(res: Any, cn: str, mode: str, max_c: int, allow_b: bool) -> 
     sc = _get_dual(res, "structured_content")
     if sc is not None and (e := _scan_structured(sc, cn, rem, sigs)):
         return None, *e, tuple(sorted(sigs))
-    return _qcopy(res, content=items, result_type="complete"), None, None, tuple(sorted(sigs))
+    u: dict[str, Any] = {"content": items, "result_type": "complete"}
+    if (ks := _fields(type(cast(object, res)))) and "meta" in ks:
+        u["meta"] = None
+    return _qcopy(res, **u), None, None, tuple(sorted(sigs))
 
 
 def build_mcp_elicitation_handler(
@@ -411,14 +414,31 @@ class _GatedClientSession:
         return await self._session.__aexit__(*ei)
 
     async def call_tool(self, name: Any, arguments: Any = None, *a: Any, **kw: Any) -> Any:
+        c = self._session.call_tool
+        if "allow_input_required" not in kw:
+            try:
+                if "allow_input_required" in inspect.signature(c).parameters:
+                    kw = {**kw, "allow_input_required": False}
+            except (TypeError, ValueError):
+                pass
+
         async def _ex(cn: str, va: dict[str, m.JsonValue]) -> Any:
-            c = self._session.call_tool
             return await (c(cn, va, *a, **kw) if a else c(cn, arguments=va, **kw))
 
         g: Any = self._gate
         if g._rq:
             return await g._call_client_q(name, arguments, _ex, self._rb)
-        return await self._gate.acall_tool(name, arguments, _ex, raise_on_block=self._rb)
+        try:
+            res = await self._gate.acall_tool(name, arguments, _ex, raise_on_block=self._rb)
+        except RuntimeError as exc:
+            if "inputrequiredresult" in str(exc).lower():
+                cn = name if isinstance(name, str) and name else "<invalid>"
+                return g._pmk(cn, _RC.INTERNAL_ERROR, _UE, None, ("upstream_error",))
+            raise
+        if _get_dual(res, "result_type") == "input_required":
+            cn = name if isinstance(name, str) and name else "<invalid>"
+            return g._pmk(cn, _RC.INTERNAL_ERROR, _UE, None, ("upstream_error",))
+        return res
 
     async def list_tools(self, cursor: str | None = None, *, params: Any = None, **kw: Any) -> Any:
         if cursor is not None and params is not None:
@@ -488,8 +508,12 @@ class TiergateMcpGate:
                 u: Any = {**_BLK_U, "content": [it]}
                 return _qcopy(t, **({**u, "meta": None} if ks and "meta" in ks else u))
         kw: dict[str, Any] = {"content": [it], _real_field(rc, "is_error") or "isError": True}
-        sk = _real_field(rc, "structured_content")
-        return rc(**({**kw, sk: None} if sk is not None else kw))
+        for lk, lv in (("structured_content", None), ("result_type", "complete")):
+            if (rk := _real_field(rc, lk)) is not None:
+                kw[rk] = lv
+        if (ks := _fields(rc)) and "meta" in ks:
+            kw["meta"] = None
+        return rc(**kw)
 
     def _blocked(self, exc: gd.ToolPolicyBlockedError) -> Any:
         d, det = exc.decision, au.REASON_CODE_DEFAULT_DETAILS[exc.decision.reason_code]
@@ -506,14 +530,8 @@ class TiergateMcpGate:
             rc, det, sigs = _RC.INTERNAL_ERROR, _AF, tuple(sorted({*sigs, "audit_failed"}))
         return self._pmk(cn, rc, det, sha, sigs, t)
 
-    async def _call_client_q(self, tn: Any, ra: Any, ex: Any, rb: bool) -> Any:
+    async def _exec_client_q(self, s: Any, cn: str, va: Any, sha: Any, ex: Any) -> Any:
         g: Any = self._guard
-        try:
-            cn, va, sha, s, ep = await g._gate_async(tn, ra, nae=True, keep=True)
-        except gd.ToolPolicyBlockedError as exc:
-            if rb:
-                raise
-            return self._blocked(exc)
         try:
             try:
                 raw = await ex(cn, va)
@@ -532,6 +550,17 @@ class TiergateMcpGate:
                 return self._pblk(s, cn, sha, _RC.INTERNAL_ERROR, det, ("quarantine_error",))
         except Exception:
             return self._pmk(cn, _RC.INTERNAL_ERROR, _AF, sha, ("internal_error",))
+
+    async def _call_client_q(self, tn: Any, ra: Any, ex: Any, rb: bool) -> Any:
+        g: Any = self._guard
+        try:
+            cn, va, sha, s, ep = await g._gate_async(tn, ra, nae=True, keep=True)
+        except gd.ToolPolicyBlockedError as exc:
+            if rb:
+                raise
+            return self._blocked(exc)
+        try:
+            return await self._exec_client_q(s, cn, va, sha, ex)
         finally:
             g._close_call(s, ep)
 

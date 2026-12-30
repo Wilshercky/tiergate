@@ -8,12 +8,13 @@ import json
 import types
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, Literal
 
 import pytest
 from pydantic import AnyUrl, BaseModel, ConfigDict, Field
 
-from tiergate.audit import AuditEventKind, InMemoryAuditSink
+from tiergate.audit import DETAIL_AUDIT_LATCHED, AuditEventKind, InMemoryAuditSink
 from tiergate.cli import McpProxyConfig
 from tiergate.guard import loads_policy_bundle
 from tiergate.mcp_ext import (
@@ -1213,3 +1214,174 @@ def test_n5_list_preserves_top_level_extras_when_quarantine_off() -> None:
     assert not asyncio.run(h_on["on_list_resources"](None, None)).__pydantic_extra__
     assert not asyncio.run(h_on["on_list_resource_templates"](None, None)).__pydantic_extra__
     assert not asyncio.run(h_on["on_list_prompts"](None, None)).__pydantic_extra__
+
+
+def test_d1_proxy_builder_wires_shared_guard_latch_and_monotonic_sequence(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """PR #91 D1: verify run_stdio_proxy shares gate._guard with SurfaceProxyAdapter."""
+    import io
+    import sys
+
+    from tiergate.proxy import stdio as proxy_stdio
+
+    bundle = _sample_bundle()
+
+    def _run_proxy_scenario(
+        audit_file: Path, scenario: Callable[[Any], Any], *, fail_on_emit: int | None = None
+    ) -> tuple[int, list[dict[str, Any]], _FakeUpstreamV2]:
+        up_box: list[_FakeUpstreamV2] = []
+
+        @asynccontextmanager
+        async def _stdio_client(
+            params: Any, errlog: Any = None
+        ) -> AsyncGenerator[tuple[Any, Any], None]:
+            _ = (params, errlog)
+
+            class _R:
+                def __aiter__(self) -> _R:
+                    return self
+
+                async def __anext__(self) -> Any:
+                    await asyncio.sleep(60.0)
+                    raise StopAsyncIteration
+
+            yield _R(), types.SimpleNamespace()
+
+        @asynccontextmanager
+        async def _stdio_server(
+            stdin: Any = None, stdout: Any = None
+        ) -> AsyncGenerator[tuple[Any, Any], None]:
+            _ = (stdin, stdout)
+            yield ("r", "w")
+
+        class _UpSess(_FakeUpstreamV2):
+            def __init__(self, r: Any, w: Any) -> None:
+                super().__init__()
+                _ = (r, w)
+                up_box.append(self)
+
+            async def __aenter__(self) -> _UpSess:
+                return self
+
+            async def __aexit__(self, *_: object) -> None:
+                return None
+
+            async def initialize(self) -> dict[str, Any]:
+                return {"protocolVersion": "2026-07-28"}
+
+            async def list_tools(self, *, params: Any = None) -> Any:
+                _ = params
+                return types.SimpleNamespace(tools=[], next_cursor=None)
+
+            async def call_tool(self, name: str, arguments: Any = None, **_: Any) -> Any:
+                return types.SimpleNamespace(
+                    content=[_FakeTextContent(text=f"tool:{name}:{arguments}")], is_error=False
+                )
+
+        class _SrvV2:
+            def __init__(
+                self,
+                name: str,
+                *,
+                version: str = "",
+                on_list_tools: Any = None,
+                on_call_tool: Any = None,
+                **kw: Any,
+            ) -> None:
+                _ = (name, version)
+                self.kw = {"on_list_tools": on_list_tools, "on_call_tool": on_call_tool, **kw}
+
+            def create_initialization_options(self) -> dict[str, Any]:
+                return {}
+
+            async def run(self, r: Any, w: Any, opts: Any) -> None:
+                _ = (r, w, opts)
+                await scenario(self.kw)
+
+        sdk = types.SimpleNamespace(
+            ClientSession=_UpSess,
+            StdioServerParameters=_ns,
+            stdio_client=_stdio_client,
+            Server=_SrvV2,
+            stdio_server=_stdio_server,
+            ErrorData=_FakeErrorData,
+            McpError=_FakeMcpErrorV2,
+            INTERNAL_ERROR=-32603,
+            ListToolsRequest=None,
+            CallToolRequest=None,
+            ServerResult=None,
+        )
+        orig_jsonl = proxy_stdio.JsonlAuditSink
+        if fail_on_emit is not None:
+            emits = [0]
+
+            class _FlakyJsonl(orig_jsonl):
+                def emit(self, event: Any) -> None:
+                    emits[0] += 1
+                    if emits[0] == fail_on_emit:
+                        raise OSError("simulated disk error")
+                    super().emit(event)
+
+            monkeypatch.setattr(proxy_stdio, "JsonlAuditSink", _FlakyJsonl)
+        monkeypatch.setattr(sys, "stdout", io.StringIO())
+        monkeypatch.setattr(sys, "stderr", io.StringIO())
+        cfg = McpProxyConfig(
+            policy_path="p.json",
+            upstream_argv=("python3", "-c", "pass"),
+            audit_jsonl=str(audit_file),
+            audit_fail_closed=True,
+        )
+        try:
+            rc = asyncio.run(run_stdio_proxy(cfg, bundle, _sdk=sdk))
+        finally:
+            monkeypatch.setattr(proxy_stdio, "JsonlAuditSink", orig_jsonl)
+        lines = (
+            [json.loads(ln) for ln in audit_file.read_text().splitlines() if ln.strip()]
+            if audit_file.exists()
+            else []
+        )
+        return rc, lines, up_box[0]
+
+    # 1. Shared monotonic sequence & single invocation_id across tool, resource, prompt
+    async def _seq_scenario(h: dict[str, Any]) -> None:
+        await h["on_call_tool"](None, types.SimpleNamespace(name="ping", arguments={}))
+        await h["on_read_resource"](None, types.SimpleNamespace(uri="file:///workspace/docs/ok.md"))
+        await h["on_call_tool"](None, types.SimpleNamespace(name="ping", arguments={}))
+        await h["on_get_prompt"](
+            None, types.SimpleNamespace(name="summarize", arguments={"topic": "ok"})
+        )
+
+    rc1, evs1, _ = _run_proxy_scenario(tmp_path / "d1_seq.jsonl", _seq_scenario)
+    assert rc1 == 0
+    assert [e["sequence"] for e in evs1] == [1, 2, 3, 4]
+    assert len({e["invocation_id"] for e in evs1}) == 1
+    assert [e["tool_name"] for e in evs1] == [
+        "ping",
+        "resource:file:///workspace/docs/ok.md",
+        "ping",
+        "prompt:summarize",
+    ]
+
+    # 2. Tool audit failure latches resource & prompt surfaces through shared gate._guard
+    async def _latch_scenario(h: dict[str, Any]) -> None:
+        # 1st emit succeeds (seq 1), 2nd emit fails and latches session
+        await h["on_call_tool"](None, types.SimpleNamespace(name="ping", arguments={}))
+        blk = await h["on_call_tool"](None, types.SimpleNamespace(name="ping", arguments={}))
+        assert getattr(blk, "is_error", getattr(blk, "isError", False)) is True
+        with pytest.raises(_FakeMcpErrorV2):
+            await h["on_read_resource"](
+                None, types.SimpleNamespace(uri="file:///workspace/docs/ok.md")
+            )
+        with pytest.raises(_FakeMcpErrorV2):
+            await h["on_get_prompt"](
+                None, types.SimpleNamespace(name="summarize", arguments={"topic": "ok"})
+            )
+
+    rc2, evs2, up2 = _run_proxy_scenario(
+        tmp_path / "d1_latch.jsonl", _latch_scenario, fail_on_emit=2
+    )
+    assert rc2 == 0
+    assert up2.read_calls == []
+    assert up2.prompt_calls == []
+    assert any(e["detail"] == DETAIL_AUDIT_LATCHED for e in evs2)
