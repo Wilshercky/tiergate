@@ -636,7 +636,7 @@ def test_unhandled_cli_exception_maps_to_exit_2_never_1(
     def _boom(*_args: object, **_kwargs: object) -> object:
         raise RuntimeError("unexpected boom")
 
-    monkeypatch.setattr("tiergate.cli.load_tool_policy", _boom)
+    monkeypatch.setattr("tiergate.cli.load_policy_bundle", _boom)
 
     rc_human = main(["validate", "--policy", str(policy_path)])
     out_human = capsys.readouterr()
@@ -884,3 +884,315 @@ def test_n6_simulate_tool_named_mcp_proxy_preserves_json_error_output(
     assert out.err == ""
     payload = json.loads(out.out)
     assert payload["error_type"] == "CliUsageError"
+
+
+def test_validate_bundle_with_resources_and_prompts(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bundle_doc: dict[str, Any] = {
+        "schema_version": 1,
+        "rules": {"ping": {"verdict": "allow", "args": {}}},
+        "resources": {
+            "allowed_schemes": ["file"],
+            "allow_uri_prefixes": ["file:///workspace/docs"],
+        },
+        "prompts": {
+            "rules": {
+                "summarize": {"verdict": "allow", "args": {"topic": {"type": "str"}}},
+            }
+        },
+    }
+    p = _write_policy(tmp_path, bundle_doc, "bundle.json")
+    rc_h = main(["validate", "--policy", str(p)])
+    out_h = capsys.readouterr()
+    assert rc_h == 0
+    assert "resources=configured" in out_h.out
+    assert "prompts=1" in out_h.out
+
+    rc_j = main(["validate", "--policy", str(p), "--json"])
+    out_j = capsys.readouterr()
+    assert rc_j == 0
+    data = json.loads(out_j.out)
+    assert data["valid"] is True
+    assert data["resource_policy"] is True
+    assert data["prompt_count"] == 1
+
+    # Invalid resource prefix (file:///) fails closed with exit 2
+    bad_bundle: dict[str, Any] = {
+        "schema_version": 1,
+        "rules": {"ping": {"verdict": "allow", "args": {}}},
+        "resources": {"allowed_schemes": ["file"], "allow_uri_prefixes": ["file:///"]},
+    }
+    p_bad = _write_policy(tmp_path, bad_bundle, "bad_bundle.json")
+    rc_b = main(["validate", "--policy", str(p_bad), "--json"])
+    out_b = capsys.readouterr()
+    assert rc_b == 2
+    assert json.loads(out_b.out)["valid"] is False
+
+
+def test_cli_init_from_tools_json_stdout_output_force_yaml_and_live_placeholder(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tools_path = tmp_path / "tools.json"
+    tools_path.write_text(
+        json.dumps(
+            {
+                "tools": [
+                    {
+                        "name": "search",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "q": {"type": "string"},
+                                "limit": {"type": "integer"},
+                            },
+                            "required": ["q"],
+                        },
+                    },
+                    {
+                        "name": "risky",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {"email": {"type": "string", "format": "email"}},
+                            "required": ["email"],
+                        },
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Stdout JSON with degradation warning strictly on stderr
+    rc = main(
+        [
+            "init",
+            "--from-tools-json",
+            str(tools_path),
+            "--default-verdict",
+            "require_approval",
+            "--include-resources",
+            "--include-prompts",
+        ]
+    )
+    out = capsys.readouterr()
+    assert rc == 0
+    assert "risky" in out.err
+    assert "format" in out.err
+    parsed = json.loads(out.out)
+    assert parsed["rules"]["search"]["verdict"] == "require_approval"
+    assert parsed["rules"]["search"]["args"]["limit"] == {"type": "int", "required": False}
+    assert parsed["rules"]["risky"] == {"verdict": "deny", "args": {}}
+    assert "resources" in parsed
+    assert "prompts" in parsed
+
+    # Output file written and validates cleanly; refuses overwrite without --force
+    out_file = tmp_path / "policy.yaml"
+    rc_w = main(
+        [
+            "init",
+            "--from-tools-json",
+            str(tools_path),
+            "--format",
+            "yaml",
+            "--output",
+            str(out_file),
+        ]
+    )
+    out_w = capsys.readouterr()
+    assert rc_w == 0
+    assert out_w.out == ""
+    assert "&id" not in out_file.read_text(encoding="utf-8")
+    assert main(["validate", "--policy", str(out_file)]) == 0
+    capsys.readouterr()
+
+    rc_exists = main(["init", "--from-tools-json", str(tools_path), "--output", str(out_file)])
+    assert rc_exists == 2
+    assert capsys.readouterr().out == ""
+
+    rc_force = main(
+        ["init", "--from-tools-json", str(tools_path), "--output", str(out_file), "--force"]
+    )
+    assert rc_force == 0
+    capsys.readouterr()
+
+    # Invalid flag combinations exit 2 with zero stdout
+    for bad_argv in (
+        ["init"],
+        ["init", "--from-tools-json", str(tools_path), "--", "python", "-V"],
+        ["init", "--from-tools-json", str(tools_path), "--default-verdict", "allow"],
+        ["init", "--from-tools-json", str(tools_path), "--force"],
+        ["init", "--from-tools-json", str(tools_path), "--scrub-env"],
+        ["init", "--env-allowlist", "HOME", "--", "python", "-V"],
+        ["init", "--"],
+        ["init", "--", "python", "-V"],
+    ):
+        rc_bad = main(bad_argv)
+        out_bad = capsys.readouterr()
+        assert rc_bad == 2
+        assert out_bad.out == ""
+        assert out_bad.err.strip() != ""
+
+
+def test_cli_test_subcommand_exits_0_1_2_and_subprocess_pipe(tmp_path: Path) -> None:
+    tools_path = tmp_path / "tools.json"
+    tools_path.write_text(
+        json.dumps(
+            [
+                {
+                    "name": "read_doc",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {"id": {"type": "string"}, "note": {"type": "string"}},
+                        "required": ["id"],
+                    },
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    r_init = _run_cli_subprocess("init", "--from-tools-json", str(tools_path))
+    assert r_init.returncode == 0
+    pol_path = tmp_path / "scaffolded.json"
+    pol_path.write_text(r_init.stdout, encoding="utf-8")
+    r_val = _run_cli_subprocess("validate", "--policy", str(pol_path), "--json")
+    assert r_val.returncode == 0
+    assert json.loads(r_val.stdout)["valid"] is True
+
+    # Policy with tool + resource + prompt
+    full_pol = _write_policy(
+        tmp_path,
+        {
+            "schema_version": 1,
+            "rules": {
+                "read_doc": {
+                    "verdict": "allow",
+                    "args": {
+                        "id": {"type": "str"},
+                        "note": {"type": "str", "required": False},
+                    },
+                }
+            },
+            "resources": {
+                "allowed_schemes": ["file"],
+                "allow_uri_prefixes": ["file:///workspace/docs"],
+            },
+            "prompts": {
+                "rules": {"ask": {"verdict": "allow", "args": {"q": {"type": "str"}}}},
+            },
+        },
+        "full.json",
+    )
+    pass_cases = _write_policy(
+        tmp_path,
+        {
+            "schema_version": 1,
+            "cases": [
+                {
+                    "id": "tool-omitted-opt",
+                    "tool": "read_doc",
+                    "args": {"id": "DOC-1"},
+                    "expect_verdict": "allow",
+                    "expect_unverified_text": None,
+                    "expect_readback_not_contains": ["note"],
+                },
+                {
+                    "id": "res-allow",
+                    "surface": "resource",
+                    "uri": "file:///workspace/docs/a.md",
+                    "expect_verdict": "allow",
+                },
+                {
+                    "id": "prompt-allow",
+                    "surface": "prompt",
+                    "prompt": "ask",
+                    "args": {"q": "hello"},
+                    "expect_verdict": "allow",
+                },
+            ],
+        },
+        "pass_cases.json",
+    )
+    r_pass = _run_cli_subprocess(
+        "test", "--policy", str(full_pol), "--cases", str(pass_cases), "--json"
+    )
+    assert r_pass.returncode == 0
+    assert r_pass.stderr == ""
+    rep = json.loads(r_pass.stdout)
+    assert rep["passed"] is True
+    assert rep["total"] == 3
+    assert rep["failed_count"] == 0
+
+    # Exit 1 on assertion failure
+    fail_cases = _write_policy(
+        tmp_path,
+        {
+            "schema_version": 1,
+            "cases": [
+                {
+                    "id": "expect-wrong-verdict",
+                    "surface": "resource",
+                    "uri": "file:///workspace/docs/a.md",
+                    "expect_verdict": "deny",
+                }
+            ],
+        },
+        "fail_cases.json",
+    )
+    r_fail = _run_cli_subprocess(
+        "test", "--policy", str(full_pol), "--cases", str(fail_cases), "--json"
+    )
+    assert r_fail.returncode == 1
+    rep_fail = json.loads(r_fail.stdout)
+    assert rep_fail["passed"] is False
+    assert rep_fail["failed_count"] == 1
+
+    # Exit 2 on error in both human and --json modes
+    r_err = _run_cli_subprocess(
+        "test", "--policy", str(full_pol), "--cases", str(tmp_path / "missing.json"), "--json"
+    )
+    assert r_err.returncode == 2
+    err_payload = json.loads(r_err.stdout)
+    assert err_payload["policy_path"] == str(full_pol)
+    assert err_payload["cases_path"] == str(tmp_path / "missing.json")
+    assert err_payload["error_type"] == "FileNotFoundError"
+
+    # B2 simulate: omitted optional arg dropped from readback; explicit null -> schema_violation
+    r_sim_ok = _run_cli_subprocess(
+        "simulate",
+        "--policy",
+        str(full_pol),
+        "--tool",
+        "read_doc",
+        "--args",
+        '{"id": "D1"}',
+        "--json",
+    )
+    assert r_sim_ok.returncode == 0
+    assert "note" not in json.loads(r_sim_ok.stdout)["readback_summary"]
+    r_sim_null = _run_cli_subprocess(
+        "simulate",
+        "--policy",
+        str(full_pol),
+        "--tool",
+        "read_doc",
+        "--args",
+        '{"id": "D1", "note": null}',
+        "--json",
+    )
+    assert r_sim_null.returncode == 3
+    assert json.loads(r_sim_null.stdout)["reason_code"] == "schema_violation"
+
+
+def test_cli_init_and_test_closed_pipe_returns_exit_2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tools_path = tmp_path / "t.json"
+    tools_path.write_text(json.dumps([{"name": "ping"}]), encoding="utf-8")
+
+    class _BrokenStream(io.StringIO):
+        def write(self, s: str) -> int:
+            raise BrokenPipeError("broken pipe")
+
+    monkeypatch.setattr(sys, "stdout", _BrokenStream())
+    assert main(["init", "--from-tools-json", str(tools_path)]) == 2

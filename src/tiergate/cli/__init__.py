@@ -8,16 +8,30 @@ import math
 import os
 import re
 import sys
+import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 from typing import Literal, NoReturn, cast
 
-from tiergate.guard import _eval_call, load_tool_policy  # pyright: ignore[reportPrivateUsage]
+from tiergate.guard import (
+    _eval_call,  # pyright: ignore[reportPrivateUsage]
+    load_policy_bundle,
+    load_tool_policy,
+)
 from tiergate.guard.loader import MAX_POLICY_DOC_BYTES, is_clean_str
 from tiergate.models import JsonValue, PolicyGateVerdict, canonical_json_dumps
 from tiergate.policies import ToolPolicy
+from tiergate.policy_tools import (
+    format_policy_document,
+    format_test_report_human,
+    format_test_report_json,
+    inspect_live_stdio,
+    run_policy_tests,
+    scaffold_policy_from_descriptors,
+    scaffold_policy_from_tools_json,
+)
 
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _DEFAULT_APPROVAL_TTL_SECONDS = 120.0
@@ -107,17 +121,20 @@ def _emit_error(
     as_json: bool = False,
     command: str | None = None,
     policy_path: str | None = None,
+    cases_path: str | None = None,
 ) -> int:
     msg = _format_error(exc)
     if as_json:
-        payload: dict[str, JsonValue] = {
-            "error_type": type(exc).__name__,
-            "error": msg,
-        }
+        payload: dict[str, JsonValue] = {"error_type": type(exc).__name__, "error": msg}
         if command == "validate":
             payload["valid"] = False
             if policy_path is not None:
                 payload["policy_path"] = policy_path
+        elif command == "test":
+            if policy_path is not None:
+                payload["policy_path"] = policy_path
+            if cases_path is not None:
+                payload["cases_path"] = cases_path
         _print_json(payload)
     else:
         _write_line(f"tiergate: error ({type(exc).__name__}): {msg}", err=True)
@@ -280,41 +297,49 @@ def _build_mcp_proxy_config(
 
 
 def _run_validate(args: argparse.Namespace) -> int:
-    policy_path = str(args.policy)
-    as_json = bool(args.as_json)
-    policy = load_tool_policy(policy_path)
+    policy_path, as_json = str(args.policy), bool(args.as_json)
+    bundle = load_policy_bundle(policy_path)
+    policy = bundle.tools
     counts: dict[str, int] = {"allow": 0, "require_approval": 0, "deny": 0}
     tools: list[JsonValue] = []
     for name, rule in sorted(policy.rules.items()):
         verdict = rule.verdict.value
         counts[verdict] += 1
-        tool_entry: dict[str, JsonValue] = {
-            "name": name,
-            "verdict": verdict,
-            "arg_keys": tuple(sorted(rule.args_model.model_fields)),
-            "target_arg_keys": tuple(sorted(rule.target_arg_keys)),
-            "unverified_text_arg_keys": tuple(sorted(rule.unverified_text_arg_keys)),
-        }
-        tools.append(tool_entry)
-    if as_json:
-        verdict_counts: dict[str, JsonValue] = {k: v for k, v in counts.items()}
-        _print_json(
+        tools.append(
             {
-                "valid": True,
-                "policy_path": policy_path,
-                "schema_version": 1,
-                "tool_count": len(policy.rules),
-                "verdict_counts": verdict_counts,
-                "tools": tuple(tools),
+                "name": name,
+                "verdict": verdict,
+                "arg_keys": tuple(sorted(rule.args_model.model_fields)),
+                "target_arg_keys": tuple(sorted(rule.target_arg_keys)),
+                "unverified_text_arg_keys": tuple(sorted(rule.unverified_text_arg_keys)),
             }
         )
+    if as_json:
+        payload: dict[str, JsonValue] = {
+            "valid": True,
+            "policy_path": policy_path,
+            "schema_version": 1,
+            "tool_count": len(policy.rules),
+            "verdict_counts": {k: v for k, v in counts.items()},
+            "tools": tuple(tools),
+        }
+        if bundle.resources is not None:
+            payload["resource_policy"] = True
+        if bundle.prompts is not None:
+            payload["prompt_count"] = len(bundle.prompts.rules)
+        _print_json(payload)
     else:
+        extras = ""
+        if bundle.resources is not None:
+            extras += ", resources=configured"
+        if bundle.prompts is not None:
+            extras += f", prompts={len(bundle.prompts.rules)}"
         _write_line(
             f"Valid Policy Document: {policy_path} "
             f"(schema_version=1, tools={len(policy.rules)}: "
             f"allow={counts['allow']}, "
             f"require_approval={counts['require_approval']}, "
-            f"deny={counts['deny']})"
+            f"deny={counts['deny']}{extras})"
         )
     return 0
 
@@ -352,6 +377,80 @@ def _run_simulate(args: argparse.Namespace) -> int:
     if dec.verdict is PolicyGateVerdict.REQUIRE_APPROVAL:
         return 4
     return 3
+
+
+def _write_output_file(path: Path, text: str, *, force: bool) -> None:
+    if not path.parent.exists():
+        raise FileNotFoundError(f"Output directory does not exist: {path.parent}")
+    if not force:
+        with path.open("x", encoding="utf-8") as fh:
+            fh.write(text)
+        return
+    fd, tmp_name = tempfile.mkstemp(prefix=".tiergate-init-", dir=path.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp_path, path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _run_init(args: argparse.Namespace, *, has_sep: bool, upstream_argv: tuple[str, ...]) -> int:
+    from_json = cast(str | None, args.from_tools_json)
+    if (from_json is not None) == has_sep:
+        raise ValueError("init requires exactly one of '--from-tools-json <path>' or '-- <cmd>'")
+    if args.force and args.output is None:
+        raise ValueError("--force requires --output")
+    verdict = cast(Literal["deny", "require_approval"], args.default_verdict)
+    fmt = cast(Literal["json", "yaml"], args.format)
+    inc_res, inc_prm = bool(args.include_resources), bool(args.include_prompts)
+    if from_json is not None:
+        if args.scrub_env or args.env_allowlist is not None:
+            raise ValueError("--scrub-env and --env-allowlist require '-- <cmd> [args...]'")
+        res = scaffold_policy_from_tools_json(
+            from_json, default_verdict=verdict, include_resources=inc_res, include_prompts=inc_prm
+        )
+    else:
+        if not upstream_argv or not upstream_argv[0].strip():
+            raise ValueError("init '-- <cmd> [args...]' requires a non-empty command")
+        if args.env_allowlist is not None and not args.scrub_env:
+            raise ValueError("--env-allowlist requires --scrub-env")
+        allowlist = _validate_env_allowlist(args.env_allowlist)
+        descs, uris, prompts = inspect_live_stdio(
+            upstream_argv,
+            scrub_env=bool(args.scrub_env),
+            env_allowlist=allowlist,
+            include_resources=inc_res,
+            include_prompts=inc_prm,
+        )
+        res = scaffold_policy_from_descriptors(
+            descs,
+            default_verdict=verdict,
+            include_resources=inc_res,
+            include_prompts=inc_prm,
+            resource_uris=uris,
+            prompt_names=prompts,
+        )
+    rendered = format_policy_document(res.document, fmt=fmt)
+    if args.output is not None:
+        _write_output_file(Path(str(args.output)), rendered + "\n", force=bool(args.force))
+    for warning in res.warnings:
+        _write_line(f"tiergate init: warning: {warning}", err=True)
+    if args.output is None:
+        _write_line(rendered)
+    return 0
+
+
+def _run_test(args: argparse.Namespace) -> int:
+    report = run_policy_tests(str(args.policy), str(args.cases))
+    if args.as_json:
+        _print_json(format_test_report_json(report))
+    else:
+        for line in format_test_report_human(report):
+            _write_line(line)
+    return 0 if report.passed else 1
 
 
 def _dispatch_mcp_proxy(config: McpProxyConfig, policy: ToolPolicy) -> int:
@@ -485,16 +584,49 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Audit scenario identifier (default: mcp-proxy).",
     )
+
+    p_init = subparsers.add_parser(
+        "init", help="Scaffold a fail-closed schema_version: 1 Policy Document.", allow_abbrev=False
+    )
+    p_init.add_argument("--from-tools-json", default=None, help="Offline MCP tools JSON path.")
+    p_init.add_argument(
+        "--default-verdict",
+        choices=("deny", "require_approval"),
+        default="deny",
+        help="Default verdict for scaffolded tool rules (default: deny).",
+    )
+    p_init.add_argument(
+        "--format", choices=("json", "yaml"), default="json", help="Output format (default: json)."
+    )
+    p_init.add_argument("--output", default=None, help="Write Policy Document to path.")
+    p_init.add_argument("--force", action="store_true", help="Overwrite existing --output file.")
+    p_init.add_argument("--include-resources", action="store_true", help="Include resources stub.")
+    p_init.add_argument("--include-prompts", action="store_true", help="Include prompts stub.")
+    p_init.add_argument("--scrub-env", action="store_true", help="Scrub live subprocess env.")
+    p_init.add_argument(
+        "--env-allowlist",
+        action="append",
+        default=None,
+        metavar="KEY[,KEY...]",
+        help="Allow parent env keys when --scrub-env is set.",
+    )
+
+    p_test = subparsers.add_parser(
+        "test", help="Run Declarative Policy Test cases offline.", allow_abbrev=False
+    )
+    p_test.add_argument("--policy", required=True, help="Path to JSON or YAML Policy Document.")
+    p_test.add_argument("--cases", required=True, help="Path to JSON or YAML test cases file.")
+    p_test.add_argument("--json", dest="as_json", action="store_true", help="Emit JSON report.")
     return parser
 
 
 def _split_mcp_proxy_argv(raw_argv: Sequence[str]) -> tuple[list[str], bool, tuple[str, ...]]:
     argv_list = list(raw_argv)
-    if argv_list and argv_list[0] == "mcp-proxy":
+    if argv_list and argv_list[0] in ("mcp-proxy", "init"):
         rest = argv_list[1:]
         if "--" in rest:
             idx = rest.index("--")
-            return ["mcp-proxy", *rest[:idx]], True, tuple(rest[idx + 1 :])
+            return [argv_list[0], *rest[:idx]], True, tuple(rest[idx + 1 :])
     return argv_list, False, ()
 
 
@@ -528,6 +660,10 @@ def _main(argv: Sequence[str] | None = None) -> int:
             return _run_simulate(parsed_args)
         if parsed_args.command == "mcp-proxy":
             return _run_mcp_proxy(parsed_args, has_sep=has_sep, upstream_argv=upstream_argv)
+        if parsed_args.command == "init":
+            return _run_init(parsed_args, has_sep=has_sep, upstream_argv=upstream_argv)
+        if parsed_args.command == "test":
+            return _run_test(parsed_args)
         raise ValueError(f"Unsupported command: {parsed_args.command!r}")
     except (_StreamWriteError, BrokenPipeError):
         raise
@@ -542,7 +678,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
         )
         as_json = (
             False
-            if command == "mcp-proxy"
+            if command in ("mcp-proxy", "init")
             else (
                 bool(getattr(parsed_args, "as_json", False))
                 if parsed_args is not None
@@ -554,7 +690,14 @@ def _main(argv: Sequence[str] | None = None) -> int:
             if parsed_args is not None and hasattr(parsed_args, "policy")
             else None
         )
-        return _emit_error(exc, as_json=as_json, command=command, policy_path=policy_path)
+        cases_path = (
+            str(parsed_args.cases)
+            if parsed_args is not None and hasattr(parsed_args, "cases")
+            else None
+        )
+        return _emit_error(
+            exc, as_json=as_json, command=command, policy_path=policy_path, cases_path=cases_path
+        )
 
 
 def main(argv: Sequence[str] | None = None) -> int:

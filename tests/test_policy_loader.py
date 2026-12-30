@@ -635,20 +635,22 @@ def test_forbidden_inline_field_names_and_nullable_rules() -> None:
         with pytest.raises(ValueError, match="Reserved"):
             loads_tool_policy(json.dumps(doc))
 
-    with pytest.raises(ValueError, match="nullable"):
-        loads_tool_policy(
-            json.dumps(
-                {
-                    "schema_version": 1,
-                    "rules": {
-                        "t": {
-                            "verdict": "allow",
-                            "args": {"x": {"type": "str", "required": False}},
-                        }
-                    },
-                }
-            )
+    # B2: required=False with nullable=False and no default is permitted at load time
+    # while explicit null at call time is still rejected with schema_violation.
+    omittable_pol = loads_tool_policy(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "rules": {
+                    "t": {
+                        "verdict": "allow",
+                        "args": {"x": {"type": "str", "required": False}},
+                    }
+                },
+            }
         )
+    )
+    assert "t" in omittable_pol.rules
 
     with pytest.raises(ValueError, match="forbids default"):
         loads_tool_policy(

@@ -276,11 +276,11 @@ flowchart LR
   ADK -.-> RT
 ```
 
-### Per-Module LOC Budget (`ADR-0003` / `ADR-0005` / `ADR-0006` / `ADR-0007` / `ADR-0008`)
+### Per-Module LOC Budget (`ADR-0003` / `ADR-0005` / `ADR-0006` / `ADR-0007` / `ADR-0008` / `ADR-0009`)
 
 Measured by `scripts/check_harness.py` (non-empty, non-comment code lines):
 
-| Module Bucket | Path | LOC | ADR-0003 / ADR-0005 / ADR-0006 / ADR-0007 / ADR-0008 Ceiling |
+| Module Bucket | Path | LOC | ADR-0003 / ADR-0005 / ADR-0006 / ADR-0007 / ADR-0008 / ADR-0009 Ceiling |
 | --- | --- | --- | --- |
 | `core` | `src/tiergate/*.py` | 2,501 | 2,520 |
 | `context` | `src/tiergate/context/` | 585 | 600 |
@@ -288,11 +288,13 @@ Measured by `scripts/check_harness.py` (non-empty, non-comment code lines):
 | `meta` | `src/tiergate/meta/` | 686 | 700 |
 | `policies` | `src/tiergate/policies/` | 590 | 600 |
 | `audit` | `src/tiergate/audit/` | 492 | 500 |
-| `guard` | `src/tiergate/guard/` | 777 | 780 |
+| `guard` | `src/tiergate/guard/` | 960 | 960 |
 | `adapters/adk` | `src/tiergate/adapters/adk/` + `adapters/__init__.py` | 2,525 | 2,530 |
-| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 648 | 650 |
-| `cli` | `src/tiergate/cli/` | 518 | 600 |
-| `proxy` | `src/tiergate/proxy/` | 693 | 700 |
+| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 648 | 680 |
+| `cli` | `src/tiergate/cli/` | 653 | 660 |
+| `proxy` | `src/tiergate/proxy/` | 693 | 740 |
+| `policy_tools` | `src/tiergate/policy_tools/` | 610 | 700 |
+| `mcp_ext` | `src/tiergate/mcp_ext/` | 0 | 750 |
 
 ## Domain Vocabulary & Project Docs
 

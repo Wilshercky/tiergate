@@ -462,10 +462,12 @@ def test_allows_frozen_basemodel_and_local_frozen_subclasses(tmp_path: Path) -> 
         ("src/tiergate/audit/sinks.py", "audit", 500),
         ("src/tiergate/adapters/adk/plugin.py", "adapters/adk", 2530),
         ("src/tiergate/adapters/adk.py", "adapters/adk", 2530),
-        ("src/tiergate/guard/loader.py", "guard", 780),
-        ("src/tiergate/adapters/mcp/gate.py", "adapters/mcp", 650),
-        ("src/tiergate/cli/main.py", "cli", 600),
-        ("src/tiergate/proxy/runner.py", "proxy", 700),
+        ("src/tiergate/guard/loader.py", "guard", 960),
+        ("src/tiergate/adapters/mcp/gate.py", "adapters/mcp", 680),
+        ("src/tiergate/cli/main.py", "cli", 660),
+        ("src/tiergate/proxy/runner.py", "proxy", 740),
+        ("src/tiergate/policy_tools/scaffolder.py", "policy_tools", 700),
+        ("src/tiergate/mcp_ext/surfaces.py", "mcp_ext", 750),
     ],
 )
 def test_per_module_loc_ceilings_pass_at_limit_and_fail_above(
@@ -1242,30 +1244,52 @@ def test_verify_hashes_handles_malformed_and_unreadable_manifests_without_traceb
 
 
 def test_guard_and_mcp_ceilings_combine_files_in_subpackage(tmp_path: Path) -> None:
-    _write(tmp_path, "src/tiergate/guard/__init__.py", "\n".join(f"A{i} = {i}" for i in range(390)))
-    _write(tmp_path, "src/tiergate/guard/loader.py", "\n".join(f"B{i} = {i}" for i in range(391)))
+    _write(tmp_path, "src/tiergate/guard/__init__.py", "\n".join(f"A{i} = {i}" for i in range(480)))
+    _write(tmp_path, "src/tiergate/guard/loader.py", "\n".join(f"B{i} = {i}" for i in range(481)))
     _write(
         tmp_path,
         "src/tiergate/adapters/mcp/__init__.py",
-        "\n".join(f"C{i} = {i}" for i in range(325)),
+        "\n".join(f"C{i} = {i}" for i in range(340)),
     )
     _write(
         tmp_path,
         "src/tiergate/adapters/mcp/gate.py",
-        "\n".join(f"D{i} = {i}" for i in range(326)),
+        "\n".join(f"D{i} = {i}" for i in range(341)),
     )
-    _write(tmp_path, "src/tiergate/cli/__init__.py", "\n".join(f"E{i} = {i}" for i in range(300)))
-    _write(tmp_path, "src/tiergate/cli/main.py", "\n".join(f"F{i} = {i}" for i in range(301)))
-    _write(tmp_path, "src/tiergate/proxy/__init__.py", "\n".join(f"G{i} = {i}" for i in range(350)))
-    _write(tmp_path, "src/tiergate/proxy/runner.py", "\n".join(f"H{i} = {i}" for i in range(351)))
+    _write(tmp_path, "src/tiergate/cli/__init__.py", "\n".join(f"E{i} = {i}" for i in range(330)))
+    _write(tmp_path, "src/tiergate/cli/main.py", "\n".join(f"F{i} = {i}" for i in range(331)))
+    _write(tmp_path, "src/tiergate/proxy/__init__.py", "\n".join(f"G{i} = {i}" for i in range(370)))
+    _write(tmp_path, "src/tiergate/proxy/runner.py", "\n".join(f"H{i} = {i}" for i in range(371)))
+    _write(
+        tmp_path,
+        "src/tiergate/policy_tools/__init__.py",
+        "\n".join(f"I{i} = {i}" for i in range(350)),
+    )
+    _write(
+        tmp_path,
+        "src/tiergate/policy_tools/scaffolder.py",
+        "\n".join(f"J{i} = {i}" for i in range(351)),
+    )
+    _write(
+        tmp_path,
+        "src/tiergate/mcp_ext/__init__.py",
+        "\n".join(f"K{i} = {i}" for i in range(375)),
+    )
+    _write(
+        tmp_path,
+        "src/tiergate/mcp_ext/surfaces.py",
+        "\n".join(f"L{i} = {i}" for i in range(376)),
+    )
 
     result = _run_guard(tmp_path)
     assert result.returncode != 0
     assert "[module-loc]" in result.stderr
-    assert "guard LOC is 781" in result.stderr
-    assert "adapters/mcp LOC is 651" in result.stderr
-    assert "cli LOC is 601" in result.stderr
-    assert "proxy LOC is 701" in result.stderr
+    assert "guard LOC is 961" in result.stderr
+    assert "adapters/mcp LOC is 681" in result.stderr
+    assert "cli LOC is 661" in result.stderr
+    assert "proxy LOC is 741" in result.stderr
+    assert "policy_tools LOC is 701" in result.stderr
+    assert "mcp_ext LOC is 751" in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -1551,6 +1575,7 @@ def test_allows_valid_cli_imports_and_lazy_proxy_inside_mcp_proxy_dispatch(
         "from tiergate.guard import load_tool_policy\n"
         "from tiergate.models import canonical_json_dumps\n"
         "from tiergate.policies import ToolPolicy\n"
+        "from tiergate.policy_tools import scaffold_policy\n"
         "from . import helper\n\n"
         "def _dispatch_mcp_proxy() -> object:\n"
         "    from tiergate.proxy import run_stdio_proxy\n"
@@ -1591,6 +1616,10 @@ def test_allows_valid_cli_imports_and_lazy_proxy_inside_mcp_proxy_dispatch(
         "from tiergate.context import quarantine_tool_output\n",
         "from tiergate.graph import TaskGraph\n",
         "from tiergate.meta import MetaHarness\n",
+        "from tiergate.mcp_ext import surfaces\n",
+        "from tiergate import mcp_ext\n",
+        "from ..mcp_ext import surfaces\n",
+        'def f() -> object:\n    return __import__("tiergate", fromlist=["mcp_ext"])\n',
         "from ..adapters import mcp\n",
         "import tiergate.proxy\n",
         "from tiergate.proxy import run_stdio_proxy\n",
@@ -1804,5 +1833,243 @@ def test_rejects_adk_otel_and_yaml_imports_inside_proxy(
     result = _run_guard(tmp_path)
     assert result.returncode != 0
     assert "src/tiergate/proxy/runner.py:" in result.stderr
+    assert expected_tag in result.stderr
+    assert "[unbucketed-module]" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("rel_path", "snippet", "expected_tag"),
+    [
+        (
+            "src/tiergate/router.py",
+            "import importlib\n\ndef f() -> object:\n    im = importlib.import_module\n"
+            '    return im("opentelemetry.trace")\n',
+            "[otel-isolation]",
+        ),
+        (
+            "src/tiergate/guard/other.py",
+            "import importlib\n\ndef f() -> object:\n    mod = importlib\n"
+            '    im = mod.import_module\n    return im("yaml")\n',
+            "[yaml-isolation]",
+        ),
+        (
+            "src/tiergate/router.py",
+            "import importlib\n\ndef f() -> object:\n    im = importlib.import_module\n"
+            '    return im("mcp.types")\n',
+            "[mcp-isolation]",
+        ),
+        (
+            "src/tiergate/adapters/mcp/gate.py",
+            'import importlib\n\nim = importlib.import_module\nMOD = im("mcp.types")\n',
+            "[mcp-isolation]",
+        ),
+        (
+            "src/tiergate/proxy/runner.py",
+            'import importlib\n\nim = importlib.import_module\nMOD = im("mcp.types")\n',
+            "[proxy-isolation]",
+        ),
+        (
+            "src/tiergate/policy_tools/scaffolder.py",
+            'import importlib\n\nim = importlib.import_module\nMOD = im("mcp.types")\n',
+            "[policy-tools-isolation]",
+        ),
+        (
+            "src/tiergate/mcp_ext/surfaces.py",
+            'import importlib\n\nim = importlib.import_module\nMOD = im("mcp.types")\n',
+            "[mcp-ext-isolation]",
+        ),
+        (
+            "src/tiergate/policy_tools/scaffolder.py",
+            "import importlib\n\ndef f() -> object:\n    im = importlib.import_module\n"
+            '    return im("tiergate.mcp_ext")\n',
+            "[policy-tools-isolation]",
+        ),
+        (
+            "src/tiergate/mcp_ext/surfaces.py",
+            "import importlib\n\ndef f() -> object:\n    im = importlib.import_module\n"
+            '    return im("google.adk")\n',
+            "[mcp-ext-isolation]",
+        ),
+    ],
+)
+def test_assigned_alias_dynamic_imports_caught_across_all_optional_visitors(
+    tmp_path: Path, rel_path: str, snippet: str, expected_tag: str
+) -> None:
+    _write(tmp_path, rel_path, snippet)
+
+    result = _run_guard(tmp_path)
+    assert result.returncode != 0
+    assert f"{rel_path}:" in result.stderr
+    assert expected_tag in result.stderr
+    assert "[unbucketed-module]" not in result.stderr
+
+
+def test_allows_valid_policy_tools_and_lazy_proxy_only_in_live_init(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "src/tiergate/policy_tools/scaffolder.py",
+        "from __future__ import annotations\n"
+        "import subprocess\n"
+        "from tiergate.guard.loader import _load_yaml_module\n"
+        "from tiergate.guard.surfaces import canonicalize_uri\n\n"
+        "def run_safe() -> object:\n"
+        "    return subprocess.run(['echo', 'ok'], shell=False, check=False)\n\n"
+        "def inspect_live_stdio() -> object:\n"
+        "    from tiergate.proxy import validate_upstream_argv\n"
+        "    from mcp import types\n"
+        "    return (validate_upstream_argv, types, _load_yaml_module, canonicalize_uri)\n",
+    )
+
+    result = _run_guard(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+
+
+@pytest.mark.parametrize(
+    ("snippet", "expected_tag"),
+    [
+        ("from google.adk.agents import LlmAgent\n", "[adk-isolation]"),
+        (
+            "import importlib\n\n"
+            'def f() -> object:\n    return importlib.import_module("google.adk")\n',
+            "[policy-tools-isolation]",
+        ),
+        ("import tiergate.adapters.adk\n", "[policy-tools-isolation]"),
+        ("from ..adapters import adk\n", "[policy-tools-isolation]"),
+        ("import tiergate.mcp_ext\n", "[policy-tools-isolation]"),
+        ("from tiergate import mcp_ext\n", "[policy-tools-isolation]"),
+        ("from ..mcp_ext import surfaces\n", "[policy-tools-isolation]"),
+        ("import opentelemetry\n", "[otel-isolation]"),
+        ("import yaml\n", "[yaml-isolation]"),
+        ("import mcp\n", "[policy-tools-isolation]"),
+        ("class S:\n    from mcp import types\n", "[policy-tools-isolation]"),
+        ("import tiergate.proxy\n", "[policy-tools-isolation]"),
+        ("from tiergate import proxy\n", "[policy-tools-isolation]"),
+        ("from ..proxy import validate_upstream_argv\n", "[policy-tools-isolation]"),
+        (
+            "def scaffold() -> object:\n    import tiergate.proxy\n    return tiergate.proxy\n",
+            "[policy-tools-isolation]",
+        ),
+        (
+            "import importlib\n\n"
+            "def scaffold() -> object:\n"
+            "    return importlib.import_module('tiergate.proxy')\n",
+            "[policy-tools-isolation]",
+        ),
+        (
+            "import subprocess\n\n"
+            "def f() -> object:\n"
+            "    return subprocess.run(['ls'], shell=True)\n",
+            "[policy-tools-isolation]",
+        ),
+        ("import os\n\ndef f() -> int:\n    return os.system('ls')\n", "[policy-tools-isolation]"),
+        (
+            "from os import popen as p\n\ndef f() -> object:\n    return p('ls')\n",
+            "[policy-tools-isolation]",
+        ),
+        (
+            "import asyncio\n\n"
+            "async def f() -> object:\n"
+            "    return await asyncio.create_subprocess_shell('ls')\n",
+            "[policy-tools-isolation]",
+        ),
+        ("def f(x: str) -> object:\n    return eval(x)\n", "[policy-tools-isolation]"),
+        ("def f(x: str) -> None:\n    fn = exec\n    fn(x)\n", "[policy-tools-isolation]"),
+        (
+            "import os.path\n\ndef f() -> int:\n    return os.system('ls')\n",
+            "[policy-tools-isolation]",
+        ),
+        (
+            "from asyncio.subprocess import create_subprocess_shell\n\n"
+            "async def f() -> object:\n"
+            "    return await create_subprocess_shell('ls')\n",
+            "[policy-tools-isolation]",
+        ),
+        ("from os import *\n", "[policy-tools-isolation]"),
+    ],
+)
+def test_rejects_forbidden_policy_tools_imports_and_calls(
+    tmp_path: Path, snippet: str, expected_tag: str
+) -> None:
+    _write(tmp_path, "src/tiergate/policy_tools/scaffolder.py", snippet)
+
+    result = _run_guard(tmp_path)
+    assert result.returncode != 0
+    assert "src/tiergate/policy_tools/scaffolder.py:" in result.stderr
+    assert expected_tag in result.stderr
+    assert "[unbucketed-module]" not in result.stderr
+
+
+def test_allows_lazy_mcp_inside_mcp_ext(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "src/tiergate/mcp_ext/surfaces.py",
+        "from __future__ import annotations\n"
+        "from tiergate.guard.surfaces import evaluate_resource\n\n"
+        "def load_mcp() -> object:\n"
+        "    from mcp import types\n"
+        "    return (types, evaluate_resource)\n",
+    )
+
+    result = _run_guard(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+
+
+@pytest.mark.parametrize(
+    ("snippet", "expected_tag"),
+    [
+        ("from google.adk.agents import LlmAgent\n", "[adk-isolation]"),
+        (
+            "import importlib\n\n"
+            'def f() -> object:\n    return importlib.import_module("google.adk")\n',
+            "[mcp-ext-isolation]",
+        ),
+        ("import tiergate.adapters.adk\n", "[mcp-ext-isolation]"),
+        ("from ..adapters import adk\n", "[mcp-ext-isolation]"),
+        ("import opentelemetry\n", "[otel-isolation]"),
+        ("import yaml\n", "[yaml-isolation]"),
+        ("import mcp\n", "[mcp-ext-isolation]"),
+        ("class E:\n    from mcp import types\n", "[mcp-ext-isolation]"),
+        (
+            "import subprocess\n\n"
+            "def f() -> object:\n"
+            "    return subprocess.run(['ls'], shell=True)\n",
+            "[mcp-ext-isolation]",
+        ),
+        ("import os\n\ndef f() -> int:\n    return os.system('ls')\n", "[mcp-ext-isolation]"),
+        ("import os\n\ndef f() -> object:\n    return os.popen('ls')\n", "[mcp-ext-isolation]"),
+        (
+            "from asyncio import create_subprocess_shell\n\n"
+            "async def f() -> object:\n"
+            "    return await create_subprocess_shell('ls')\n",
+            "[mcp-ext-isolation]",
+        ),
+        ("def f(x: str) -> object:\n    return eval(x)\n", "[mcp-ext-isolation]"),
+        (
+            "import builtins\n\ndef f(x: str) -> None:\n    builtins.exec(x)\n",
+            "[mcp-ext-isolation]",
+        ),
+        (
+            "import os.path\n\ndef f() -> int:\n    return os.system('ls')\n",
+            "[mcp-ext-isolation]",
+        ),
+        (
+            "from asyncio.subprocess import create_subprocess_shell\n\n"
+            "async def f() -> object:\n"
+            "    return await create_subprocess_shell('ls')\n",
+            "[mcp-ext-isolation]",
+        ),
+        ("from os import *\n", "[mcp-ext-isolation]"),
+    ],
+)
+def test_rejects_forbidden_mcp_ext_imports_and_calls(
+    tmp_path: Path, snippet: str, expected_tag: str
+) -> None:
+    _write(tmp_path, "src/tiergate/mcp_ext/surfaces.py", snippet)
+
+    result = _run_guard(tmp_path)
+    assert result.returncode != 0
+    assert "src/tiergate/mcp_ext/surfaces.py:" in result.stderr
     assert expected_tag in result.stderr
     assert "[unbucketed-module]" not in result.stderr
