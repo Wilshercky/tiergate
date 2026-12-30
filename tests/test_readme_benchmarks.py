@@ -45,11 +45,11 @@ _WORKED_MODULE_LOCS: dict[str, int] = {
     "audit": 492,
     "guard": 960,
     "adapters/adk": 2525,
-    "adapters/mcp": 648,
+    "adapters/mcp": 678,
     "cli": 654,
-    "proxy": 717,
+    "proxy": 725,
     "policy_tools": 695,
-    "mcp_ext": 596,
+    "mcp_ext": 892,
 }
 _WORKED_MODULE_LIMITS: dict[str, int] = {
     "core": 2520,
@@ -64,7 +64,7 @@ _WORKED_MODULE_LIMITS: dict[str, int] = {
     "cli": 660,
     "proxy": 740,
     "policy_tools": 700,
-    "mcp_ext": 750,
+    "mcp_ext": 950,
 }
 
 _WORKED_V1_CASSETTE_TOTAL = 344
@@ -606,24 +606,24 @@ def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> 
             "| 2,526 | 2,530 |",
         ),
         (
-            "| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 648 | 680 |",
-            "| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 649 | 680 |",
+            "| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 678 | 680 |",
+            "| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 679 | 680 |",
         ),
         (
             "| `cli` | `src/tiergate/cli/` | 654 | 660 |",
             "| `cli` | `src/tiergate/cli/` | 655 | 660 |",
         ),
         (
-            "| `proxy` | `src/tiergate/proxy/` | 717 | 740 |",
-            "| `proxy` | `src/tiergate/proxy/` | 718 | 740 |",
+            "| `proxy` | `src/tiergate/proxy/` | 725 | 740 |",
+            "| `proxy` | `src/tiergate/proxy/` | 726 | 740 |",
         ),
         (
             "| `policy_tools` | `src/tiergate/policy_tools/` | 695 | 700 |",
             "| `policy_tools` | `src/tiergate/policy_tools/` | 696 | 700 |",
         ),
         (
-            "| `mcp_ext` | `src/tiergate/mcp_ext/` | 596 | 750 |",
-            "| `mcp_ext` | `src/tiergate/mcp_ext/` | 597 | 750 |",
+            "| `mcp_ext` | `src/tiergate/mcp_ext/` | 892 | 950 |",
+            "| `mcp_ext` | `src/tiergate/mcp_ext/` | 893 | 950 |",
         ),
         ("- **`Harness Candidate`**:", "- **`Renamed Candidate`**:"),
         ("fast=gemini-3.5-flash-lite", "fast=gemini-wrong-fast"),

@@ -550,7 +550,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_proxy.add_argument(
         "--enable-elicitation",
         action="store_true",
-        help="Enable opt-in handshake-era MCP Elicitation confirmations.",
+        help="Enable opt-in MCP Elicitation (handshake-era and 2026-07-28 continuation).",
     )
     p_proxy.add_argument(
         "--approval-ttl-seconds",
