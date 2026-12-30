@@ -24,10 +24,6 @@ _DEFAULT_APPROVAL_TTL_SECONDS = 120.0
 _DEFAULT_MAX_RESPONSE_CHARS = 16_384
 _MIN_MAX_RESPONSE_CHARS = 256
 _DEFAULT_SCENARIO_ID = "mcp-proxy"
-_M25_UNAVAILABLE_MSG = (
-    "Stdio MCP Proxy runner (tiergate.proxy) is not yet available; "
-    "tiergate.proxy ships in M25 (#77)."
-)
 
 
 @dataclass(frozen=True)
@@ -359,9 +355,9 @@ def _run_simulate(args: argparse.Namespace) -> int:
 
 
 def _dispatch_mcp_proxy(config: McpProxyConfig, policy: ToolPolicy) -> int:
-    _ = (config, policy)
-    _write_line(f"tiergate: {_M25_UNAVAILABLE_MSG}", err=True)
-    return 2
+    from tiergate.proxy import run_stdio_proxy_sync
+
+    return run_stdio_proxy_sync(config, policy)
 
 
 def _run_mcp_proxy(
@@ -521,9 +517,9 @@ def _redirect_stream_to_devnull(stream: object) -> None:
 
 def _main(argv: Sequence[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
+    flag_argv, has_sep, upstream_argv = _split_mcp_proxy_argv(raw_argv)
     parsed_args: argparse.Namespace | None = None
     try:
-        flag_argv, has_sep, upstream_argv = _split_mcp_proxy_argv(raw_argv)
         parser = build_parser()
         parsed_args = parser.parse_args(flag_argv)
         if parsed_args.command == "validate":
@@ -538,15 +534,20 @@ def _main(argv: Sequence[str] | None = None) -> int:
     except SystemExit as exc:
         return 0 if exc.code in (None, 0) else 2
     except Exception as exc:
-        as_json = (
-            bool(getattr(parsed_args, "as_json", False))
-            if parsed_args is not None
-            else ("--json" in raw_argv)
-        )
+        first_pos = next((t for t in flag_argv if not t.startswith("-")), None)
         command = (
             cast(str | None, getattr(parsed_args, "command", None))
             if parsed_args is not None
-            else (raw_argv[0] if raw_argv else None)
+            else first_pos
+        )
+        as_json = (
+            False
+            if command == "mcp-proxy"
+            else (
+                bool(getattr(parsed_args, "as_json", False))
+                if parsed_args is not None
+                else ("--json" in flag_argv)
+            )
         )
         policy_path = (
             str(parsed_args.policy)
