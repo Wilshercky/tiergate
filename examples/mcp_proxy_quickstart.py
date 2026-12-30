@@ -13,8 +13,13 @@ Real CLI usage (after `pip install "tiergate[mcp]"`):
     tiergate validate --policy examples/mcp_proxy_policy.json --json
     tiergate simulate --policy examples/mcp_proxy_policy.json --tool issue_refund \\
       --args '{"order_id":"ORD-1042","amount_usd":250.0,"reason":"Customer refund"}' --json
-    tiergate mcp-proxy --policy examples/mcp_proxy_policy.json --quarantine-responses \\
-      --audit-jsonl ./tiergate-audit.jsonl -- uvx mcp-server-sqlite --db-path ./app.db
+    # Note: examples/mcp_proxy_policy.json declares the quickstart demo tools (lookup_order,
+    # issue_refund, drop_database). Because tiergate fails closed, wrapping any other upstream
+    # MCP server requires declaring that server's actual tool names in your policy file
+    # (otherwise list_tools() hides undeclared tools by design):
+    tiergate mcp-proxy --policy /path/to/filesystem-policy.json --quarantine-responses \\
+      --audit-jsonl ./tiergate-audit.jsonl \\
+      -- npx -y @modelcontextprotocol/server-filesystem /path/to/workspace
 """
 
 from __future__ import annotations

@@ -115,12 +115,16 @@ tiergate simulate --policy examples/mcp_proxy_policy.json --tool issue_refund \
   --args '{"order_id":"ORD-1042","amount_usd":250.0,"reason":"Customer requested refund"}' --json
 
 # 3. Wrap any local stdio MCP server with fail-closed policy, opt-in Response Quarantine, and 0o600 JSONL audit
+# Note: examples/mcp_proxy_policy.json declares the quickstart demo tools (lookup_order,
+# issue_refund, drop_database). Because tiergate fails closed, wrapping any other upstream
+# MCP server requires declaring that server's actual tool names in your policy file
+# (otherwise list_tools() hides undeclared tools by design).
 pip install "tiergate[mcp]"
 tiergate mcp-proxy \
-  --policy examples/mcp_proxy_policy.json \
+  --policy /path/to/filesystem-policy.json \
   --quarantine-responses \
   --audit-jsonl ./tiergate-audit.jsonl \
-  -- uvx mcp-server-sqlite --db-path ./app.db
+  -- npx -y @modelcontextprotocol/server-filesystem /path/to/workspace
 ```
 
 Key `Stdio MCP Proxy` guarantees:
@@ -132,27 +136,27 @@ Key `Stdio MCP Proxy` guarantees:
 
 ### Desktop MCP Client Config Snippets
 
-All three snippets launch `tiergate mcp-proxy` strictly with `argv` arrays (`shell=True` is never used) and inherit the parent environment by default (add `"--scrub-env"` and `"--env-allowlist", "MY_TOKEN"` when restricting child credentials).
+All three snippets launch `tiergate mcp-proxy` strictly with `argv` arrays (`shell=True` is never used) and inherit the parent environment by default (add `"--scrub-env"` and `"--env-allowlist", "API_TOKEN"` when restricting child credentials). Declare the wrapped server's actual tool names in your policy file; any undeclared tool is hidden from `list_tools()` and denied fail-closed.
 
 #### Claude Desktop (`claude_desktop_config.json`)
 
 ```json
 {
   "mcpServers": {
-    "sqlite-gated": {
+    "filesystem-gated": {
       "command": "tiergate",
       "args": [
         "mcp-proxy",
         "--policy",
-        "/path/to/policy.json",
+        "/path/to/filesystem-policy.json",
         "--quarantine-responses",
         "--audit-jsonl",
         "/path/to/tiergate-audit.jsonl",
         "--",
-        "uvx",
-        "mcp-server-sqlite",
-        "--db-path",
-        "/path/to/app.db"
+        "npx",
+        "-y",
+        "@modelcontextprotocol/server-filesystem",
+        "/path/to/workspace"
       ]
     }
   }
@@ -169,7 +173,7 @@ All three snippets launch `tiergate mcp-proxy` strictly with `argv` arrays (`she
       "args": [
         "mcp-proxy",
         "--policy",
-        "./policy.json",
+        "./filesystem-policy.json",
         "--quarantine-responses",
         "--enable-elicitation",
         "--approval-ttl-seconds",
@@ -178,7 +182,7 @@ All three snippets launch `tiergate mcp-proxy` strictly with `argv` arrays (`she
         "npx",
         "-y",
         "@modelcontextprotocol/server-filesystem",
-        "./workspace"
+        "/path/to/workspace"
       ]
     }
   }
@@ -187,26 +191,31 @@ All three snippets launch `tiergate mcp-proxy` strictly with `argv` arrays (`she
 
 #### Windsurf (`mcp_config.json`)
 
+Replace `your_mcp_server` with your local stdio MCP server module that reads `API_TOKEN` from its environment, and replace `"[REDACTED]"` with your local credential value:
+
 ```json
 {
   "mcpServers": {
-    "postgres-gated": {
+    "custom-api-gated": {
       "command": "tiergate",
       "args": [
         "mcp-proxy",
         "--policy",
-        "/path/to/policy.json",
+        "/path/to/api-policy.json",
         "--scrub-env",
         "--env-allowlist",
-        "DATABASE_URL",
+        "API_TOKEN",
         "--quarantine-responses",
         "--quarantine-mode",
         "block",
         "--",
-        "npx",
-        "-y",
-        "@modelcontextprotocol/server-postgres"
-      ]
+        "python",
+        "-m",
+        "your_mcp_server"
+      ],
+      "env": {
+        "API_TOKEN": "[REDACTED]"
+      }
     }
   }
 }
