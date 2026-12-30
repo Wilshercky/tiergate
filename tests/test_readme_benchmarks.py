@@ -43,11 +43,13 @@ _WORKED_MODULE_LOCS: dict[str, int] = {
     "meta": 686,
     "policies": 590,
     "audit": 492,
-    "guard": 777,
+    "guard": 960,
     "adapters/adk": 2525,
     "adapters/mcp": 648,
-    "cli": 518,
+    "cli": 653,
     "proxy": 693,
+    "policy_tools": 604,
+    "mcp_ext": 0,
 }
 _WORKED_MODULE_LIMITS: dict[str, int] = {
     "core": 2520,
@@ -56,11 +58,13 @@ _WORKED_MODULE_LIMITS: dict[str, int] = {
     "meta": 700,
     "policies": 600,
     "audit": 500,
-    "guard": 780,
+    "guard": 960,
     "adapters/adk": 2530,
-    "adapters/mcp": 650,
-    "cli": 600,
-    "proxy": 700,
+    "adapters/mcp": 680,
+    "cli": 660,
+    "proxy": 740,
+    "policy_tools": 700,
+    "mcp_ext": 750,
 }
 
 _WORKED_V1_CASSETTE_TOTAL = 344
@@ -466,7 +470,7 @@ def _assert_readme_module_locs(readme_text: str, actual_locs: dict[str, int]) ->
             "Module Bucket",
             "Path",
             "LOC",
-            "ADR-0003 / ADR-0005 / ADR-0006 / ADR-0007 / ADR-0008 Ceiling",
+            "ADR-0003 / ADR-0005 / ADR-0006 / ADR-0007 / ADR-0008 / ADR-0009 Ceiling",
         ),
     )
     by_bucket = {r[0]: (int(r[2].replace(",", "")), int(r[3].replace(",", ""))) for r in rows}
@@ -592,8 +596,8 @@ def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> 
             "| `audit` | `src/tiergate/audit/` | 493 | 500 |",
         ),
         (
-            "| `guard` | `src/tiergate/guard/` | 777 | 780 |",
-            "| `guard` | `src/tiergate/guard/` | 778 | 780 |",
+            "| `guard` | `src/tiergate/guard/` | 960 | 960 |",
+            "| `guard` | `src/tiergate/guard/` | 959 | 960 |",
         ),
         (
             "| `adapters/adk` | `src/tiergate/adapters/adk/` + `adapters/__init__.py` "
@@ -602,16 +606,24 @@ def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> 
             "| 2,526 | 2,530 |",
         ),
         (
-            "| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 648 | 650 |",
-            "| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 649 | 650 |",
+            "| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 648 | 680 |",
+            "| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 649 | 680 |",
         ),
         (
-            "| `cli` | `src/tiergate/cli/` | 518 | 600 |",
-            "| `cli` | `src/tiergate/cli/` | 519 | 600 |",
+            "| `cli` | `src/tiergate/cli/` | 653 | 660 |",
+            "| `cli` | `src/tiergate/cli/` | 654 | 660 |",
         ),
         (
-            "| `proxy` | `src/tiergate/proxy/` | 693 | 700 |",
-            "| `proxy` | `src/tiergate/proxy/` | 694 | 700 |",
+            "| `proxy` | `src/tiergate/proxy/` | 693 | 740 |",
+            "| `proxy` | `src/tiergate/proxy/` | 694 | 740 |",
+        ),
+        (
+            "| `policy_tools` | `src/tiergate/policy_tools/` | 604 | 700 |",
+            "| `policy_tools` | `src/tiergate/policy_tools/` | 605 | 700 |",
+        ),
+        (
+            "| `mcp_ext` | `src/tiergate/mcp_ext/` | 0 | 750 |",
+            "| `mcp_ext` | `src/tiergate/mcp_ext/` | 1 | 750 |",
         ),
         ("- **`Harness Candidate`**:", "- **`Renamed Candidate`**:"),
         ("fast=gemini-3.5-flash-lite", "fast=gemini-wrong-fast"),

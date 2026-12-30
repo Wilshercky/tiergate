@@ -20,9 +20,19 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from tiergate import audit as au
 from tiergate import models as m
-from tiergate.guard.loader import is_clean_str, req
+from tiergate.guard.loader import get_omittable_fields, is_clean_str, req
+from tiergate.guard.loader import load_policy_bundle as load_policy_bundle
 from tiergate.guard.loader import load_tool_policy as load_tool_policy
+from tiergate.guard.loader import loads_policy_bundle as loads_policy_bundle
 from tiergate.guard.loader import loads_tool_policy as loads_tool_policy
+from tiergate.guard.surfaces import PolicyBundle as PolicyBundle
+from tiergate.guard.surfaces import PromptPolicy as PromptPolicy
+from tiergate.guard.surfaces import PromptRule as PromptRule
+from tiergate.guard.surfaces import ResourcePolicy as ResourcePolicy
+from tiergate.guard.surfaces import SurfaceDecision as SurfaceDecision
+from tiergate.guard.surfaces import canonicalize_uri as canonicalize_uri
+from tiergate.guard.surfaces import evaluate_prompt as evaluate_prompt
+from tiergate.guard.surfaces import evaluate_resource as evaluate_resource
 from tiergate.policies import ToolPolicy, ToolRule, evaluate_tool_policy_detailed
 from tiergate.policies.models import serialized_field_candidates as _sfc
 
@@ -41,15 +51,9 @@ def _dec(n: str, v: m.PolicyGateVerdict, rc: m.PolicyReasonCode) -> m.PolicyGate
     return m.PolicyGateDecision(tool_name=n, verdict=v, reason_code=rc, detail=_D[rc])
 
 
-type _OptStr = str | None
-
-
-def _derr(
-    n: str, rc: m.PolicyReasonCode, *, rb: _OptStr = None, ut: _OptStr = None, sha: _OptStr = None
-) -> ToolPolicyDeniedError:
-    return ToolPolicyDeniedError(
-        _dec(n, _V.DENY, rc), readback_summary=rb, unverified_agent_text=ut, call_sha256=sha
-    )
+def _derr(n: str, rc: m.PolicyReasonCode, **kw: str | None) -> ToolPolicyDeniedError:
+    k = {"readback_summary": kw.get("rb"), "unverified_agent_text": kw.get("ut")}
+    return ToolPolicyDeniedError(_dec(n, _V.DENY, rc), call_sha256=kw.get("sha"), **k)
 
 
 class ApprovalRequest(BaseModel):
@@ -89,8 +93,8 @@ class ToolPolicyBlockedError(Exception):
         call_sha256: str | None = None,
     ) -> None:
         self.decision = _dec(decision.tool_name, decision.verdict, decision.reason_code)
-        self.readback_summary, self.unverified_agent_text = readback_summary, unverified_agent_text
-        self.call_sha256 = call_sha256
+        self.readback_summary = readback_summary
+        self.unverified_agent_text, self.call_sha256 = unverified_agent_text, call_sha256
         super().__init__(f"{self.decision.tool_name}: {self.decision.detail}")
 
 
@@ -181,7 +185,10 @@ def _eval_call(pol: ToolPolicy, q: Any, n: str, ok_n: bool, raw: Any, bf: bool, 
     if not ok_n or bf or not isinstance(ao, Mapping):
         return sv
     am, rule = cast(Mapping[object, object], ao), pol.rules.get(n)
+    om = get_omittable_fields(rule.args_model) if rule else frozenset[str]()
     if not (q and q.is_tainted) and rule and rule.verdict is not _V.DENY:
+        if any(am.get(k, _UNSET) is None for k in om):
+            return sv
         for f, fi in rule.args_model.model_fields.items():
             if (v := am.get(f)) is not None and type(v) is not list and _is_list(fi.annotation):
                 return sv
@@ -196,7 +203,9 @@ def _eval_call(pol: ToolPolicy, q: Any, n: str, ok_n: bool, raw: Any, bf: bool, 
     if ev.validated_json_args is None:
         return dec, None, None, None, None
     uk = rule.resolved_unverified_text_arg_keys if rule is not None else frozenset[str]()
-    snap = au.freeze_json_mapping(cast(Mapping[str, object], ev.validated_json_args))
+    va = cast(Mapping[str, object], ev.validated_json_args)
+    kept = {k: v for k, v in va.items() if k not in om or k in am} if om else va
+    snap = au.freeze_json_mapping(kept)
     sha = hashlib.sha256(m.canonical_json_dumps({"tool_name": n, "arguments": snap}).encode())
     rb = au.format_readback_summary(n, snap, unverified_text_keys=uk)
     ut = au.format_unverified_agent_text(snap, uk)
@@ -292,8 +301,7 @@ class ToolGuard:
     ) -> GuardSession:
         iid0, sid = invocation_id, self._sid if scenario_id is None else scenario_id
         ok = iid0 is None or (is_clean_str(iid0) and not iid0.startswith(("tg-call-", "tg-sess-")))
-        req(ok, "Invalid or reserved invocation_id")
-        req(is_clean_str(sid), "Invalid scenario_id")
+        req(ok and is_clean_str(sid), "Invalid invocation_id or scenario_id")
 
         def _enter() -> tuple[str, Any]:
             with self._lock:
@@ -329,8 +337,7 @@ class ToolGuard:
         if clk is None and strict:
             s.err = s.err or au.DETAIL_AUDIT_CLOCK_FAILED
             return False
-        ts = au.FALLBACK_TIMESTAMP_UTC if clk is None else clk[1]
-        d = det if det is not None else _D[rc]
+        ts, d = au.FALLBACK_TIMESTAMP_UTC if clk is None else clk[1], _D[rc] if det is None else det
         v1 = (ts, next(s.seq), k, s.sid, s.iid, n, v, rc, *m4, tsig, d)
         try:
             self._sink.emit(au.AuditEvent.model_validate(dict(zip(_EK, v1, strict=True))))
@@ -341,12 +348,12 @@ class ToolGuard:
         return True
 
     def _emit_quarantine(
-        self, s: _S, n: str, sha: _OptStr, v: m.PolicyGateVerdict, rc: Any, tsig: tuple[str, ...]
+        self, s: _S, n: str, sha: str | None, v: m.PolicyGateVerdict, rc: Any, tsig: tuple[str, ...]
     ) -> bool:
         if s.closed or (self._fc and s.err is not None):
             return False
-        m4 = (sha, None, None, None)
-        return self._emit(s, _AK.TOOL_QUARANTINE, n, v, rc, m4, au.DETAIL_TOOL_QUARANTINE, tsig)
+        m4, tq = (sha, None, None, None), _AK.TOOL_QUARANTINE
+        return self._emit(s, tq, n, v, rc, m4, au.DETAIL_TOOL_QUARANTINE, tsig)
 
     def _close_call(self, s: _S, ep: bool) -> None:
         if ep:
@@ -400,8 +407,8 @@ class ToolGuard:
         det = au.DETAIL_HITL_VERIFIED if rv is _V.ALLOW else None
         if self._emit(s, _AK.HITL_RESOLVED, n, rv, rc, hm, det) and rv is _V.ALLOW:
             return n, out_v, sha
-        err_rc = _RC.INTERNAL_ERROR if rv is _V.ALLOW else rc
-        raise _derr(n, err_rc, rb=rb, ut=rq.unverified_agent_text, sha=sha)
+        ec = _RC.INTERNAL_ERROR if rv is _V.ALLOW else rc
+        raise _derr(n, ec, rb=rb, ut=rq.unverified_agent_text, sha=sha)
 
     def _gate_sync(
         self, tn: Any, raw: Any, bf: bool = False, nae: bool = False, sig: Any = None
@@ -415,26 +422,18 @@ class ToolGuard:
             except Exception:
                 res, fail = None, True
             if inspect.isawaitable(res):
-                if inspect.iscoroutine(res):
-                    res.close()
+                _ = inspect.iscoroutine(res) and res.close()
                 req(not s.closed, f"Cannot run in closed session {s.iid!r}", RuntimeError)
                 self._emit(s, _AK.HITL_RESOLVED, out[0], _V.DENY, _RC.INTERNAL_ERROR, out[8])
                 raise TypeError("Sync ToolGuard call received awaitable from approval_handler")
             return self._finish(s, out, res, fail)[:2]
         finally:
-            if ep:
-                s.closed = True
+            self._close_call(s, ep)
 
     async def _gate_async(
-        self,
-        tn: Any,
-        raw: Any,
-        bf: bool = False,
-        nae: bool = False,
-        sig: Any = None,
-        keep: bool = False,
+        self, tn: Any, raw: Any, bf: bool = False, nae: bool = False, **kw: Any
     ) -> Any:
-        (s, ep), kept = self._acquire(), False
+        (s, ep), kept, sig, keep = self._acquire(), False, kw.get("sig"), bool(kw.get("keep"))
         try:
             if len(out := self._begin(s, tn, raw, bf, nae, False, sig)) == 3:
                 done = out
@@ -445,10 +444,9 @@ class ToolGuard:
                 except Exception:
                     val, fail = None, True
                 except BaseException:
+                    hr = _AK.HITL_RESOLVED
                     if not s.closed:
-                        self._emit(
-                            s, _AK.HITL_RESOLVED, out[0], _V.DENY, _RC.INTERNAL_ERROR, out[8]
-                        )
+                        self._emit(s, hr, out[0], _V.DENY, _RC.INTERNAL_ERROR, out[8])
                     raise
                 done = self._finish(s, out, val, fail)
             if keep:
@@ -456,8 +454,7 @@ class ToolGuard:
                 return (*done, s, ep)
             return done[:2]
         finally:
-            if ep and not kept:
-                s.closed = True
+            self._close_call(s, ep and not kept)
 
     def _run_s(self, fn: Any, a: Any, kw: Any, sig: Any = None, tn: Any = _UNSET) -> Any:
         s, name, raw = _prep(fn, a, kw, sig, tn)
