@@ -862,3 +862,25 @@ def test_cli_usage_errors_json_no_abbrev_redaction_and_closed_stdin(
     assert rc_none_stdin == 2
     assert "NoneType" not in out_none_stdin.err
     assert "stdin" in out_none_stdin.err.lower()
+
+
+def test_n6_simulate_tool_named_mcp_proxy_preserves_json_error_output(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    policy_path = _write_policy(tmp_path, _SAMPLE_POLICY)
+    rc = main(
+        [
+            "simulate",
+            "--policy",
+            str(policy_path),
+            "--tool",
+            "mcp-proxy",
+            "--json",
+            "--bogus",
+        ]
+    )
+    out = capsys.readouterr()
+    assert rc == 2
+    assert out.err == ""
+    payload = json.loads(out.out)
+    assert payload["error_type"] == "CliUsageError"

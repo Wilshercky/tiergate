@@ -11,6 +11,7 @@ import signal
 import stat
 import subprocess
 import sys
+import threading
 import types
 from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import asynccontextmanager, suppress
@@ -59,6 +60,15 @@ _POLICY_DATA: dict[str, Any] = {
 
 def _policy() -> Any:
     return loads_tool_policy(json.dumps(_POLICY_DATA))
+
+
+@pytest.fixture(autouse=True)
+def _default_open_stdin(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Keep fake stdin open in offline tests so pytest DontReadFromInput avoids EOF."""
+    stdin = _ControlledStdin()
+    monkeypatch.setattr(sys, "stdin", stdin)
+    yield stdin
+    stdin.trigger_eof()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -192,6 +202,9 @@ class _FakeUpstreamSession:
                 await self._bg_task
 
     async def initialize(self) -> dict[str, Any]:
+        init_block = _CURRENT_HARNESS.get("init_block_event")
+        if init_block is not None:
+            await cast(asyncio.Event, init_block).wait()
         if _CURRENT_HARNESS["startup_error"] is not None:
             raise cast(Exception, _CURRENT_HARNESS["startup_error"])
         self.initialized = True
@@ -226,6 +239,7 @@ def _make_fake_sdk(
     call_tool_fn: Callable[[str, Any], Any] | None = None,
     list_tools_error: Exception | None = None,
     startup_error: Exception | None = None,
+    init_block_event: asyncio.Event | None = None,
     crash_event: asyncio.Event | None = None,
     errlog_capture: io.StringIO | None = None,
 ) -> tuple[Any, dict[str, Any]]:
@@ -253,6 +267,7 @@ def _make_fake_sdk(
     _CURRENT_HARNESS["call_tool_fn"] = call_tool_fn or _default_call_tool
     _CURRENT_HARNESS["list_tools_error"] = list_tools_error
     _CURRENT_HARNESS["startup_error"] = startup_error
+    _CURRENT_HARNESS["init_block_event"] = init_block_event
 
     @asynccontextmanager
     async def _stdio_client(
@@ -1054,3 +1069,116 @@ def test_run_stdio_proxy_sync_handles_keyboard_interrupt(
     monkeypatch.setattr("tiergate.proxy.stdio.asyncio.run", _raise_kb)
     cfg = McpProxyConfig(policy_path="policy.json", upstream_argv=("python3", "srv.py"))
     assert run_stdio_proxy_sync(cfg, _policy()) == 0
+
+
+class _ControlledStdin:
+    """Fake TextIO stdin staying open until trigger_eof() is called."""
+
+    def __init__(self) -> None:
+        self._eof = threading.Event()
+
+    def trigger_eof(self) -> None:
+        self._eof.set()
+
+    def readline(self) -> str:
+        self._eof.wait()
+        return ""
+
+
+class _BlockingStdout:
+    """Fake TextIO stdout whose write() blocks until unblocked, simulating a full pipe."""
+
+    def __init__(self) -> None:
+        self.write_started = threading.Event()
+        self.release = threading.Event()
+
+    def write(self, _data: str) -> int:
+        self.write_started.set()
+        self.release.wait(timeout=10.0)
+        return len(_data)
+
+    def flush(self) -> None:
+        return None
+
+
+@pytest.mark.parametrize("trigger", ["sigterm", "eof"])
+def test_b1_initialize_hang_stopped_by_signal_and_eof_exits_0(
+    trigger: Literal["sigterm", "eof"], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_stdin = _ControlledStdin()
+    fake_stdout = io.StringIO()
+    fake_stderr = io.StringIO()
+    monkeypatch.setattr(sys, "stdin", fake_stdin)
+    monkeypatch.setattr(sys, "stdout", fake_stdout)
+    monkeypatch.setattr(sys, "stderr", fake_stderr)
+
+    def _noop_scenario(_server: Any, _state: Any) -> None:
+        return None
+
+    async def _run() -> tuple[int, dict[str, Any]]:
+        hang = asyncio.Event()
+        sdk, state = _make_fake_sdk(major=2, scenario=_noop_scenario, init_block_event=hang)
+        cfg = McpProxyConfig(policy_path="policy.json", upstream_argv=("python3", "srv.py"))
+
+        async def _fire() -> None:
+            await asyncio.sleep(0.05)
+            if trigger == "sigterm":
+                os.kill(os.getpid(), signal.SIGTERM)
+            else:
+                fake_stdin.trigger_eof()
+
+        fire_task = asyncio.create_task(_fire())
+        try:
+            rc = await asyncio.wait_for(run_stdio_proxy(cfg, _policy(), _sdk=sdk), timeout=2.0)
+        finally:
+            fake_stdin.trigger_eof()
+            fire_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await fire_task
+        return rc, state
+
+    rc, state = asyncio.run(_run())
+    assert rc == 0
+    assert fake_stdout.getvalue() == ""
+    assert state["stdio_client_closed"] is True
+
+
+@pytest.mark.parametrize("trigger", ["sigterm", "eof"])
+def test_b2_blocked_stdout_writer_stopped_by_signal_and_eof_exits_0(
+    trigger: Literal["sigterm", "eof"], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_stdin = _ControlledStdin()
+    blocking_stdout = _BlockingStdout()
+    fake_stderr = io.StringIO()
+    monkeypatch.setattr(sys, "stdin", fake_stdin)
+    monkeypatch.setattr(sys, "stdout", blocking_stdout)
+    monkeypatch.setattr(sys, "stderr", fake_stderr)
+
+    async def _stalled_write_scenario(_server: Any, state: dict[str, Any]) -> None:
+        writer = state["down_stdout_writer"]
+        await writer.write("x" * 300_000 + "\n")
+
+    async def _run() -> tuple[int, dict[str, Any]]:
+        sdk, state = _make_fake_sdk(major=2, scenario=_stalled_write_scenario)
+        cfg = McpProxyConfig(policy_path="policy.json", upstream_argv=("python3", "srv.py"))
+
+        def _trigger_after_block() -> None:
+            if blocking_stdout.write_started.wait(timeout=1.5):
+                if trigger == "sigterm":
+                    os.kill(os.getpid(), signal.SIGTERM)
+                else:
+                    fake_stdin.trigger_eof()
+
+        t = threading.Thread(target=_trigger_after_block, daemon=True)
+        t.start()
+        try:
+            rc = await asyncio.wait_for(run_stdio_proxy(cfg, _policy(), _sdk=sdk), timeout=2.5)
+        finally:
+            fake_stdin.trigger_eof()
+            blocking_stdout.release.set()
+            t.join(timeout=1.0)
+        return rc, state
+
+    rc, state = asyncio.run(_run())
+    assert rc == 0
+    assert state["stdio_client_closed"] is True

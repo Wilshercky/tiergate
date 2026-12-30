@@ -46,8 +46,8 @@ _WORKED_MODULE_LOCS: dict[str, int] = {
     "guard": 777,
     "adapters/adk": 2525,
     "adapters/mcp": 648,
-    "cli": 517,
-    "proxy": 675,
+    "cli": 518,
+    "proxy": 686,
 }
 _WORKED_MODULE_LIMITS: dict[str, int] = {
     "core": 2520,
@@ -598,12 +598,12 @@ def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> 
             "| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 649 | 650 |",
         ),
         (
-            "| `cli` | `src/tiergate/cli/` | 517 | 600 |",
             "| `cli` | `src/tiergate/cli/` | 518 | 600 |",
+            "| `cli` | `src/tiergate/cli/` | 519 | 600 |",
         ),
         (
-            "| `proxy` | `src/tiergate/proxy/` | 675 | 700 |",
-            "| `proxy` | `src/tiergate/proxy/` | 676 | 700 |",
+            "| `proxy` | `src/tiergate/proxy/` | 686 | 700 |",
+            "| `proxy` | `src/tiergate/proxy/` | 687 | 700 |",
         ),
         ("- **`Harness Candidate`**:", "- **`Renamed Candidate`**:"),
         ("fast=gemini-3.5-flash-lite", "fast=gemini-wrong-fast"),

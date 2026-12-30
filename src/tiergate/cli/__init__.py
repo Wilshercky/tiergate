@@ -534,14 +534,15 @@ def _main(argv: Sequence[str] | None = None) -> int:
     except SystemExit as exc:
         return 0 if exc.code in (None, 0) else 2
     except Exception as exc:
+        first_pos = next((t for t in flag_argv if not t.startswith("-")), None)
         command = (
             cast(str | None, getattr(parsed_args, "command", None))
             if parsed_args is not None
-            else (flag_argv[0] if flag_argv else None)
+            else first_pos
         )
         as_json = (
             False
-            if (command == "mcp-proxy" or (parsed_args is None and "mcp-proxy" in flag_argv))
+            if command == "mcp-proxy"
             else (
                 bool(getattr(parsed_args, "as_json", False))
                 if parsed_args is not None
