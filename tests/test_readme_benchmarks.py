@@ -53,9 +53,9 @@ _WORKED_MODULE_LOCS: dict[str, int] = {
     "adapters/adk": 2525,
     "adapters/mcp": 678,
     "cli": 680,
-    "proxy": 733,
+    "proxy": 738,
     "policy_tools": 756,
-    "mcp_ext": 1019,
+    "mcp_ext": 1017,
 }
 _WORKED_MODULE_LIMITS: dict[str, int] = {
     "core": 2520,
@@ -625,16 +625,16 @@ def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> 
             "| `cli` | `src/tiergate/cli/` | 652 | 680 |",
         ),
         (
-            "| `proxy` | `src/tiergate/proxy/` | 733 | 740 |",
-            "| `proxy` | `src/tiergate/proxy/` | 734 | 740 |",
+            "| `proxy` | `src/tiergate/proxy/` | 738 | 740 |",
+            "| `proxy` | `src/tiergate/proxy/` | 739 | 740 |",
         ),
         (
             "| `policy_tools` | `src/tiergate/policy_tools/` | 756 | 760 |",
             "| `policy_tools` | `src/tiergate/policy_tools/` | 755 | 760 |",
         ),
         (
-            "| `mcp_ext` | `src/tiergate/mcp_ext/` | 1,019 | 1,020 |",
-            "| `mcp_ext` | `src/tiergate/mcp_ext/` | 1,020 | 1,020 |",
+            "| `mcp_ext` | `src/tiergate/mcp_ext/` | 1,017 | 1,020 |",
+            "| `mcp_ext` | `src/tiergate/mcp_ext/` | 1,018 | 1,020 |",
         ),
         ("- **`Harness Candidate`**:", "- **`Renamed Candidate`**:"),
         ("fast=gemini-3.5-flash-lite", "fast=gemini-wrong-fast"),

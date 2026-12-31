@@ -680,14 +680,21 @@ async def run_stdio_proxy(
 
     downstream_session_var: ContextVar[Any] = ContextVar("tg_proxy_down_session", default=None)
     ttl = 120.0 if config.approval_ttl_seconds is None else config.approval_ttl_seconds
-    approval_handler = (
+    pin: SchemaPinGuard | None = None
+    base_ah = (
         build_mcp_elicitation_handler(downstream_session_var.get, default_timeout_seconds=ttl)
         if config.enable_elicitation
         else None
     )
+
+    async def _approve(req: Any) -> bool:
+        if base_ah is None or not await base_ah(req):
+            return False
+        return pin is None or await pin.verify_before_call(req.tool_name) is None
+
     gate = TiergateMcpGate(
         bundle.tools,
-        approval_handler=approval_handler,
+        approval_handler=_approve if base_ah is not None else None,
         approval_ttl_seconds=config.approval_ttl_seconds,
         audit_sink=audit_sink,
         audit_fail_closed=config.audit_fail_closed,

@@ -51,7 +51,6 @@ class SchemaPinGuard:
         self._pins: Mapping[str, str] = MappingProxyType(dict(pins))
         self._gate, self._guard, self._up, self._sdk = gate, gate._guard, up, sdk
         self._err: TextIO | None = kw.get("err_stream")
-        self._lock = asyncio.Lock()
 
     @classmethod
     def from_bundle(
@@ -104,38 +103,37 @@ class SchemaPinGuard:
         if not isinstance(name, str) or name not in self._pins:
             return None
         exp = self._pins[name]
-        async with self._lock:
-            s, ep = self._guard._acquire()
-            try:
-                if self._guard._fc and s.err is not None:
-                    return self._deny(s, name, _RC.INTERNAL_ERROR, "audit_latched")
-                hits, seen, cur = list[Any](), set[str](), cast(str | None, None)
-                for _ in range(_MAX_PAGES):
-                    try:
-                        p = _sf._pag_params(self._sdk, cur) if cur is not None else None
-                        res = await (self._up.list_tools(params=p) if p else self._up.list_tools())
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception:
-                        return self._deny(s, name, _RC.INTERNAL_ERROR, "upstream_error")
+        s, ep = self._guard._acquire()
+        try:
+            if self._guard._fc and s.err is not None:
+                return self._deny(s, name, _RC.INTERNAL_ERROR, "audit_latched")
+            hits, seen, cur = list[Any](), set[str](), cast(str | None, None)
+            for _ in range(_MAX_PAGES):
+                try:
+                    p = _sf._pag_params(self._sdk, cur) if cur is not None else None
+                    res = await (self._up.list_tools(params=p) if p else self._up.list_tools())
                     raw = _sf._attr(res, "tools")
                     if not isinstance(raw, Iterable) or isinstance(raw, (str, bytes)):
-                        return self._deny(s, name, _RC.INTERNAL_ERROR, "upstream_error")
+                        raise TypeError("bad tools")
                     for t in cast(Iterable[Any], raw):
                         if isinstance(tn := _sf._attr(t, "name"), str) and tn == name:
                             hits.append(t)
-                    if (nxt := _sf._get_dual(res, "next_cursor")) in (None, ""):
-                        break
-                    if not isinstance(nxt, str) or nxt in seen:
-                        return self._deny(s, name, _RC.INTERNAL_ERROR, "pagination_error")
-                    seen.add(nxt)
-                    cur = nxt
-                else:
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    return self._deny(s, name, _RC.INTERNAL_ERROR, "upstream_error")
+                if (nxt := _sf._get_dual(res, "next_cursor")) in (None, ""):
+                    break
+                if not isinstance(nxt, str) or nxt in seen:
                     return self._deny(s, name, _RC.INTERNAL_ERROR, "pagination_error")
-                if len(hits) != 1:
-                    why = "missing_tool" if not hits else "duplicate_tool_name"
-                    return self._deny(s, name, _RC.SCHEMA_VIOLATION, why)
-                why = _hash_matches(_raw_schema(hits[0]), exp)
-                return None if why is None else self._deny(s, name, _RC.SCHEMA_VIOLATION, why)
-            finally:
-                self._guard._close_call(s, ep)
+                seen.add(nxt)
+                cur = nxt
+            else:
+                return self._deny(s, name, _RC.INTERNAL_ERROR, "pagination_error")
+            if len(hits) != 1:
+                why = "missing_tool" if not hits else "duplicate_tool_name"
+                return self._deny(s, name, _RC.SCHEMA_VIOLATION, why)
+            why = _hash_matches(_raw_schema(hits[0]), exp)
+            return None if why is None else self._deny(s, name, _RC.SCHEMA_VIOLATION, why)
+        finally:
+            self._guard._close_call(s, ep)
