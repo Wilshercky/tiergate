@@ -35,6 +35,7 @@ _RK1 = "args_model verdict target_arg_keys allow_untrusted_arg_keys"
 _RK = (*_RK1.split(), "unverified_text_arg_keys", "predicate")
 _OMITTABLE_FIELDS: WeakKeyDictionary[type[BaseModel], frozenset[str]] = WeakKeyDictionary()
 _OPT_DV = partial(sf.opt_val, sf.DV)
+_OPT_SHA = partial(sf.opt_val, sf.check_sha256)
 
 
 def get_omittable_fields(model: type[BaseModel]) -> frozenset[str]:
@@ -61,6 +62,7 @@ class _RuleSpec(BaseModel):
     allow_untrusted_arg_keys: sf.StrList = Field(default_factory=list)
     unverified_text_arg_keys: sf.StrList = Field(default_factory=list)
     predicate: sf.StrictStr | None = None
+    schema_sha256: Annotated[sf.StrictStr | None, BeforeValidator(_OPT_SHA)] = None
 
 
 class _PolicyDoc(BaseModel):
@@ -313,8 +315,9 @@ def _compile_bundle(raw: dict[str, Any], functions: Any, predicates: Any) -> sf.
         rk, uk = frozenset(rspec.target_arg_keys), frozenset(rspec.allow_untrusted_arg_keys)
         rv = (model, PolicyGateVerdict(rspec.verdict), rk, uk, utk, pred)
         rules[tool] = ToolRule.model_validate(dict(zip(_RK, rv, strict=True)))
-    tp = ToolPolicy(rules=rules)
-    return sf.PolicyBundle(tools=tp, resources=doc.resources, prompts=doc.prompts)
+    tp, r, p = ToolPolicy(rules=rules), doc.resources, doc.prompts
+    hs = {t: rs.schema_sha256 for t, rs in doc.rules.items() if rs.schema_sha256 is not None}
+    return sf.PolicyBundle(tools=tp, resources=r, prompts=p, tool_schema_hashes=hs)
 
 
 def loads_policy_bundle(

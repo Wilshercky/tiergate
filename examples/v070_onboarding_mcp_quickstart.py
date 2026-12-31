@@ -633,7 +633,14 @@ def _run_demo() -> None:
         if init_rc != 0 or init_stdout != "" or "send_email_alert" not in init_stderr:
             raise RuntimeError(f"Offline tiergate init failed: rc={init_rc}, err={init_stderr!r}")
         scaffold_doc = json.loads(scaffold_out.read_text(encoding="utf-8"))
-        if scaffold_doc["rules"]["send_email_alert"] != {"verdict": "deny", "args": {}}:
+        email_rule = scaffold_doc["rules"]["send_email_alert"]
+        email_sha = email_rule.get("schema_sha256")
+        if (
+            email_rule.get("verdict") != "deny"
+            or email_rule.get("args") != {}
+            or not isinstance(email_sha, str)
+            or len(email_sha) != 64
+        ):
             raise RuntimeError("Expected closed-world schema degradation to deny for format=email")
         if scaffold_doc["rules"]["lookup_order"]["args"]["cursor"].get("nullable") is True:
             raise RuntimeError("Optional non-nullable cursor must not become nullable=true")

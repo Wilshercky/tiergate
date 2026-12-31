@@ -10,6 +10,7 @@ import pytest
 
 from tiergate.guard import load_policy_bundle, loads_policy_bundle
 from tiergate.policy_tools import (
+    compute_tool_schema_sha256,
     format_policy_document,
     inspect_live_stdio,
     load_policy_test_suite,
@@ -105,7 +106,11 @@ def test_scaffold_from_tools_json_both_shapes_and_b2_optional_non_nullable(
             "nullable": True,
             "max_length": 50,
         }
-        assert doc["rules"]["ping"] == {"verdict": "deny", "args": {}}
+        assert doc["rules"]["ping"] == {
+            "verdict": "deny",
+            "args": {},
+            "schema_sha256": compute_tool_schema_sha256(None),
+        }
 
         # Always validates cleanly under loads_policy_bundle
         bundle = loads_policy_bundle(format_policy_document(doc, fmt="json"), format="json")
@@ -159,7 +164,11 @@ def test_scaffold_b6_closed_world_allowlist_degrades_fail_closed(
     }
     p = _write_json(tmp_path / "b6.json", payload)
     res = scaffold_policy_from_tools_json(p, default_verdict="require_approval")
-    assert res.document["rules"]["risky_tool"] == {"verdict": "deny", "args": {}}
+    assert res.document["rules"]["risky_tool"] == {
+        "verdict": "deny",
+        "args": {},
+        "schema_sha256": compute_tool_schema_sha256(payload["tools"][0]["inputSchema"]),
+    }
     assert res.document["rules"]["safe_tool"]["verdict"] == "require_approval"
     assert any("risky_tool" in w and keyword in w for w in res.warnings)
     loads_policy_bundle(format_policy_document(res.document, fmt="json"), format="json")
@@ -186,7 +195,11 @@ def test_scaffold_b6_root_unallowlisted_keywords_degrade(
     }
     p = _write_json(tmp_path / "root_b6.json", [{"name": "t1", "inputSchema": schema}])
     res = scaffold_policy_from_tools_json(p, default_verdict="require_approval")
-    assert res.document["rules"]["t1"] == {"verdict": "deny", "args": {}}
+    assert res.document["rules"]["t1"] == {
+        "verdict": "deny",
+        "args": {},
+        "schema_sha256": compute_tool_schema_sha256(schema),
+    }
     assert any("t1" in w for w in res.warnings)
 
 
@@ -229,8 +242,12 @@ def test_scaffold_n8a_dry_run_degrades_reserved_pydantic_attrs_and_invalid_bound
     ]
     p = _write_json(tmp_path / "n8a.json", payload)
     res = scaffold_policy_from_tools_json(p, default_verdict="require_approval")
-    for bad in ("bad_model_dump", "bad_model_validate", "bad_bounds"):
-        assert res.document["rules"][bad] == {"verdict": "deny", "args": {}}
+    for idx, bad in enumerate(("bad_model_dump", "bad_model_validate", "bad_bounds")):
+        assert res.document["rules"][bad] == {
+            "verdict": "deny",
+            "args": {},
+            "schema_sha256": compute_tool_schema_sha256(payload[idx]["inputSchema"]),
+        }
         assert any(bad in w for w in res.warnings)
     assert res.document["rules"]["good_tool"]["verdict"] == "require_approval"
     loads_policy_bundle(format_policy_document(res.document, fmt="json"), format="json")
@@ -285,7 +302,11 @@ def test_scaffold_n8c_per_tool_over_deep_degrades_without_failing_whole_file(
     ]
     p = _write_json(tmp_path / "n8c.json", payload)
     res = scaffold_policy_from_tools_json(p, default_verdict="require_approval")
-    assert res.document["rules"]["too_deep"] == {"verdict": "deny", "args": {}}
+    assert res.document["rules"]["too_deep"] == {
+        "verdict": "deny",
+        "args": {},
+        "schema_sha256": compute_tool_schema_sha256(deep),
+    }
     assert res.document["rules"]["ok_tool"]["verdict"] == "require_approval"
     assert any("too_deep" in w and "depth" in w.lower() for w in res.warnings)
     loads_policy_bundle(format_policy_document(res.document, fmt="json"), format="json")
@@ -576,7 +597,13 @@ def test_n2_nullable_enum_and_outer_type_anyof_degrade_fail_closed(
         ],
     )
     res = scaffold_policy_from_tools_json(p, default_verdict="require_approval")
-    assert res.document["rules"]["t_bad"] == {"verdict": "deny", "args": {}}
+    assert res.document["rules"]["t_bad"] == {
+        "verdict": "deny",
+        "args": {},
+        "schema_sha256": compute_tool_schema_sha256(
+            {"type": "object", "properties": {"x": prop_schema}}
+        ),
+    }
     assert any("t_bad" in w for w in res.warnings)
 
 

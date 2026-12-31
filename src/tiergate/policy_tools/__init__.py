@@ -15,6 +15,7 @@ from .runner import format_test_report_json as format_test_report_json
 from .runner import load_policy_test_suite as load_policy_test_suite
 from .runner import run_policy_tests as run_policy_tests
 from .scaffolder import ScaffoldResult as ScaffoldResult
+from .scaffolder import compute_tool_schema_sha256 as compute_tool_schema_sha256
 from .scaffolder import format_policy_document as format_policy_document
 from .scaffolder import inspect_live_stdio as inspect_live_stdio
 from .scaffolder import load_tools_json as load_tools_json

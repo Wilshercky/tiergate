@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import importlib
 import json
 import math
@@ -17,6 +18,7 @@ from typing import Any, Literal, cast
 from tiergate.guard import loader as gl
 from tiergate.guard.loader import MAX_POLICY_DOC_BYTES, MAX_POLICY_DOC_DEPTH, loads_policy_bundle
 from tiergate.guard.surfaces import bad_name, canonicalize_uri, check_regex, req
+from tiergate.models import JsonValue, canonical_json_dumps
 
 type ScaffoldVerdict = Literal["deny", "require_approval"]
 type PolicyFormat = Literal["json", "yaml"]
@@ -278,6 +280,37 @@ def _map_tool_rule(
         return {"verdict": "deny", "args": {}}, f"Tool {name!r} degraded to deny: {exc}"
 
 
+_MAX_SCHEMA_HASH_DEPTH = 256
+
+
+def _norm_json(v: object, depth: int = 0) -> JsonValue:
+    req(depth <= _MAX_SCHEMA_HASH_DEPTH, "Tool schema JSON exceeds max hash depth")
+    if v is None or type(v) in (bool, int, str):
+        return cast(JsonValue, v)
+    if type(v) is float:
+        req(math.isfinite(v), f"Non-finite float in schema: {v!r}")
+        return v
+    if isinstance(v, Mapping):
+        out: dict[str, JsonValue] = {}
+        for k, item in cast(Mapping[object, object], v).items():
+            req(type(k) is str, f"Schema object keys must be str, got {type(k).__name__}")
+            out[cast(str, k)] = _norm_json(item, depth + 1)
+        return out
+    if isinstance(v, (list, tuple)):
+        return [_norm_json(x, depth + 1) for x in cast(list[object] | tuple[object, ...], v)]
+    raise ValueError(f"Non-JSON-serializable value in tool schema: {type(v).__name__}")
+
+
+def compute_tool_schema_sha256(raw_schema: object) -> str:
+    """Return canonical lowercase SHA-256 hex digest of a tool's raw inputSchema."""
+    try:
+        payload: dict[str, JsonValue] = {"input_schema": _norm_json(raw_schema)}
+        encoded = canonical_json_dumps(payload).encode("utf-8")
+    except (TypeError, RecursionError) as exc:
+        raise ValueError(f"Tool schema is not JSON-serializable: {exc}") from exc
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def scaffold_policy_from_descriptors(
     descriptors: Sequence[Mapping[str, object]],
     *,
@@ -286,15 +319,24 @@ def scaffold_policy_from_descriptors(
     include_prompts: bool = False,
     resource_uris: Sequence[str] = (),
     prompt_names: Sequence[str] = (),
+    include_schema_hashes: bool = True,
 ) -> ScaffoldResult:
     """Scaffold a validated schema_version: 1 Policy Document from tool descriptors."""
     req(default_verdict in ("deny", "require_approval"), "Invalid default_verdict")
     req(bool(descriptors), "Tool descriptor list must be non-empty")
     adv, warnings, rules = _validate_descriptors(descriptors), list[str](), dict[str, Any]()
     for name in sorted(adv):
-        rules[name], warn = _map_tool_rule(name, adv[name], default_verdict)
+        rule, warn = _map_tool_rule(name, adv[name], default_verdict)
         if warn is not None:
             warnings.append(warn)
+        if include_schema_hashes:
+            try:
+                rule["schema_sha256"] = compute_tool_schema_sha256(adv[name])
+            except ValueError as exc:
+                rules[name] = {"verdict": "deny", "args": {}}
+                warnings.append(f"Tool {name!r} degraded to deny (schema_sha256 omitted): {exc}")
+                continue
+        rules[name] = rule
     doc: dict[str, Any] = {"schema_version": 1, "rules": rules}
     if include_resources:
         sch, du = {"file", "https"}, set[str]()
@@ -327,11 +369,16 @@ def scaffold_policy_from_tools_json(
     default_verdict: ScaffoldVerdict = "deny",
     include_resources: bool = False,
     include_prompts: bool = False,
+    include_schema_hashes: bool = True,
 ) -> ScaffoldResult:
     """Read an offline tools JSON file (tools/list object or raw array) and scaffold a policy."""
     ir, ip = include_resources, include_prompts
     rt, u, p = load_tools_json(path, include_resources=ir, include_prompts=ip)
-    kw: dict[str, Any] = {"default_verdict": default_verdict, "include_resources": ir}
+    kw: dict[str, Any] = {
+        "default_verdict": default_verdict,
+        "include_resources": ir,
+        "include_schema_hashes": include_schema_hashes,
+    }
     return scaffold_policy_from_descriptors(
         rt, **kw, include_prompts=ip, resource_uris=u, prompt_names=p
     )

@@ -982,9 +982,19 @@ def test_cli_init_from_tools_json_stdout_output_force_yaml_and_live_placeholder(
     parsed = json.loads(out.out)
     assert parsed["rules"]["search"]["verdict"] == "require_approval"
     assert parsed["rules"]["search"]["args"]["limit"] == {"type": "int", "required": False}
-    assert parsed["rules"]["risky"] == {"verdict": "deny", "args": {}}
+    risky_rule = parsed["rules"]["risky"]
+    assert risky_rule["verdict"] == "deny"
+    assert risky_rule["args"] == {}
+    assert len(risky_rule["schema_sha256"]) == 64
     assert "resources" in parsed
     assert "prompts" in parsed
+
+    # --no-schema-hashes omits per-tool schema_sha256 digests
+    rc_nh = main(["init", "--from-tools-json", str(tools_path), "--no-schema-hashes"])
+    assert rc_nh == 0
+    parsed_nh = json.loads(capsys.readouterr().out)
+    assert parsed_nh["rules"]["risky"] == {"verdict": "deny", "args": {}}
+    assert "schema_sha256" not in parsed_nh["rules"]["search"]
 
     # Output file written and validates cleanly; refuses overwrite without --force
     out_file = tmp_path / "policy.yaml"

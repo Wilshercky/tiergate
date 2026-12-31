@@ -26,11 +26,11 @@ MODULE_LOC_LIMITS: Mapping[str, int] = MappingProxyType(
         "policies": 600,
         "audit": 500,
         "adapters/adk": 2530,
-        "guard": 960,
+        "guard": 980,
         "adapters/mcp": 680,
-        "cli": 660,
+        "cli": 680,
         "proxy": 740,
-        "policy_tools": 700,
+        "policy_tools": 760,
         "mcp_ext": 950,
     }
 )
