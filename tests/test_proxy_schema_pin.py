@@ -862,7 +862,7 @@ def test_n1_stalled_list_tools_does_not_wedge_concurrent_pinned_call(
 
     async def _sc(server: Any, st: dict[str, Any]) -> None:
         t1 = asyncio.create_task(_call(server, 2, "manage_item", {"action": "read"}))
-        await started.wait()
+        await asyncio.wait_for(started.wait(), timeout=2.0)
         r2 = await asyncio.wait_for(
             _call(server, 2, "manage_item", {"action": "read"}), timeout=1.0
         )
