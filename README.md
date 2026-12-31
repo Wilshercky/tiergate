@@ -1,6 +1,6 @@
 # tiergate
 
-Clean-room multi-`Stage` LLM routing, fail-closed `Policy Gate`, declarative `Policy Document` loader, standalone `Tool Guard`, zero-code `Policy CLI` (`init`, `validate`, `simulate`, `test`, `mcp-proxy`), local `Stdio MCP Proxy`, opt-in handshake-era and `2026-07-28` SEP-2322 `Continuation Elicitation`, opt-in MCP Resources and Prompts policies, opt-in client-boundary `Response Quarantine`, in-process `TiergateMcpGate`, user-defined `Tool Policy`, `Context Guard`, unified `Audit Event` sinks, HITL confirmation TTL & redacted read-back, opt-in ADK model-tier routing, deterministic sequential `Task Graph`, and offline `Meta-Harness` evaluation workbench (`v0.7.0`) for proving measurable reliability, safety, latency, and cost improvements across model `Tier` slots.
+Clean-room multi-`Stage` LLM routing, fail-closed `Policy Gate`, declarative `Policy Document` loader, standalone `Tool Guard`, zero-code `Policy CLI` (`init`, `validate`, `simulate`, `test`, `coverage`, `mcp-proxy`), local `Stdio MCP Proxy`, opt-in handshake-era and `2026-07-28` SEP-2322 `Continuation Elicitation`, opt-in MCP Resources and Prompts policies, opt-in client-boundary `Response Quarantine`, in-process `TiergateMcpGate`, user-defined `Tool Policy`, `Context Guard`, unified `Audit Event` sinks, HITL confirmation TTL & redacted read-back, opt-in ADK model-tier routing, deterministic sequential `Task Graph`, and offline `Meta-Harness` evaluation workbench (`v0.7.0`) for proving measurable reliability, safety, latency, and cost improvements across model `Tier` slots.
 
 ![tiergate Billing Ops Policy Gate, HITL, and quarantine demo](https://raw.githubusercontent.com/Wilshercky/tiergate/main/docs/assets/tiergate-hero-demo.svg)
 
@@ -121,11 +121,14 @@ tiergate validate --policy examples/v070_policy.json --json
 # 3. Run Declarative Policy Test cases across tool, resource, and prompt surfaces (exits 0/1/2)
 tiergate test --policy examples/v070_policy.json --cases examples/v070_policy_tests.json --json
 
-# 4. Simulate one tool call and inspect separated readback + call_sha256 (exits 0/3/4)
+# 4. Audit policy coverage and schema drift offline (or live via -- <cmd> [args...] with tiergate[mcp])
+tiergate coverage --policy ./policy.json --from-tools-json examples/v070_tools_export.json --strict --json
+
+# 5. Simulate one tool call and inspect separated readback + call_sha256 (exits 0/3/4)
 tiergate simulate --policy examples/mcp_proxy_policy.json --tool issue_refund \
   --args '{"order_id":"ORD-1042","amount_usd":250.0,"reason":"Customer requested refund"}' --json
 
-# 5. Wrap any local stdio MCP server with fail-closed policy, opt-in Elicitation, Response Quarantine, and 0o600 JSONL audit
+# 6. Wrap any local stdio MCP server with fail-closed policy, opt-in Elicitation, Response Quarantine, and 0o600 JSONL audit
 # Note: examples/v070_policy.json and examples/mcp_proxy_policy.json declare quickstart demo tools.
 # Because tiergate fails closed, wrapping any other upstream MCP server requires declaring that
 # server's actual tool names (and optional resources/prompts) in your policy file.
@@ -255,7 +258,7 @@ Key runtime guarantees of `TiergateAdkPlugin`:
 
 ## Architecture (`v0.7.0`)
 
-`tiergate` keeps routing, fail-closed `Policy Gate` enforcement, and deterministic grading in a dependency-light standalone core (`src/tiergate/*.py`, 2,501 LOC) alongside focused zero-ADK packages: `Context Guard` (`src/tiergate/context/`, 585 LOC), sequential `Task Graph` (`src/tiergate/graph/`, 597 LOC), bounded offline `Meta-Harness` (`src/tiergate/meta/`, 686 LOC), standalone `Tool Policy` (`src/tiergate/policies/`, 590 LOC), standalone zero-OTel `Audit Event` (`src/tiergate/audit/`, 492 LOC), declarative `Policy Document` + shared `guard/surfaces.py` + standalone `Tool Guard` (`src/tiergate/guard/`, 960 LOC), `Policy Scaffolder` + `Declarative Policy Test` (`src/tiergate/policy_tools/`, 695 LOC), and stdlib `Policy CLI` (`src/tiergate/cli/`, 654 LOC), all behind a narrow `ProviderClient` protocol (`ADR-0001` through `ADR-0009`). Concrete model IDs are supplied via `TierModelMap` (`fast`, `balanced`, `frontier`) rather than hardcoded in `Stage` logic. Optional framework integrations stay strictly isolated under `src/tiergate/adapters/adk/` (`2,525` LOC under `[adk]`), `src/tiergate/adapters/mcp/` (`678` LOC under `[mcp]`, including opt-in client-boundary `Response Quarantine` and handshake-era MCP Elicitation), `src/tiergate/proxy/` (`725` LOC under `[mcp]`, `Stdio MCP Proxy`), and `src/tiergate/mcp_ext/` (`892` LOC under `[mcp]`, opt-in MCP Resources & Prompts and `2026-07-28` `Continuation Elicitation`) with zero `google-adk`, zero `mcp`, and zero `opentelemetry` entries in core `uv.lock`.
+`tiergate` keeps routing, fail-closed `Policy Gate` enforcement, and deterministic grading in a dependency-light standalone core (`src/tiergate/*.py`, 2,501 LOC) alongside focused zero-ADK packages: `Context Guard` (`src/tiergate/context/`, 585 LOC), sequential `Task Graph` (`src/tiergate/graph/`, 597 LOC), bounded offline `Meta-Harness` (`src/tiergate/meta/`, 686 LOC), standalone `Tool Policy` (`src/tiergate/policies/`, 590 LOC), standalone zero-OTel `Audit Event` (`src/tiergate/audit/`, 492 LOC), declarative `Policy Document` + shared `guard/surfaces.py` + standalone `Tool Guard` (`src/tiergate/guard/`, 960 LOC), `Policy Scaffolder` + `Declarative Policy Test` + coverage analyzer (`src/tiergate/policy_tools/`, 699 LOC), and stdlib `Policy CLI` (`src/tiergate/cli/`, 656 LOC), all behind a narrow `ProviderClient` protocol (`ADR-0001` through `ADR-0009`). Concrete model IDs are supplied via `TierModelMap` (`fast`, `balanced`, `frontier`) rather than hardcoded in `Stage` logic. Optional framework integrations stay strictly isolated under `src/tiergate/adapters/adk/` (`2,525` LOC under `[adk]`), `src/tiergate/adapters/mcp/` (`678` LOC under `[mcp]`, including opt-in client-boundary `Response Quarantine` and handshake-era MCP Elicitation), `src/tiergate/proxy/` (`725` LOC under `[mcp]`, `Stdio MCP Proxy`), and `src/tiergate/mcp_ext/` (`892` LOC under `[mcp]`, opt-in MCP Resources & Prompts and `2026-07-28` `Continuation Elicitation`) with zero `google-adk`, zero `mcp`, and zero `opentelemetry` entries in core `uv.lock`.
 
 ```mermaid
 flowchart LR
@@ -309,9 +312,9 @@ Measured by `scripts/check_harness.py` (non-empty, non-comment code lines):
 | `guard` | `src/tiergate/guard/` | 960 | 960 |
 | `adapters/adk` | `src/tiergate/adapters/adk/` + `adapters/__init__.py` | 2,525 | 2,530 |
 | `adapters/mcp` | `src/tiergate/adapters/mcp/` | 678 | 680 |
-| `cli` | `src/tiergate/cli/` | 654 | 660 |
+| `cli` | `src/tiergate/cli/` | 656 | 660 |
 | `proxy` | `src/tiergate/proxy/` | 725 | 740 |
-| `policy_tools` | `src/tiergate/policy_tools/` | 695 | 700 |
+| `policy_tools` | `src/tiergate/policy_tools/` | 699 | 700 |
 | `mcp_ext` | `src/tiergate/mcp_ext/` | 892 | 950 |
 
 ## Domain Vocabulary & Project Docs
