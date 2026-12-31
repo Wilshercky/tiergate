@@ -22,7 +22,7 @@ from tiergate import __version__ as _TIERGATE_VERSION
 from tiergate.adapters.mcp import TiergateMcpGate, build_mcp_elicitation_handler
 from tiergate.audit import AuditEvent, AuditSink, JsonlAuditSink
 from tiergate.guard import PolicyBundle
-from tiergate.mcp_ext import ContinuationElicitationHandler, SurfaceProxyAdapter
+from tiergate.mcp_ext import ContinuationElicitationHandler, SchemaPinGuard, SurfaceProxyAdapter
 from tiergate.policies import ToolPolicy
 
 MCP_INSTALL_ERROR = (
@@ -494,16 +494,18 @@ def _build_downstream_server(
     err_stream: TextIO,
     surface_adapter: SurfaceProxyAdapter | None = None,
     continuation: ContinuationElicitationHandler | None = None,
+    pin_guard: SchemaPinGuard | None = None,
 ) -> Any:
     """Construct downstream MCP Server compatible with both mcp 1.x and 2.x."""
 
     async def _handle_list_tools(cursor: str | None) -> Any:
         try:
-            return await (
+            res = await (
                 gated_upstream.list_tools(cursor=cursor)
                 if cursor is not None
                 else gated_upstream.list_tools()
             )
+            return pin_guard.filter_list_result(res) if pin_guard is not None else res
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -524,12 +526,12 @@ def _build_downstream_server(
             return await _handle_list_tools(getattr(params, "cursor", None))
 
         async def _on_call_tool(ctx: Any, params: Any) -> Any:
-            sess = getattr(ctx, "session", None)
+            name, sess = getattr(params, "name", None), getattr(ctx, "session", None)
+            if pin_guard and (blk := await pin_guard.verify_before_call(name)) is not None:
+                return blk
             if continuation is not None and continuation.is_modern_session(sess):
                 return await continuation.handle_call_tool(sess, params, gated_upstream)
-            return await _handle_call_tool(
-                getattr(params, "name", None), getattr(params, "arguments", None), sess
-            )
+            return await _handle_call_tool(name, getattr(params, "arguments", None), sess)
 
         extra = surface_adapter.build_v2_handlers() if surface_adapter is not None else {}
         return sdk.Server(
@@ -548,13 +550,14 @@ def _build_downstream_server(
 
     async def _req_call_tool(req: Any) -> Any:
         p = getattr(req, "params", None)
+        name = getattr(p, "name", None)
+        if pin_guard and (blk := await pin_guard.verify_before_call(name)) is not None:
+            return sdk.ServerResult(blk) if sdk.ServerResult is not None else blk
         try:
             session = server.request_context.session
         except (AttributeError, LookupError):
             session = None
-        res = await _handle_call_tool(
-            getattr(p, "name", None), getattr(p, "arguments", None), session
-        )
+        res = await _handle_call_tool(name, getattr(p, "arguments", None), session)
         return sdk.ServerResult(res) if sdk.ServerResult is not None else res
 
     server.request_handlers[sdk.ListToolsRequest] = _req_list_tools
@@ -760,8 +763,13 @@ async def run_stdio_proxy(
                     )
                     if config.enable_elicitation:
                         cont = ContinuationElicitationHandler(gate, up_sess, sdk, ttl_seconds=ttl)
+                    pin = (
+                        SchemaPinGuard.from_bundle(bundle, gate, up_sess, sdk, err_stream)
+                        if bool(getattr(config, "enforce_schema_hashes", True))
+                        else None
+                    )
                     srv = _build_downstream_server(
-                        sdk, gated, downstream_session_var, err_stream, surf, cont
+                        sdk, gated, downstream_session_var, err_stream, surf, cont, pin
                     )
                     events = (stop_event, upstream_died, eof_event)
                     exit_code = await _run_downstream(
