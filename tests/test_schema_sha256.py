@@ -164,6 +164,22 @@ def test_compute_tool_schema_sha256_canonical_none_vs_empty_and_rejects_bad_valu
             compute_tool_schema_sha256(bad)
 
 
+def _nest_schema(kind: str, depth: int) -> object:
+    val: object = 1
+    for _ in range(depth):
+        val = {"a": val} if kind == "dict" else [val]
+    return val
+
+
+@pytest.mark.parametrize("kind", ["dict", "list"])
+def test_compute_tool_schema_sha256_pins_exact_depth_256_boundary(kind: str) -> None:
+    digest = compute_tool_schema_sha256(_nest_schema(kind, 256))
+    assert _SHA_RE.fullmatch(digest) is not None
+    assert digest == compute_tool_schema_sha256(_nest_schema(kind, 256))
+    with pytest.raises(ValueError, match="max hash depth"):
+        compute_tool_schema_sha256(_nest_schema(kind, 257))
+
+
 def test_init_emits_schema_sha256_by_default_including_degraded_and_omits_with_flag(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
