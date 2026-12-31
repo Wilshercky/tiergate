@@ -61,6 +61,7 @@ class McpProxyConfig:
     max_response_chars: int = _DEFAULT_MAX_RESPONSE_CHARS
     allow_binary_responses: bool = False
     scenario_id: str = _DEFAULT_SCENARIO_ID
+    enforce_schema_hashes: bool = True
 
 
 class CliUsageError(ValueError):
@@ -297,6 +298,7 @@ def _build_mcp_proxy_config(
         max_response_chars=max_chars,
         allow_binary_responses=bool(args.allow_binary_responses),
         scenario_id=scenario_id,
+        enforce_schema_hashes=bool(args.enforce_schema_hashes),
     )
 
 
@@ -601,6 +603,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_px.add_argument("--max-response-chars", type=int, default=None, help="Pre-wrap char budget.")
     p_px.add_argument("--allow-binary-responses", action="store_true")
     p_px.add_argument("--scenario-id", default=None, help="Audit scenario id (default: mcp-proxy).")
+    p_px.add_argument(
+        "--no-enforce-schema-hashes", dest="enforce_schema_hashes", action="store_false"
+    )
 
     p_init = sub.add_parser(
         "init", help="Scaffold a fail-closed Policy Document.", allow_abbrev=False

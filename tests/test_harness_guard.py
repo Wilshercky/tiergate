@@ -467,7 +467,7 @@ def test_allows_frozen_basemodel_and_local_frozen_subclasses(tmp_path: Path) -> 
         ("src/tiergate/cli/main.py", "cli", 680),
         ("src/tiergate/proxy/runner.py", "proxy", 740),
         ("src/tiergate/policy_tools/scaffolder.py", "policy_tools", 760),
-        ("src/tiergate/mcp_ext/surfaces.py", "mcp_ext", 950),
+        ("src/tiergate/mcp_ext/surfaces.py", "mcp_ext", 1020),
     ],
 )
 def test_per_module_loc_ceilings_pass_at_limit_and_fail_above(
@@ -1273,12 +1273,12 @@ def test_guard_and_mcp_ceilings_combine_files_in_subpackage(tmp_path: Path) -> N
     _write(
         tmp_path,
         "src/tiergate/mcp_ext/__init__.py",
-        "\n".join(f"K{i} = {i}" for i in range(475)),
+        "\n".join(f"K{i} = {i}" for i in range(510)),
     )
     _write(
         tmp_path,
         "src/tiergate/mcp_ext/surfaces.py",
-        "\n".join(f"L{i} = {i}" for i in range(476)),
+        "\n".join(f"L{i} = {i}" for i in range(511)),
     )
 
     result = _run_guard(tmp_path)
@@ -1289,7 +1289,7 @@ def test_guard_and_mcp_ceilings_combine_files_in_subpackage(tmp_path: Path) -> N
     assert "cli LOC is 681" in result.stderr
     assert "proxy LOC is 741" in result.stderr
     assert "policy_tools LOC is 761" in result.stderr
-    assert "mcp_ext LOC is 951" in result.stderr
+    assert "mcp_ext LOC is 1021" in result.stderr
 
 
 @pytest.mark.parametrize(

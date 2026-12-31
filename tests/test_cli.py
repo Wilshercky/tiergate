@@ -1206,3 +1206,33 @@ def test_cli_init_and_test_closed_pipe_returns_exit_2(
 
     monkeypatch.setattr(sys, "stdout", _BrokenStream())
     assert main(["init", "--from-tools-json", str(tools_path)]) == 2
+
+
+def test_mcp_proxy_enforce_schema_hashes_default_opt_out_and_no_abbrev(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tiergate.cli import (
+        _build_mcp_proxy_config,  # pyright: ignore[reportPrivateUsage]
+        _split_mcp_proxy_argv,  # pyright: ignore[reportPrivateUsage]
+        build_parser,
+    )
+
+    policy_path = _write_policy(tmp_path, _SAMPLE_POLICY)
+    parser = build_parser()
+
+    f1, s1, u1 = _split_mcp_proxy_argv(
+        ["mcp-proxy", "--policy", str(policy_path), "--", "uvx", "s"]
+    )
+    cfg_default = _build_mcp_proxy_config(parser.parse_args(f1), has_sep=s1, upstream_argv=u1)
+    assert cfg_default.enforce_schema_hashes is True
+
+    f2, s2, u2 = _split_mcp_proxy_argv(
+        ["mcp-proxy", "--policy", str(policy_path), "--no-enforce-schema-hashes", "--", "uvx", "s"]
+    )
+    cfg_off = _build_mcp_proxy_config(parser.parse_args(f2), has_sep=s2, upstream_argv=u2)
+    assert cfg_off.enforce_schema_hashes is False
+
+    rc = main(["mcp-proxy", "--policy", str(policy_path), "--no-enforce", "--", "uvx", "s"])
+    out = capsys.readouterr()
+    assert rc == 2
+    assert out.out == ""

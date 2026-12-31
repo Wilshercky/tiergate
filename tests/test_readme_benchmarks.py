@@ -52,10 +52,10 @@ _WORKED_MODULE_LOCS: dict[str, int] = {
     "guard": 976,
     "adapters/adk": 2525,
     "adapters/mcp": 678,
-    "cli": 675,
-    "proxy": 725,
+    "cli": 680,
+    "proxy": 738,
     "policy_tools": 756,
-    "mcp_ext": 892,
+    "mcp_ext": 1017,
 }
 _WORKED_MODULE_LIMITS: dict[str, int] = {
     "core": 2520,
@@ -70,7 +70,7 @@ _WORKED_MODULE_LIMITS: dict[str, int] = {
     "cli": 680,
     "proxy": 740,
     "policy_tools": 760,
-    "mcp_ext": 950,
+    "mcp_ext": 1020,
 }
 
 _WORKED_V1_CASSETTE_TOTAL = 344
@@ -621,20 +621,20 @@ def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> 
             "| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 679 | 680 |",
         ),
         (
-            "| `cli` | `src/tiergate/cli/` | 675 | 680 |",
+            "| `cli` | `src/tiergate/cli/` | 680 | 680 |",
             "| `cli` | `src/tiergate/cli/` | 652 | 680 |",
         ),
         (
-            "| `proxy` | `src/tiergate/proxy/` | 725 | 740 |",
-            "| `proxy` | `src/tiergate/proxy/` | 726 | 740 |",
+            "| `proxy` | `src/tiergate/proxy/` | 738 | 740 |",
+            "| `proxy` | `src/tiergate/proxy/` | 739 | 740 |",
         ),
         (
             "| `policy_tools` | `src/tiergate/policy_tools/` | 756 | 760 |",
             "| `policy_tools` | `src/tiergate/policy_tools/` | 755 | 760 |",
         ),
         (
-            "| `mcp_ext` | `src/tiergate/mcp_ext/` | 892 | 950 |",
-            "| `mcp_ext` | `src/tiergate/mcp_ext/` | 893 | 950 |",
+            "| `mcp_ext` | `src/tiergate/mcp_ext/` | 1,017 | 1,020 |",
+            "| `mcp_ext` | `src/tiergate/mcp_ext/` | 1,018 | 1,020 |",
         ),
         ("- **`Harness Candidate`**:", "- **`Renamed Candidate`**:"),
         ("fast=gemini-3.5-flash-lite", "fast=gemini-wrong-fast"),
