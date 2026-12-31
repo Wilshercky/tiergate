@@ -14,12 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, cast
 
-from tiergate.guard.loader import (
-    MAX_POLICY_DOC_BYTES,
-    MAX_POLICY_DOC_DEPTH,
-    _load_yaml_module,  # pyright: ignore[reportPrivateUsage]
-    loads_policy_bundle,
-)
+from tiergate.guard import loader as gl
+from tiergate.guard.loader import MAX_POLICY_DOC_BYTES, MAX_POLICY_DOC_DEPTH, loads_policy_bundle
 from tiergate.guard.surfaces import bad_name, canonicalize_uri, check_regex, req
 
 type ScaffoldVerdict = Literal["deny", "require_approval"]
@@ -36,12 +32,7 @@ _SCALAR_MAP = {"string": "str", "integer": "int", "number": "float", "boolean": 
 _STR_KEYS = frozenset(("minLength", "maxLength", "pattern"))
 _NUM_KEYS = frozenset(("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"))
 _LIST_KEYS = frozenset(("items", "minItems", "maxItems"))
-_NUM_MAP = (
-    ("minimum", "ge"),
-    ("maximum", "le"),
-    ("exclusiveMinimum", "gt"),
-    ("exclusiveMaximum", "lt"),
-)
+_NM = (("minimum", "ge"), ("maximum", "le"), ("exclusiveMinimum", "gt"), ("exclusiveMaximum", "lt"))
 _PY_SCALAR: dict[type[Any], str] = {str: "str", int: "int", float: "float", bool: "bool"}
 _LIVE_TO, _TEARDOWN_TO, _MAX_PAGES, _METHOD_NOT_FOUND = 15.0, 4.8, 50, -32601
 
@@ -61,32 +52,73 @@ class ScaffoldResult:
 def _exceeds_depth(obj: object, limit: int = MAX_POLICY_DOC_DEPTH, depth: int = 0) -> bool:
     if not isinstance(obj, (dict, list, tuple)):
         return False
-    if depth >= limit:
-        return True
-    vals = cast(dict[object, object], obj).values() if isinstance(obj, dict) else cast(Any, obj)
-    return any(_exceeds_depth(v, limit, depth + 1) for v in vals)
+    vs = cast(dict[object, object], obj).values() if isinstance(obj, dict) else cast(Any, obj)
+    return depth >= limit or any(_exceeds_depth(v, limit, depth + 1) for v in vs)
 
 
-def _parse_tools_json(raw: bytes, source: str) -> object:
-    req(len(raw) <= MAX_POLICY_DOC_BYTES, f"{source} exceeds 256 KiB ({MAX_POLICY_DOC_BYTES} B)")
+def _validate_descriptors(descriptors: Sequence[Mapping[str, object]]) -> dict[str, object]:
+    out: dict[str, object] = {}
+    for i, e in enumerate(descriptors):
+        req(isinstance(cast(object, e), Mapping), f"Tool descriptor #{i} must be an object")
+        rn = e.get("name")
+        req(type(rn) is str and rn != "<lambda>" and not bad_name(rn), f"Invalid tool name: {rn!r}")
+        req((name := cast(str, rn)) not in out, f"Duplicate tool name {name!r}")
+        out[name] = e["inputSchema"] if "inputSchema" in e else e.get("input_schema")
+    return out
+
+
+def _surf_list(raw: object, key: str, field: str) -> list[str]:
+    if raw is None:
+        return []
+    req(type(raw) is list, f"Expected '{key}' list in JSON object")
+    out: list[str] = []
+    for it in cast(list[object], raw):
+        v = (
+            it
+            if type(it) is str
+            else (cast(dict[str, object], it).get(field) if type(it) is dict else None)
+        )
+        req(type(v) is str, f"Invalid entry in '{key}' list")
+        out.append(cast(str, v))
+    return out
+
+
+def load_tools_json(
+    path: Path | str, *, include_resources: bool = True, include_prompts: bool = True
+) -> tuple[list[dict[str, object]], list[str], list[str]]:
+    """Read an offline tools JSON file (tools/list object or raw array) and optional surfaces."""
+    src = f"--from-tools-json {path}"
+    with Path(path).open("rb") as fh:
+        raw = fh.read(MAX_POLICY_DOC_BYTES + 1)
+    req(len(raw) <= MAX_POLICY_DOC_BYTES, f"{src} exceeds 256 KiB ({MAX_POLICY_DOC_BYTES} B)")
     try:
         text = raw.decode("utf-8")
     except UnicodeError as exc:
-        raise ValueError(f"Invalid UTF-8 in {source}: {exc}") from exc
+        raise ValueError(f"Invalid UTF-8 in {src}: {exc}") from exc
 
-    def _no_dupes(pairs: list[tuple[str, object]]) -> dict[str, object]:
-        req(len(out := dict(pairs)) == len(pairs), f"Duplicate JSON key in {source}")
-        return out
+    def _nd(ps: list[tuple[str, object]]) -> dict[str, object]:
+        req(len(o := dict(ps)) == len(ps), f"Duplicate JSON key in {src}")
+        return o
 
-    def _bad_const(tok: str) -> object:
-        raise ValueError(f"Non-finite JSON constant in {source}: {tok}")
+    def _bc(tok: str) -> object:
+        raise ValueError(f"Non-finite JSON constant in {src}: {tok}")
 
     try:
-        return cast(
-            object, json.loads(text, object_pairs_hook=_no_dupes, parse_constant=_bad_const)
-        )
+        parsed = cast(object, json.loads(text, object_pairs_hook=_nd, parse_constant=_bc))
     except (json.JSONDecodeError, RecursionError) as exc:
-        raise ValueError(f"Invalid JSON in {source}: {exc}") from exc
+        raise ValueError(f"Invalid JSON in {src}: {exc}") from exc
+    if type(parsed) is dict:
+        pm = cast(dict[str, object], parsed)
+        req("tools" in pm and type(pm["tools"]) is list, "Expected 'tools' list in JSON object")
+        rt = cast(list[object], pm["tools"])
+        us = _surf_list(pm.get("resources"), "resources", "uri") if include_resources else []
+        ps = _surf_list(pm.get("prompts"), "prompts", "name") if include_prompts else []
+    elif type(parsed) is list:
+        rt, us, ps = cast(list[object], parsed), [], []
+    else:
+        raise ValueError("Expected JSON array or {'tools': [...]} object")
+    req(all(type(i) is dict for i in rt), "Each tool descriptor must be a JSON object")
+    return cast(list[dict[str, object]], rt), us, ps
 
 
 def _is_null_arm(arm: object) -> bool:
@@ -120,37 +152,18 @@ def _unwrap_anyof(schema: dict[str, object]) -> tuple[dict[str, object], bool, b
     return merged, True, ("enum" in arm)
 
 
-def _extract_jtype(raw_type: object, nullable: bool) -> tuple[str | None, bool]:
-    if raw_type is None:
-        return None, nullable
-    if type(raw_type) is str:
-        req(
-            raw_type in _SCALAR_MAP or raw_type == "array",
-            f"unsupported type {raw_type!r}",
-            _Degrade,
-        )
-        return raw_type, nullable
-    req(type(raw_type) is list and not nullable, "unsupported 'type'", _Degrade)
-    ts = cast(list[object], raw_type)
+def _extract_jtype(rt: object, nul: bool) -> tuple[str | None, bool]:
+    if rt is None or type(rt) is str:
+        req(rt is None or rt in _SCALAR_MAP or rt == "array", f"unsupported type {rt!r}", _Degrade)
+        return (None if rt is None else str(rt)), nul
+    req(type(rt) is list and not nul, "unsupported 'type'", _Degrade)
+    ts = cast(list[object], rt)
     req(len(ts) == 2 and all(type(x) is str for x in ts), "unsupported 'type' union", _Degrade)
     sts = cast(list[str], ts)
     req("null" in sts and len(set(sts)) == 2, "unsupported 'type' union", _Degrade)
-    non_null = next(x for x in sts if x != "null")
-    req(non_null in _SCALAR_MAP or non_null == "array", f"unsupported type {non_null!r}", _Degrade)
-    return non_null, True
-
-
-def _check_num(val: object, jtype: str, kw: str) -> int | float:
-    req(type(val) in (int, float), f"invalid numeric bound {kw!r}", _Degrade)
-    req(jtype != "integer" or type(val) is int, f"non-integer bound {kw!r}", _Degrade)
-    num = cast(int | float, val)
-    req(type(num) is not float or math.isfinite(num), f"non-finite bound {kw!r}", _Degrade)
-    return num
-
-
-def _check_nonneg(val: object, kw: str) -> int:
-    req(type(val) is int and val >= 0, f"invalid non-negative integer for {kw!r}", _Degrade)
-    return cast(int, val)
+    nn = next(x for x in sts if x != "null")
+    req(nn in _SCALAR_MAP or nn == "array", f"unsupported type {nn!r}", _Degrade)
+    return nn, True
 
 
 def _map_enum(raw_enum: object, jtype: str | None) -> tuple[str, list[object]]:
@@ -198,33 +211,34 @@ def _map_property(raw_prop: object, *, is_required: bool) -> dict[str, Any]:
     else:
         raise _Degrade("property missing 'type' or 'enum'")
 
-    eff: str = spec["type"]
-    present = set(merged)
-    if present & _STR_KEYS:
-        req(eff == "str", "string constraints on non-string property", _Degrade)
-        if "minLength" in merged:
-            spec["min_length"] = _check_nonneg(merged["minLength"], "minLength")
-        if "maxLength" in merged:
-            spec["max_length"] = _check_nonneg(merged["maxLength"], "maxLength")
-        if "pattern" in merged:
-            pat = merged["pattern"]
-            req(type(pat) is str, "non-string 'pattern'", _Degrade)
+    eff, present = str(spec["type"]), set(merged)
+    if present & (_STR_KEYS | _LIST_KEYS):
+        is_s = bool(present & _STR_KEYS)
+        ok_m = not (is_s and (present & _LIST_KEYS)) and eff == ("str" if is_s else "list")
+        req(ok_m, "type constraint mismatch", _Degrade)
+        ks = (
+            (("minLength", "min_length"), ("maxLength", "max_length"))
+            if is_s
+            else (("minItems", "min_items"), ("maxItems", "max_items"))
+        )
+        for jk, tk in ks:
+            if jk in merged:
+                req(type(v := merged[jk]) is int and v >= 0, f"bad {jk!r}", _Degrade)
+                spec[tk] = v
+        if is_s and "pattern" in merged:
+            req(type(pat := merged["pattern"]) is str, "non-string 'pattern'", _Degrade)
             try:
                 spec["pattern"] = check_regex(cast(str, pat), "pattern")
             except ValueError as exc:
                 raise _Degrade(str(exc)) from exc
     if present & _NUM_KEYS:
-        req(eff in ("int", "float"), "numeric constraints on non-numeric property", _Degrade)
-        njt = "integer" if eff == "int" else "number"
-        for jk, tk in _NUM_MAP:
+        req(eff in ("int", "float"), "numeric constraints on non-numeric", _Degrade)
+        for jk, tk in _NM:
             if jk in merged:
-                spec[tk] = _check_num(merged[jk], njt, jk)
-    if present & _LIST_KEYS:
-        req(eff == "list", "array constraints on non-array property", _Degrade)
-        if "minItems" in merged:
-            spec["min_items"] = _check_nonneg(merged["minItems"], "minItems")
-        if "maxItems" in merged:
-            spec["max_items"] = _check_nonneg(merged["maxItems"], "maxItems")
+                v = merged[jk]
+                ok = type(v) in (int, float) and (eff != "int" or type(v) is int)
+                req(ok and (type(v) is not float or math.isfinite(v)), f"bad {jk!r}", _Degrade)
+                spec[tk] = v
     if not is_required:
         spec["required"] = False
     if nullable:
@@ -236,35 +250,30 @@ def _map_property(raw_prop: object, *, is_required: bool) -> dict[str, Any]:
 
 
 def _map_tool_rule(
-    name: str, raw_schema: object, default_verdict: ScaffoldVerdict
+    name: str, raw: object, dv: ScaffoldVerdict
 ) -> tuple[dict[str, Any], str | None]:
-    if _exceeds_depth(raw_schema, MAX_POLICY_DOC_DEPTH):
-        msg = f"Tool {name!r} schema exceeds max depth ({MAX_POLICY_DOC_DEPTH}); degraded to deny"
-        return {"verdict": "deny", "args": {}}, msg
-    schema: object = {"type": "object", "properties": {}} if raw_schema is None else raw_schema
+    if _exceeds_depth(raw, MAX_POLICY_DOC_DEPTH):
+        m = f"Tool {name!r} schema exceeds max depth ({MAX_POLICY_DOC_DEPTH}); degraded to deny"
+        return {"verdict": "deny", "args": {}}, m
+    schema: object = {"type": "object", "properties": {}} if raw is None else raw
     try:
         req(type(schema) is dict, "inputSchema must be a JSON object", _Degrade)
-        smap = cast(dict[str, object], schema)
-        if unknown := sorted(set(smap) - _ROOT_ALLOWED):
-            raise _Degrade(f"unallowlisted keyword {unknown[0]!r}")
-        req("type" not in smap or smap["type"] == "object", "root type must be 'object'", _Degrade)
-        ap_ok = "additionalProperties" not in smap or smap["additionalProperties"] is False
-        req(ap_ok, "additionalProperties must be false or omitted", _Degrade)
-        raw_props = smap.get("properties", {})
-        req(type(raw_props) is dict, "'properties' must be an object", _Degrade)
-        props = cast(dict[str, object], raw_props)
-        raw_req = smap.get("required", [])
-        req(type(raw_req) is list, "'required' must be a list of strings", _Degrade)
-        req_objs = cast(list[object], raw_req)
-        req(all(type(x) is str for x in req_objs), "'required' must be strings", _Degrade)
-        req_list = cast(list[str], req_objs)
-        ok_req = len(set(req_list)) == len(req_list) and all(k in props for k in req_list)
-        req(ok_req, "'required' contains duplicate or undeclared property", _Degrade)
-        req_set = frozenset(req_list)
-        args = {k: _map_property(v, is_required=(k in req_set)) for k, v in props.items()}
-        candidate: dict[str, Any] = {"verdict": default_verdict, "args": args}
-        loads_policy_bundle(json.dumps({"schema_version": 1, "rules": {name: candidate}}))
-        return candidate, None
+        if unk := sorted(set(sm := cast(dict[str, object], schema)) - _ROOT_ALLOWED):
+            raise _Degrade(f"unallowlisted keyword {unk[0]!r}")
+        req("type" not in sm or sm["type"] == "object", "root type must be 'object'", _Degrade)
+        req(sm.get("additionalProperties", False) is False, "bad additionalProperties", _Degrade)
+        req(type(rp := sm.get("properties", {})) is dict, "'properties' must be object", _Degrade)
+        props = cast(dict[str, object], rp)
+        req(type(rr := sm.get("required", [])) is list, "'required' must be list", _Degrade)
+        ro = cast(list[object], rr)
+        req(all(type(x) is str for x in ro), "'required' must be strings", _Degrade)
+        rl = cast(list[str], ro)
+        req(len(set(rl)) == len(rl) and all(k in props for k in rl), "'required' bad", _Degrade)
+        rs = frozenset(rl)
+        args = {k: _map_property(v, is_required=(k in rs)) for k, v in props.items()}
+        cand: dict[str, Any] = {"verdict": dv, "args": args}
+        loads_policy_bundle(json.dumps({"schema_version": 1, "rules": {name: cand}}))
+        return cand, None
     except Exception as exc:
         return {"verdict": "deny", "args": {}}, f"Tool {name!r} degraded to deny: {exc}"
 
@@ -279,54 +288,35 @@ def scaffold_policy_from_descriptors(
     prompt_names: Sequence[str] = (),
 ) -> ScaffoldResult:
     """Scaffold a validated schema_version: 1 Policy Document from tool descriptors."""
-    req(
-        default_verdict in ("deny", "require_approval"),
-        f"Invalid default_verdict: {default_verdict!r}",
-    )
+    req(default_verdict in ("deny", "require_approval"), "Invalid default_verdict")
     req(bool(descriptors), "Tool descriptor list must be non-empty")
-    warnings: list[str] = []
-    rules: dict[str, dict[str, Any]] = {}
-    for idx, entry in enumerate(descriptors):
-        req(isinstance(cast(object, entry), Mapping), f"Tool descriptor #{idx} must be an object")
-        rn = entry.get("name")
-        req(type(rn) is str and rn != "<lambda>" and not bad_name(rn), f"Invalid tool name: {rn!r}")
-        name = cast(str, rn)
-        req(name not in rules, f"Duplicate tool name {name!r}")
-        raw_schema = entry["inputSchema"] if "inputSchema" in entry else entry.get("input_schema")
-        rule, warn = _map_tool_rule(name, raw_schema, default_verdict)
-        rules[name] = rule
+    adv, warnings, rules = _validate_descriptors(descriptors), list[str](), dict[str, Any]()
+    for name in sorted(adv):
+        rules[name], warn = _map_tool_rule(name, adv[name], default_verdict)
         if warn is not None:
             warnings.append(warn)
-
-    doc: dict[str, Any] = {"schema_version": 1, "rules": {k: rules[k] for k in sorted(rules)}}
+    doc: dict[str, Any] = {"schema_version": 1, "rules": rules}
     if include_resources:
-        schemes, deny_uris = {"file", "https"}, set[str]()
-        for raw_uri in resource_uris:
+        sch, du = {"file", "https"}, set[str]()
+        for ru in resource_uris:
             try:
-                canon, scheme = canonicalize_uri(raw_uri, is_prefix=False)
+                c, s = canonicalize_uri(ru, is_prefix=False)
+                sch.add(s)
+                du.add(c)
             except ValueError as exc:
                 warnings.append(f"Skipped non-canonical resource URI: {exc}")
-                continue
-            schemes.add(scheme)
-            deny_uris.add(canon)
-        doc["resources"] = {
-            "allowed_schemes": sorted(schemes),
-            "allow_uris": [],
-            "allow_uri_prefixes": [],
-            "deny_uris": sorted(deny_uris),
-            "deny_uri_prefixes": [],
-            "allow_templates": False,
-            "max_resource_bytes": 262_144,
-        }
+        rv: tuple[Any, ...] = (sorted(sch), [], [], sorted(du), [], False, 262_144)
+        rk1 = ("allowed_schemes", "allow_uris", "allow_uri_prefixes", "deny_uris")
+        rk = (*rk1, "deny_uri_prefixes", "allow_templates", "max_resource_bytes")
+        doc["resources"] = dict(zip(rk, rv, strict=True))
     if include_prompts:
-        prules: dict[str, dict[str, Any]] = {}
-        for pname in sorted(set(prompt_names)):
-            if bad_name(pname):
-                warnings.append(f"Skipped invalid prompt name {pname!r}")
+        pr: dict[str, dict[str, Any]] = {}
+        for pn in sorted(set(prompt_names)):
+            if bad_name(pn):
+                warnings.append(f"Skipped invalid prompt name {pn!r}")
             else:
-                prules[pname] = {"verdict": "deny", "args": {}}
-        doc["prompts"] = {"rules": prules}
-
+                pr[pn] = {"verdict": "deny", "args": {}}
+        doc["prompts"] = {"rules": pr}
     loads_policy_bundle(json.dumps(doc), format="json")
     return ScaffoldResult(document=doc, warnings=tuple(warnings))
 
@@ -339,23 +329,11 @@ def scaffold_policy_from_tools_json(
     include_prompts: bool = False,
 ) -> ScaffoldResult:
     """Read an offline tools JSON file (tools/list object or raw array) and scaffold a policy."""
-    with Path(path).open("rb") as fh:
-        raw = fh.read(MAX_POLICY_DOC_BYTES + 1)
-    parsed = _parse_tools_json(raw, f"--from-tools-json {path}")
-    if type(parsed) is dict:
-        pmap = cast(dict[str, object], parsed)
-        req("tools" in pmap and type(pmap["tools"]) is list, "Expected 'tools' list in JSON object")
-        raw_tools = cast(list[object], pmap["tools"])
-    elif type(parsed) is list:
-        raw_tools = cast(list[object], parsed)
-    else:
-        raise ValueError("Expected JSON array or {'tools': [...]} object")
-    req(all(type(item) is dict for item in raw_tools), "Each tool descriptor must be a JSON object")
+    ir, ip = include_resources, include_prompts
+    rt, u, p = load_tools_json(path, include_resources=ir, include_prompts=ip)
+    kw: dict[str, Any] = {"default_verdict": default_verdict, "include_resources": ir}
     return scaffold_policy_from_descriptors(
-        cast(Sequence[Mapping[str, object]], raw_tools),
-        default_verdict=default_verdict,
-        include_resources=include_resources,
-        include_prompts=include_prompts,
+        rt, **kw, include_prompts=ip, resource_uris=u, prompt_names=p
     )
 
 
@@ -365,15 +343,13 @@ def format_policy_document(document: Mapping[str, Any], *, fmt: PolicyFormat = "
     if fmt == "json":
         rendered = json.dumps(document, indent=2)
     else:
-        ym = _load_yaml_module()
+        ym = gl._load_yaml_module()  # pyright: ignore[reportPrivateUsage]
 
-        class _NoAliasSafeDumper(ym.SafeDumper):
+        class _NoAlias(ym.SafeDumper):
             def ignore_aliases(self, data: Any) -> bool:
                 return True
 
-        dumped = ym.dump(
-            dict(document), Dumper=_NoAliasSafeDumper, sort_keys=False, default_flow_style=False
-        )
+        dumped = ym.dump(dict(document), Dumper=_NoAlias, sort_keys=False, default_flow_style=False)
         rendered = str(dumped).rstrip("\n")
     loads_policy_bundle(rendered, format=fmt)
     return rendered
@@ -419,24 +395,17 @@ async def _collect_paginated(
 
 
 async def _inspect_live_stdio(
-    upstream_argv: Sequence[str],
-    scrub_env: bool,
-    env_allowlist: Sequence[str],
-    include_resources: bool,
-    include_prompts: bool,
-    _sdk: Any | None,
+    argv_in: Sequence[str], scrub: bool, allow: Sequence[str], inc_r: bool, inc_p: bool, _sdk: Any
 ) -> tuple[list[dict[str, object]], list[str], list[str]]:
     from tiergate.proxy import MCP_INSTALL_ERROR, build_child_env, validate_upstream_argv
-    from tiergate.proxy.stdio import (
-        _install_signal_handlers,  # pyright: ignore[reportPrivateUsage]
-    )
+    from tiergate.proxy.stdio import _install_signal_handlers  # pyright: ignore[reportPrivateUsage]
 
-    argv = validate_upstream_argv(upstream_argv)
-    env = build_child_env(scrub_env=scrub_env, env_allowlist=env_allowlist)
+    argv = validate_upstream_argv(argv_in)
+    env = build_child_env(scrub_env=scrub, env_allowlist=allow)
     sdk = _load_live_mcp_sdk(MCP_INSTALL_ERROR) if _sdk is None else _sdk
     loop, stop_ev = asyncio.get_running_loop(), asyncio.Event()
 
-    async def _run_inspect() -> tuple[list[dict[str, object]], list[str], list[str]]:
+    async def _run() -> tuple[list[dict[str, object]], list[str], list[str]]:
         stack = AsyncExitStack()
         try:
             async with asyncio.timeout(_LIVE_TO):
@@ -445,49 +414,37 @@ async def _inspect_live_stdio(
                 sess = await stack.enter_async_context(sdk.ClientSession(r, w))
                 await sess.initialize()
                 pc, ec = sdk.PaginatedRequestParams, sdk.McpError
-                rt = await _collect_paginated(sess.list_tools, "tools", pc, ec)
-                descs: list[dict[str, object]] = [
+
+                async def _pg(fn: Any, a: str, ok: bool = False) -> list[Any]:
+                    return await _collect_paginated(fn, a, pc, ec, allow_missing=ok)
+
+                rt = await _pg(sess.list_tools, "tools")
+                ds: list[dict[str, object]] = [
                     {
                         "name": getattr(t, "name", None),
-                        "inputSchema": s
-                        if (s := getattr(t, "inputSchema", None)) is not None
-                        else getattr(t, "input_schema", None),
+                        "inputSchema": getattr(t, "inputSchema", getattr(t, "input_schema", None)),
                     }
                     for t in rt
                 ]
-                rr = (
-                    await _collect_paginated(
-                        sess.list_resources, "resources", pc, ec, allow_missing=True
-                    )
-                    if include_resources
-                    else []
-                )
-                rp = (
-                    await _collect_paginated(
-                        sess.list_prompts, "prompts", pc, ec, allow_missing=True
-                    )
-                    if include_prompts
-                    else []
-                )
-                uris = [str(u) for x in rr if (u := getattr(x, "uri", None)) is not None]
-                prompts = [n for x in rp if isinstance(n := getattr(x, "name", None), str)]
-                return descs, uris, prompts
+                rr = await _pg(sess.list_resources, "resources", True) if inc_r else []
+                rp = await _pg(sess.list_prompts, "prompts", True) if inc_p else []
+                us = [str(u) for x in rr if (u := getattr(x, "uri", None)) is not None]
+                ps = [n for x in rp if isinstance(n := getattr(x, "name", None), str)]
+                return ds, us, ps
         finally:
             with suppress(TimeoutError, Exception):
                 async with asyncio.timeout(_TEARDOWN_TO):
                     await stack.aclose()
 
     with _install_signal_handlers(loop, stop_ev):
-        inspect_t = asyncio.create_task(_run_inspect())
-        stop_t = asyncio.create_task(stop_ev.wait())
-        done, pend = await asyncio.wait({inspect_t, stop_t}, return_when=asyncio.FIRST_COMPLETED)
+        it, st = asyncio.create_task(_run()), asyncio.create_task(stop_ev.wait())
+        done, pend = await asyncio.wait({it, st}, return_when=asyncio.FIRST_COMPLETED)
         for task in pend:
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
-        if stop_t in done and inspect_t not in done:
-            raise RuntimeError("Live MCP inspection interrupted by signal")
-        return inspect_t.result()
+        req(not (st in done and it not in done), "Live MCP inspection interrupted", RuntimeError)
+        return it.result()
 
 
 def inspect_live_stdio(
@@ -500,11 +457,8 @@ def inspect_live_stdio(
     _sdk: Any | None = None,
 ) -> tuple[list[dict[str, object]], list[str], list[str]]:
     """Inspect a live local stdio MCP server via argv-only exec and return descriptors."""
+    a = (upstream_argv, scrub_env, env_allowlist, include_resources, include_prompts, _sdk)
     try:
-        return asyncio.run(
-            _inspect_live_stdio(
-                upstream_argv, scrub_env, env_allowlist, include_resources, include_prompts, _sdk
-            )
-        )
+        return asyncio.run(_inspect_live_stdio(*a))
     except KeyboardInterrupt:
         raise RuntimeError("Live MCP inspection interrupted") from None

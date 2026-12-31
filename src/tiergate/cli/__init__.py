@@ -25,10 +25,13 @@ from tiergate.guard.loader import MAX_POLICY_DOC_BYTES, is_clean_str
 from tiergate.models import JsonValue, PolicyGateVerdict, canonical_json_dumps
 from tiergate.policies import ToolPolicy
 from tiergate.policy_tools import (
+    PolicyCoverageReport,
+    evaluate_policy_coverage,
     format_policy_document,
     format_test_report_human,
     format_test_report_json,
     inspect_live_stdio,
+    load_tools_json,
     run_policy_tests,
     scaffold_policy_from_descriptors,
     scaffold_policy_from_tools_json,
@@ -330,16 +333,12 @@ def _run_validate(args: argparse.Namespace) -> int:
             payload["prompt_count"] = len(bundle.prompts.rules)
         _print_json(payload)
     else:
-        extras = ""
-        if bundle.resources is not None:
-            extras += ", resources=configured"
-        if bundle.prompts is not None:
-            extras += f", prompts={len(bundle.prompts.rules)}"
+        extras = (", resources=configured" if bundle.resources is not None else "") + (
+            f", prompts={len(bundle.prompts.rules)}" if bundle.prompts is not None else ""
+        )
         _write_line(
-            f"Valid Policy Document: {policy_path} "
-            f"(schema_version=1, tools={len(policy.rules)}: "
-            f"allow={counts['allow']}, "
-            f"require_approval={counts['require_approval']}, "
+            f"Valid Policy Document: {policy_path} (schema_version=1, tools={len(policy.rules)}: "
+            f"allow={counts['allow']}, require_approval={counts['require_approval']}, "
             f"deny={counts['deny']}{extras})"
         )
     return 0
@@ -350,9 +349,8 @@ def _run_simulate(args: argparse.Namespace) -> int:
     parsed_args = _load_simulate_args(args.args, args.args_file)
     raw_tool = str(args.tool)
     ok_n = is_clean_str(raw_tool)
-    canonical_name = raw_tool if ok_n else "<invalid>"
-    dec, _sjson, rb, ut, sha = _eval_call(
-        policy, None, canonical_name, ok_n, parsed_args, False, False
+    dec, _, rb, ut, sha = _eval_call(
+        policy, None, raw_tool if ok_n else "<invalid>", ok_n, parsed_args, False, False
     )
     payload: dict[str, JsonValue] = {
         "tool_name": dec.tool_name,
@@ -366,18 +364,13 @@ def _run_simulate(args: argparse.Namespace) -> int:
     if args.as_json:
         _print_json(payload)
     else:
-        _write_line(f"tool_name: {dec.tool_name}")
-        _write_line(f"verdict: {dec.verdict.value}")
-        _write_line(f"reason_code: {dec.reason_code.value}")
-        _write_line(f"detail: {dec.detail}")
-        _write_line(f"readback_summary: {rb if rb is not None else 'none'}")
-        _write_line(f"unverified_agent_text: {ut if ut is not None else 'none'}")
-        _write_line(f"call_sha256: {sha if sha is not None else 'none'}")
-    if dec.verdict is PolicyGateVerdict.ALLOW:
-        return 0
-    if dec.verdict is PolicyGateVerdict.REQUIRE_APPROVAL:
-        return 4
-    return 3
+        for k, v in payload.items():
+            _write_line(f"{k}: {v if v is not None else 'none'}")
+    return (
+        0
+        if dec.verdict is PolicyGateVerdict.ALLOW
+        else (4 if dec.verdict is PolicyGateVerdict.REQUIRE_APPROVAL else 3)
+    )
 
 
 def _write_output_file(path: Path, text: str, *, force: bool) -> None:
@@ -454,6 +447,85 @@ def _run_test(args: argparse.Namespace) -> int:
     return 0 if report.passed else 1
 
 
+def _format_coverage_json(rep: PolicyCoverageReport) -> dict[str, JsonValue]:
+    dv = rep.default_verdict
+    dr: list[JsonValue] = [
+        {
+            "tool": d.tool,
+            "undeclared_upstream_args": d.undeclared_upstream_args,
+            "stale_policy_args": d.stale_policy_args,
+            "unsupported_schema_keywords": d.unsupported_schema_keywords,
+        }
+        for d in rep.schema_drift
+    ]
+    out: dict[str, JsonValue] = {
+        "strict_passed": rep.strict_passed,
+        "default_verdict": dv,
+        "verdict_counts": {k: rep.verdict_counts[k] for k in sorted(rep.verdict_counts)},
+        "covered_tools": tuple({"name": n, "verdict": v} for n, v in rep.covered_tools),
+        "unmapped_tools": tuple({"name": n, "default_verdict": dv} for n in rep.unmapped_tools),
+        "stale_tools": rep.stale_tools,
+        "degraded_deny_tools": rep.degraded_deny_tools,
+        "schema_drift": tuple(dr),
+    }
+    for k, sf, uk in (
+        ("resources", rep.resources, "unmapped_resources"),
+        ("prompts", rep.prompts, "unmapped_prompts"),
+    ):
+        if sf is not None:
+            ks = ("covered_count", "default_verdict", uk, "stale_rules")
+            out[k] = dict(zip(ks, (sf.covered_count, dv, sf.unmapped, sf.stale_rules), strict=True))
+    return out
+
+
+def _run_coverage(
+    args: argparse.Namespace, *, has_sep: bool, upstream_argv: tuple[str, ...]
+) -> int:
+    fj = cast(str | None, args.from_tools_json)
+    if (fj is not None) == has_sep:
+        raise ValueError("coverage needs one of '--from-tools-json <path>' or '-- <cmd>'")
+    bundle = load_policy_bundle(str(args.policy))
+    ir = bool(args.include_resources) or bundle.resources is not None
+    ip = bool(args.include_prompts) or bundle.prompts is not None
+    if fj is not None:
+        descs, uris, prompts = load_tools_json(fj, include_resources=ir, include_prompts=ip)
+    else:
+        if not upstream_argv or not upstream_argv[0].strip():
+            raise ValueError("coverage '-- <cmd> [args...]' requires a non-empty command")
+        descs, uris, prompts = inspect_live_stdio(
+            upstream_argv, include_resources=ir, include_prompts=ip
+        )
+    kw: dict[str, bool] = {"include_resources": ir, "include_prompts": ip}
+    rep = evaluate_policy_coverage(bundle, descs, **kw, resource_uris=uris, prompt_names=prompts)
+    if args.as_json:
+        _print_json(_format_coverage_json(rep))
+    else:
+        vc = rep.verdict_counts
+        cs = f"allow={vc['allow']}, require_approval={vc['require_approval']}, deny={vc['deny']}"
+        ls = [
+            f"covered_tools: {len(rep.covered_tools)} ({cs})",
+            f"unmapped_tools: {len(rep.unmapped_tools)} (default_verdict={rep.default_verdict})",
+            f"stale_tools: {len(rep.stale_tools)}\nschema_drift: {len(rep.schema_drift)}",
+        ]
+        for lbl, xs in (("unmapped", rep.unmapped_tools), ("stale", rep.stale_tools)):
+            if xs:
+                ls.append(f"  {lbl}: {', '.join(ascii(x)[1:-1] for x in xs)}")
+        for d in rep.schema_drift:
+            fs = (
+                ("undeclared", d.undeclared_upstream_args),
+                ("stale_args", d.stale_policy_args),
+                ("unsupported", d.unsupported_schema_keywords),
+            )
+            pts = (f"{k}={','.join(ascii(x)[1:-1] for x in v)}" for k, v in fs if v)
+            ls.append(f"  drift {ascii(d.tool)[1:-1]}: {'; '.join(pts)}")
+        for lbl, sf in (("resources", rep.resources), ("prompts", rep.prompts)):
+            if sf is not None:
+                c, u, st = sf.covered_count, len(sf.unmapped), len(sf.stale_rules)
+                ls.append(f"{lbl}: covered={c}, unmapped={u}, stale={st}")
+        _write_line("\n".join((*ls, f"status: {'PASS' if rep.strict_passed else 'DRIFT'}")))
+    return 1 if (args.strict and not rep.strict_passed) else 0
+
+
 def _dispatch_mcp_proxy(config: McpProxyConfig, policy: ToolPolicy | PolicyBundle) -> int:
     from tiergate.proxy import run_stdio_proxy_sync
 
@@ -475,155 +547,90 @@ def build_parser() -> argparse.ArgumentParser:
     """Construct the stdlib argparse parser for the tiergate Policy CLI."""
     parser = _TiergateArgumentParser(
         prog="tiergate",
-        description="TierGate Policy CLI: validate policies, simulate decisions, and run proxy.",
+        description="TierGate Policy CLI: validate, simulate, scaffold, test, cover, and proxy.",
         allow_abbrev=False,
     )
-    subparsers = parser.add_subparsers(dest="command", required=True)
-
-    p_val = subparsers.add_parser(
-        "validate",
-        help="Validate a schema_version: 1 Policy Document.",
-        allow_abbrev=False,
+    sub = parser.add_subparsers(dest="command", required=True)
+    p_val = sub.add_parser(
+        "validate", help="Validate a schema_version: 1 Policy Document.", allow_abbrev=False
     )
     p_val.add_argument("--policy", required=True, help="Path to JSON or YAML Policy Document.")
-    p_val.add_argument(
-        "--json",
-        dest="as_json",
-        action="store_true",
-        help="Emit single-line canonical JSON output.",
-    )
+    p_val.add_argument("--json", dest="as_json", action="store_true", help="Emit canonical JSON.")
 
-    p_sim = subparsers.add_parser(
-        "simulate",
-        help="Simulate one tool call offline without executing any tool.",
-        allow_abbrev=False,
-    )
+    p_sim = sub.add_parser("simulate", help="Simulate one tool call offline.", allow_abbrev=False)
     p_sim.add_argument("--policy", required=True, help="Path to JSON or YAML Policy Document.")
     p_sim.add_argument("--tool", required=True, help="Candidate tool name.")
     arg_src = p_sim.add_mutually_exclusive_group()
     arg_src.add_argument("--args", default=None, help="Candidate tool arguments as a JSON object.")
     arg_src.add_argument(
-        "--args-file",
-        default=None,
-        help="Path to JSON object file (or '-' for stdin, max 256 KiB).",
+        "--args-file", default=None, help="JSON object file path or '-' for stdin."
     )
-    p_sim.add_argument(
-        "--json",
-        dest="as_json",
-        action="store_true",
-        help="Emit single-line canonical JSON output.",
-    )
+    p_sim.add_argument("--json", dest="as_json", action="store_true", help="Emit canonical JSON.")
 
-    p_proxy = subparsers.add_parser(
-        "mcp-proxy",
-        help="Wrap a local stdio MCP server command behind TierGate Policy Gate.",
-        allow_abbrev=False,
+    p_px = sub.add_parser(
+        "mcp-proxy", help="Wrap a local stdio MCP server behind Policy Gate.", allow_abbrev=False
     )
-    p_proxy.add_argument("--policy", required=True, help="Path to JSON or YAML Policy Document.")
-    p_proxy.add_argument("--audit-jsonl", default=None, help="Optional 0o600 JSONL audit file.")
-    audit_mode = p_proxy.add_mutually_exclusive_group()
-    audit_mode.add_argument(
-        "--audit-fail-closed",
-        dest="audit_fail_closed",
-        action="store_true",
-        default=None,
-        help="Latch session fail-closed on audit sink failures (default).",
+    p_px.add_argument("--policy", required=True, help="Path to JSON or YAML Policy Document.")
+    p_px.add_argument("--audit-jsonl", default=None, help="Optional 0o600 JSONL audit file.")
+    am = p_px.add_mutually_exclusive_group()
+    am.add_argument(
+        "--audit-fail-closed", dest="audit_fail_closed", action="store_true", default=None
     )
-    audit_mode.add_argument(
-        "--no-audit-fail-closed",
-        dest="audit_fail_closed",
-        action="store_false",
-        help="Switch audit sink to best-effort mode.",
+    am.add_argument("--no-audit-fail-closed", dest="audit_fail_closed", action="store_false")
+    p_px.add_argument("--scrub-env", action="store_true", help="Scrub child subprocess env.")
+    p_px.add_argument("--env-allowlist", action="append", default=None, metavar="KEY[,KEY...]")
+    p_px.add_argument("--enable-elicitation", action="store_true", help="Enable MCP Elicitation.")
+    p_px.add_argument("--approval-ttl-seconds", type=float, default=None, help="Approval TTL (s).")
+    p_px.add_argument(
+        "--quarantine-responses", action="store_true", help="Enable Response Quarantine."
     )
-    p_proxy.add_argument(
-        "--scrub-env",
-        action="store_true",
-        help="Scrub child subprocess environment to a minimal OS/SDK baseline.",
-    )
-    p_proxy.add_argument(
-        "--env-allowlist",
-        action="append",
-        default=None,
-        metavar="KEY[,KEY...]",
-        help="Allow additional parent env keys when --scrub-env is set.",
-    )
-    p_proxy.add_argument(
-        "--enable-elicitation",
-        action="store_true",
-        help="Enable opt-in MCP Elicitation (handshake-era and 2026-07-28 continuation).",
-    )
-    p_proxy.add_argument(
-        "--approval-ttl-seconds",
-        type=float,
-        default=None,
-        help="Approval TTL in seconds (requires --enable-elicitation; default 120.0).",
-    )
-    p_proxy.add_argument(
-        "--quarantine-responses",
-        action="store_true",
-        help="Enable opt-in client-boundary MCP Response Quarantine.",
-    )
-    p_proxy.add_argument(
-        "--quarantine-mode",
-        choices=("wrap", "block"),
-        default=None,
-        help="Response quarantine mode (requires --quarantine-responses; default wrap).",
-    )
-    p_proxy.add_argument(
-        "--max-response-chars",
-        type=int,
-        default=None,
-        help="Pre-wrap char budget >= 256 (requires --quarantine-responses; default 16384).",
-    )
-    p_proxy.add_argument(
-        "--allow-binary-responses",
-        action="store_true",
-        help="Permit binary media items when --quarantine-responses is enabled.",
-    )
-    p_proxy.add_argument(
-        "--scenario-id",
-        default=None,
-        help="Audit scenario identifier (default: mcp-proxy).",
-    )
+    p_px.add_argument("--quarantine-mode", choices=("wrap", "block"), default=None)
+    p_px.add_argument("--max-response-chars", type=int, default=None, help="Pre-wrap char budget.")
+    p_px.add_argument("--allow-binary-responses", action="store_true")
+    p_px.add_argument("--scenario-id", default=None, help="Audit scenario id (default: mcp-proxy).")
 
-    p_init = subparsers.add_parser(
-        "init", help="Scaffold a fail-closed schema_version: 1 Policy Document.", allow_abbrev=False
+    p_init = sub.add_parser(
+        "init", help="Scaffold a fail-closed Policy Document.", allow_abbrev=False
     )
     p_init.add_argument("--from-tools-json", default=None, help="Offline MCP tools JSON path.")
-    p_init.add_argument(
-        "--default-verdict",
-        choices=("deny", "require_approval"),
-        default="deny",
-        help="Default verdict for scaffolded tool rules (default: deny).",
-    )
-    p_init.add_argument(
-        "--format", choices=("json", "yaml"), default="json", help="Output format (default: json)."
-    )
+    p_init.add_argument("--default-verdict", choices=("deny", "require_approval"), default="deny")
+    p_init.add_argument("--format", choices=("json", "yaml"), default="json")
     p_init.add_argument("--output", default=None, help="Write Policy Document to path.")
     p_init.add_argument("--force", action="store_true", help="Overwrite existing --output file.")
     p_init.add_argument("--include-resources", action="store_true", help="Include resources stub.")
     p_init.add_argument("--include-prompts", action="store_true", help="Include prompts stub.")
     p_init.add_argument("--scrub-env", action="store_true", help="Scrub live subprocess env.")
-    p_init.add_argument(
-        "--env-allowlist",
-        action="append",
-        default=None,
-        metavar="KEY[,KEY...]",
-        help="Allow parent env keys when --scrub-env is set.",
-    )
+    p_init.add_argument("--env-allowlist", action="append", default=None, metavar="KEY[,KEY...]")
 
-    p_test = subparsers.add_parser(
+    p_test = sub.add_parser(
         "test", help="Run Declarative Policy Test cases offline.", allow_abbrev=False
     )
     p_test.add_argument("--policy", required=True, help="Path to JSON or YAML Policy Document.")
     p_test.add_argument("--cases", required=True, help="Path to JSON or YAML test cases file.")
     p_test.add_argument("--json", dest="as_json", action="store_true", help="Emit JSON report.")
+
+    p_cov = sub.add_parser(
+        "coverage",
+        help="Audit tool/surface mapping, arg-name drift, and unsupported schema keywords.",
+        description=(
+            "Compares tool/surface mapping, arg-name additions/removals, and unsupported JSON "
+            "Schema keywords; per-arg type/nullability/required/enum/bounds, resource templates, "
+            "and prompt args are not compared; raw-array tools JSON omits surface data."
+        ),
+        allow_abbrev=False,
+    )
+    p_cov.add_argument("--policy", required=True, help="Path to JSON or YAML Policy Document.")
+    p_cov.add_argument("--from-tools-json", default=None, help="Offline MCP tools JSON path.")
+    p_cov.add_argument("--json", dest="as_json", action="store_true", help="Emit canonical JSON.")
+    p_cov.add_argument("--strict", action="store_true", help="Exit 1 on unmapped/stale/drift.")
+    p_cov.add_argument("--include-resources", action="store_true", help="Check resource coverage.")
+    p_cov.add_argument("--include-prompts", action="store_true", help="Check prompt coverage.")
     return parser
 
 
 def _split_mcp_proxy_argv(raw_argv: Sequence[str]) -> tuple[list[str], bool, tuple[str, ...]]:
     argv_list = list(raw_argv)
-    if argv_list and argv_list[0] in ("mcp-proxy", "init"):
+    if argv_list and argv_list[0] in ("mcp-proxy", "init", "coverage"):
         rest = argv_list[1:]
         if "--" in rest:
             idx = rest.index("--")
@@ -665,6 +672,8 @@ def _main(argv: Sequence[str] | None = None) -> int:
             return _run_init(parsed_args, has_sep=has_sep, upstream_argv=upstream_argv)
         if parsed_args.command == "test":
             return _run_test(parsed_args)
+        if parsed_args.command == "coverage":
+            return _run_coverage(parsed_args, has_sep=has_sep, upstream_argv=upstream_argv)
         raise ValueError(f"Unsupported command: {parsed_args.command!r}")
     except (_StreamWriteError, BrokenPipeError):
         raise
