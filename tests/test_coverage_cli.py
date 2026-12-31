@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import io
 import json
+import os
 import subprocess
 import sys
 import types
@@ -356,3 +358,143 @@ def test_wire_audit_upstream_exception_root_path_and_unsupported_protocol_quaran
             asyncio.run(fn())
         msg = str(ei.value)
         assert (sb_root in msg, "UnsupportedProtocol" in msg) == (False, False)
+
+
+def test_b1_runner_empty_names_allowed_and_falsy_forbidden_fields_rejected(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pol = _pol(
+        tmp_path,
+        "p.json",
+        {"t": {"verdict": "allow", "args": {}}},
+        resources={"allowed_schemes": ["file"], "allow_uris": ["file:///a"]},
+        prompts={"rules": {"p": {"verdict": "allow", "args": {}}}},
+    )
+    sv = {"expect_verdict": "deny", "expect_reason_code": "schema_violation"}
+    ok_cases = [
+        {"id": "e1", "tool": "", **sv},
+        {"id": "e2", "surface": "resource", "uri": "", **sv},
+        {"id": "e3", "surface": "prompt", "prompt": "", **sv},
+    ]
+    ok_f = _wj(tmp_path / "ok.json", {"schema_version": 1, "cases": ok_cases})
+    assert main(["test", "--policy", str(pol), "--cases", str(ok_f)]) == 0
+    _ = capsys.readouterr()
+    rb: dict[str, Any] = {"surface": "resource", "uri": "file:///a", "expect_verdict": "allow"}
+    bad: tuple[dict[str, Any], ...] = (
+        {"id": "b1", **rb, "args": {}},
+        {"id": "b2", **rb, "expect_readback_contains": []},
+        {"id": "b3", **rb, "expect_readback_not_contains": []},
+        {"id": "b4", **rb, "tool": ""},
+        {"id": "b5", "surface": "tool", "tool": "t", "uri": "", "expect_verdict": "allow"},
+        {"id": "b6", "surface": "prompt", "prompt": "p", "tool": "", "expect_verdict": "allow"},
+    )
+    for idx, case in enumerate(bad):
+        cf = _wj(tmp_path / f"bad_{idx}.json", {"schema_version": 1, "cases": [case]})
+        assert main(["test", "--policy", str(pol), "--cases", str(cf)]) == 2
+        _ = capsys.readouterr()
+
+
+def test_n1_init_ignores_unrequested_surfaces_and_validates_when_requested(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tp = _wj(tmp_path / "c.json", {"tools": [_tool("ping")], "prompts": {"listChanged": False}})
+    assert main(["init", "--from-tools-json", str(tp)]) == 0
+    assert json.loads(capsys.readouterr().out)["rules"]["ping"]["verdict"] == "deny"
+    assert main(["init", "--from-tools-json", str(tp), "--include-prompts"]) == 2
+    _ = capsys.readouterr()
+
+
+def test_n2_coverage_mutants_and_n4_human_output_escaping(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cx = {"type": "array", "items": {"type": "object", "properties": {"a": {"type": "string"}}}}
+    tp_u = _wj(tmp_path / "u.json", [_tool("cx_tool", {"e": cx}, ["e"])])
+    rule_cases: tuple[tuple[str, dict[str, Any]], ...] = (
+        ("allow_empty", {"verdict": "allow", "args": {}}),
+        ("appr_empty", {"verdict": "require_approval", "args": {}}),
+        ("deny_args", {"verdict": "deny", "args": {"e": {"type": "str"}}}),
+    )
+    for name, rule in rule_cases:
+        pol = _pol(tmp_path, f"{name}.json", {"cx_tool": rule})
+        assert _cov(pol, tp_u, "--strict", "--json") == 1
+        assert json.loads(capsys.readouterr().out)["strict_passed"] is False
+    rp_cfg = {"allowed_schemes": ["file"], "allow_uri_prefixes": ["file:///workspace/docs"]}
+    rpol = _pol(tmp_path, "rp.json", {"ping": {"verdict": "allow", "args": {}}}, resources=rp_cfg)
+    bad_uris = (
+        "file:///workspace/docs-secret/a.txt",
+        "file:///workspace/docs/a.md?x=1",
+        "file:///workspace/docs/a.md#frag",
+        "file:///workspace/docs/..%2Fsecret.txt",
+    )
+    for idx, bu in enumerate(bad_uris):
+        tf = _wj(tmp_path / f"r_{idx}.json", {"tools": [_tool("ping")], "resources": [{"uri": bu}]})
+        assert _cov(rpol, tf, "--strict", "--json") == 1
+        assert json.loads(capsys.readouterr().out)["resources"]["unmapped_resources"]
+    evil_arg = "x\nstatus: PASS\x1b[2K"
+    tp_e = _wj(tmp_path / "e.json", [_tool("ping", {evil_arg: {"type": "string"}})])
+    pol_e = _pol(tmp_path, "pe.json", {"ping": {"verdict": "allow", "args": {}}})
+    assert _cov(pol_e, tp_e, "--strict") == 1
+    human = capsys.readouterr().out
+    assert ("\x1b" in human, "status: PASS" in human.splitlines()) == (False, False)
+    assert "\\nstatus: PASS\\x1b[2K" in human
+    assert _cov(pol_e, tp_e, "--strict", "--json") == 1
+    assert json.loads(capsys.readouterr().out)["schema_drift"][0]["undeclared_upstream_args"] == [
+        evil_arg
+    ]
+
+
+def test_b2_and_n8_verify_7servers_orphan_uri_denial_and_missing_build(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec = importlib.util.spec_from_file_location(
+        "v7", REPO_ROOT / "scripts/verify_7servers_compat.py"
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    v7 = importlib.util.module_from_spec(spec)
+    sys.modules["v7"] = v7
+    spec.loader.exec_module(v7)
+    tag = "tiergate-7s-testorphan"
+    proc = subprocess.Popen(  # noqa: S603
+        [sys.executable, "-c", f"import time; _={tag!r}; time.sleep(20)"], start_new_session=True
+    )
+    try:
+        assert v7._count_orphans(os.getpid(), set(), {proc.pid}, tag) >= 1
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)
+    assert v7._count_orphans(os.getpid(), {proc.pid}, {proc.pid}, tag) == 0
+    for code, msg, exp in (
+        (-32002, "Resource not found", False),
+        (-32603, "upstream boom", False),
+        (-32603, "Resource denied by policy", True),
+    ):
+        assert (
+            v7._is_proxy_resource_denial(_FakeMcpErr(NS(code=code, message=msg)), _FakeMcpErr)
+            is exp
+        )
+    res_cfg = {"allowed_schemes": ["file"], "allow_uri_prefixes": ["file:///workspace/docs"]}
+    doc: dict[str, Any] = {
+        "schema_version": 1,
+        "rules": {"ping": {"verdict": "allow", "args": {}}},
+        "resources": res_cfg,
+    }
+    bundle = loads_policy_bundle(json.dumps(doc), format="json")
+    seen: list[str] = []
+
+    async def _rr(u: Any) -> Any:
+        seen.append(str(u))
+        return NS(contents=[NS(text="ok")])
+
+    adp = SurfaceProxyAdapter(bundle, NS(read_resource=_rr), _err_sdk())
+    ok_res = asyncio.run(adp.handle_read_resource("file:///workspace/docs/ok.txt"))
+    assert ok_res.contents[0].text == "ok"
+    with pytest.raises(_FakeMcpErr) as ei:
+        asyncio.run(adp.handle_read_resource("file:///workspace/docs/..%2fsecret.txt"))
+    assert v7._is_proxy_resource_denial(ei.value, _FakeMcpErr) is True
+    assert seen == ["file:///workspace/docs/ok.txt"]
+    (tmp_path / "src").mkdir()
+    monkeypatch.setattr(v7, "_sdk", lambda: (None, None, None, _FakeMcpErr, "1.30.0"))
+    assert v7.main(["--servers-dir", str(tmp_path)]) == 2
+    err = capsys.readouterr().err
+    assert ("Error:" in err, "Traceback" in err, "AssertionError" in err) == (True, False, False)

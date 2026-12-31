@@ -45,18 +45,18 @@ class PolicyTestCase(BaseModel):
         sf.req(sf.is_clean_str(self.id), f"Invalid test case id: {self.id!r}")
         rc = self.expect_reason_code
         sf.req(rc is None or rc in _REASON_CODES, f"Unknown expect_reason_code: {rc!r}")
-        ta = "expect_unverified_text" in self.model_fields_set or any(
-            (self.expect_readback_contains, self.expect_readback_not_contains)
-        )
+        rb = (self.expect_readback_contains, self.expect_readback_not_contains)
+        ta = "expect_unverified_text" in self.model_fields_set or any(x is not None for x in rb)
         if self.surface == "tool":
-            sf.req(bool(self.tool) and not (self.uri or self.prompt), f"Bad tool {self.id!r}")
+            sf.req(self.tool is not None and self.uri is None and self.prompt is None, "Bad tool")
             return self
         sf.req(self.expect_verdict != "require_approval", f"{self.id!r}: no require_approval")
         sf.req(not ta, f"{self.id!r}: forbids expect_unverified_text/readback")
         if self.surface == "resource":
-            sf.req(bool(self.uri) and not (self.tool or self.prompt or self.args), "Bad res")
+            ns = (self.tool, self.prompt, self.args)
+            sf.req(self.uri is not None and all(x is None for x in ns), "Bad resource")
         else:
-            sf.req(bool(self.prompt) and not (self.tool or self.uri), f"Bad prompt {self.id!r}")
+            sf.req(self.prompt is not None and self.tool is None and self.uri is None, "Bad prompt")
         return self
 
 

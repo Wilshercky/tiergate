@@ -52,9 +52,9 @@ _WORKED_MODULE_LOCS: dict[str, int] = {
     "guard": 960,
     "adapters/adk": 2525,
     "adapters/mcp": 678,
-    "cli": 656,
+    "cli": 659,
     "proxy": 725,
-    "policy_tools": 699,
+    "policy_tools": 700,
     "mcp_ext": 892,
 }
 _WORKED_MODULE_LIMITS: dict[str, int] = {
@@ -621,7 +621,7 @@ def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> 
             "| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 679 | 680 |",
         ),
         (
-            "| `cli` | `src/tiergate/cli/` | 656 | 660 |",
+            "| `cli` | `src/tiergate/cli/` | 659 | 660 |",
             "| `cli` | `src/tiergate/cli/` | 652 | 660 |",
         ),
         (
@@ -629,8 +629,8 @@ def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> 
             "| `proxy` | `src/tiergate/proxy/` | 726 | 740 |",
         ),
         (
-            "| `policy_tools` | `src/tiergate/policy_tools/` | 699 | 700 |",
             "| `policy_tools` | `src/tiergate/policy_tools/` | 700 | 700 |",
+            "| `policy_tools` | `src/tiergate/policy_tools/` | 699 | 700 |",
         ),
         (
             "| `mcp_ext` | `src/tiergate/mcp_ext/` | 892 | 950 |",

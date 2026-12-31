@@ -83,7 +83,9 @@ def _surf_list(raw: object, key: str, field: str) -> list[str]:
     return out
 
 
-def load_tools_json(path: Path | str) -> tuple[list[dict[str, object]], list[str], list[str]]:
+def load_tools_json(
+    path: Path | str, *, include_resources: bool = True, include_prompts: bool = True
+) -> tuple[list[dict[str, object]], list[str], list[str]]:
     """Read an offline tools JSON file (tools/list object or raw array) and optional surfaces."""
     src = f"--from-tools-json {path}"
     with Path(path).open("rb") as fh:
@@ -109,8 +111,8 @@ def load_tools_json(path: Path | str) -> tuple[list[dict[str, object]], list[str
         pm = cast(dict[str, object], parsed)
         req("tools" in pm and type(pm["tools"]) is list, "Expected 'tools' list in JSON object")
         rt = cast(list[object], pm["tools"])
-        us = _surf_list(pm.get("resources"), "resources", "uri")
-        ps = _surf_list(pm.get("prompts"), "prompts", "name")
+        us = _surf_list(pm.get("resources"), "resources", "uri") if include_resources else []
+        ps = _surf_list(pm.get("prompts"), "prompts", "name") if include_prompts else []
     elif type(parsed) is list:
         rt, us, ps = cast(list[object], parsed), [], []
     else:
@@ -327,13 +329,12 @@ def scaffold_policy_from_tools_json(
     include_prompts: bool = False,
 ) -> ScaffoldResult:
     """Read an offline tools JSON file (tools/list object or raw array) and scaffold a policy."""
-    rt, u, p = load_tools_json(path)
-    kw: dict[str, Any] = {
-        "default_verdict": default_verdict,
-        "include_resources": include_resources,
-    }
-    kw |= {"include_prompts": include_prompts, "resource_uris": u, "prompt_names": p}
-    return scaffold_policy_from_descriptors(rt, **kw)
+    ir, ip = include_resources, include_prompts
+    rt, u, p = load_tools_json(path, include_resources=ir, include_prompts=ip)
+    kw: dict[str, Any] = {"default_verdict": default_verdict, "include_resources": ir}
+    return scaffold_policy_from_descriptors(
+        rt, **kw, include_prompts=ip, resource_uris=u, prompt_names=p
+    )
 
 
 def format_policy_document(document: Mapping[str, Any], *, fmt: PolicyFormat = "json") -> str:

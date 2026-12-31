@@ -473,10 +473,8 @@ def _format_coverage_json(rep: PolicyCoverageReport) -> dict[str, JsonValue]:
         ("prompts", rep.prompts, "unmapped_prompts"),
     ):
         if sf is not None:
-            vs = (sf.covered_count, dv, sf.unmapped, sf.stale_rules)
-            out[k] = dict(
-                zip(("covered_count", "default_verdict", uk, "stale_rules"), vs, strict=True)
-            )
+            ks = ("covered_count", "default_verdict", uk, "stale_rules")
+            out[k] = dict(zip(ks, (sf.covered_count, dv, sf.unmapped, sf.stale_rules), strict=True))
     return out
 
 
@@ -490,14 +488,14 @@ def _run_coverage(
     ir = bool(args.include_resources) or bundle.resources is not None
     ip = bool(args.include_prompts) or bundle.prompts is not None
     if fj is not None:
-        descs, uris, prompts = load_tools_json(fj)
+        descs, uris, prompts = load_tools_json(fj, include_resources=ir, include_prompts=ip)
     else:
         if not upstream_argv or not upstream_argv[0].strip():
             raise ValueError("coverage '-- <cmd> [args...]' requires a non-empty command")
         descs, uris, prompts = inspect_live_stdio(
             upstream_argv, include_resources=ir, include_prompts=ip
         )
-    kw = {"include_resources": ir, "include_prompts": ip}
+    kw: dict[str, bool] = {"include_resources": ir, "include_prompts": ip}
     rep = evaluate_policy_coverage(bundle, descs, **kw, resource_uris=uris, prompt_names=prompts)
     if args.as_json:
         _print_json(_format_coverage_json(rep))
@@ -507,26 +505,24 @@ def _run_coverage(
         ls = [
             f"covered_tools: {len(rep.covered_tools)} ({cs})",
             f"unmapped_tools: {len(rep.unmapped_tools)} (default_verdict={rep.default_verdict})",
-            f"stale_tools: {len(rep.stale_tools)}",
-            f"schema_drift: {len(rep.schema_drift)}",
+            f"stale_tools: {len(rep.stale_tools)}\nschema_drift: {len(rep.schema_drift)}",
         ]
-        if rep.unmapped_tools:
-            ls.append(f"  unmapped: {', '.join(rep.unmapped_tools)}")
-        if rep.stale_tools:
-            ls.append(f"  stale: {', '.join(rep.stale_tools)}")
+        for lbl, xs in (("unmapped", rep.unmapped_tools), ("stale", rep.stale_tools)):
+            if xs:
+                ls.append(f"  {lbl}: {', '.join(ascii(x)[1:-1] for x in xs)}")
         for d in rep.schema_drift:
             fs = (
                 ("undeclared", d.undeclared_upstream_args),
                 ("stale_args", d.stale_policy_args),
                 ("unsupported", d.unsupported_schema_keywords),
             )
-            ls.append(f"  drift {d.tool}: {'; '.join(f'{k}={",".join(v)}' for k, v in fs if v)}")
+            pts = (f"{k}={','.join(ascii(x)[1:-1] for x in v)}" for k, v in fs if v)
+            ls.append(f"  drift {ascii(d.tool)[1:-1]}: {'; '.join(pts)}")
         for lbl, sf in (("resources", rep.resources), ("prompts", rep.prompts)):
             if sf is not None:
                 c, u, st = sf.covered_count, len(sf.unmapped), len(sf.stale_rules)
                 ls.append(f"{lbl}: covered={c}, unmapped={u}, stale={st}")
-        ls.append(f"status: {'PASS' if rep.strict_passed else 'DRIFT'}")
-        _write_line("\n".join(ls))
+        _write_line("\n".join((*ls, f"status: {'PASS' if rep.strict_passed else 'DRIFT'}")))
     return 1 if (args.strict and not rep.strict_passed) else 0
 
 
@@ -614,7 +610,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_test.add_argument("--json", dest="as_json", action="store_true", help="Emit JSON report.")
 
     p_cov = sub.add_parser(
-        "coverage", help="Audit policy coverage and schema drift.", allow_abbrev=False
+        "coverage",
+        help="Audit tool/surface mapping, arg-name drift, and unsupported schema keywords.",
+        description=(
+            "Compares tool/surface mapping, arg-name additions/removals, and unsupported JSON "
+            "Schema keywords; per-arg type/nullability/required/enum/bounds, resource templates, "
+            "and prompt args are not compared; raw-array tools JSON omits surface data."
+        ),
+        allow_abbrev=False,
     )
     p_cov.add_argument("--policy", required=True, help="Path to JSON or YAML Policy Document.")
     p_cov.add_argument("--from-tools-json", default=None, help="Offline MCP tools JSON path.")
