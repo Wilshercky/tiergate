@@ -280,7 +280,11 @@ def _map_tool_rule(
         return {"verdict": "deny", "args": {}}, f"Tool {name!r} degraded to deny: {exc}"
 
 
-def _norm_json(v: object) -> JsonValue:
+_MAX_SCHEMA_HASH_DEPTH = 256
+
+
+def _norm_json(v: object, depth: int = 0) -> JsonValue:
+    req(depth <= _MAX_SCHEMA_HASH_DEPTH, "Tool schema JSON exceeds max hash depth")
     if v is None or type(v) in (bool, int, str):
         return cast(JsonValue, v)
     if type(v) is float:
@@ -290,10 +294,10 @@ def _norm_json(v: object) -> JsonValue:
         out: dict[str, JsonValue] = {}
         for k, item in cast(Mapping[object, object], v).items():
             req(type(k) is str, f"Schema object keys must be str, got {type(k).__name__}")
-            out[cast(str, k)] = _norm_json(item)
+            out[cast(str, k)] = _norm_json(item, depth + 1)
         return out
     if isinstance(v, (list, tuple)):
-        return [_norm_json(x) for x in cast(list[object] | tuple[object, ...], v)]
+        return [_norm_json(x, depth + 1) for x in cast(list[object] | tuple[object, ...], v)]
     raise ValueError(f"Non-JSON-serializable value in tool schema: {type(v).__name__}")
 
 
@@ -323,11 +327,16 @@ def scaffold_policy_from_descriptors(
     adv, warnings, rules = _validate_descriptors(descriptors), list[str](), dict[str, Any]()
     for name in sorted(adv):
         rule, warn = _map_tool_rule(name, adv[name], default_verdict)
-        if include_schema_hashes:
-            rule["schema_sha256"] = compute_tool_schema_sha256(adv[name])
-        rules[name] = rule
         if warn is not None:
             warnings.append(warn)
+        if include_schema_hashes:
+            try:
+                rule["schema_sha256"] = compute_tool_schema_sha256(adv[name])
+            except ValueError as exc:
+                rules[name] = {"verdict": "deny", "args": {}}
+                warnings.append(f"Tool {name!r} degraded to deny (schema_sha256 omitted): {exc}")
+                continue
+        rules[name] = rule
     doc: dict[str, Any] = {"schema_version": 1, "rules": rules}
     if include_resources:
         sch, du = {"file", "https"}, set[str]()

@@ -617,3 +617,223 @@ def test_legacy_policy_without_schema_sha256_backwards_compatible(
     assert d["schema_hash_changed"] is False
     assert d["recorded_schema_sha256"] is None
     assert d["current_schema_sha256"] is None
+
+
+def _hostile_schema_json(kind: str) -> str:
+    if kind == "max_overflow":
+        return '{"type":"object","properties":{"n":{"type":"number","maximum":1e400}}}'
+    if kind == "default_neg_overflow":
+        return '{"type":"object","properties":{"n":{"type":"number","default":-1e999}}}'
+    if kind == "annotation_overflow":
+        return '{"type":"object","properties":{"n":{"type":"string","examples":[1e400]}}}'
+    if kind == "depth_600_1key":
+        return '{"a":' * 600 + "1" + "}" * 600
+    if kind == "depth_600_2key":
+        return '{"type":"object","properties":{"n":' * 600 + '{"type":"string"}' + "}}" * 600
+    return '{"a":' * 1500 + "1" + "}" * 1500
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "max_overflow",
+        "default_neg_overflow",
+        "annotation_overflow",
+        "depth_600_1key",
+        "depth_600_2key",
+        "depth_1500",
+    ],
+)
+def test_b1_init_degrades_only_hostile_unhashable_tool(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], kind: str
+) -> None:
+    good_schema = {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}
+    raw_tools = (
+        '[{"name":"good_tool","inputSchema":'
+        + json.dumps(good_schema)
+        + '},{"name":"hostile_tool","inputSchema":'
+        + _hostile_schema_json(kind)
+        + "}]"
+    )
+    tools_path = tmp_path / f"init_{kind}.json"
+    tools_path.write_text(raw_tools, encoding="utf-8")
+    pol_path = tmp_path / f"pol_{kind}.json"
+    rc = main(
+        [
+            "init",
+            "--from-tools-json",
+            str(tools_path),
+            "--default-verdict",
+            "require_approval",
+            "--output",
+            str(pol_path),
+        ]
+    )
+    err = capsys.readouterr().err
+    assert rc == 0, err
+    assert "hostile_tool" in err
+    assert "schema_sha256" in err or "omitted" in err
+    doc = json.loads(pol_path.read_text(encoding="utf-8"))
+    assert doc["rules"]["good_tool"]["verdict"] == "require_approval"
+    assert doc["rules"]["good_tool"]["schema_sha256"] == compute_tool_schema_sha256(good_schema)
+    assert doc["rules"]["hostile_tool"] == {"verdict": "deny", "args": {}}
+    assert main(["validate", "--policy", str(pol_path)]) == 0
+    capsys.readouterr()
+
+
+@pytest.mark.parametrize("kind", ["max_overflow", "depth_600_1key", "depth_600_2key"])
+def test_b1_coverage_unhashable_schema_exits_1_and_reports_sibling(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], kind: str
+) -> None:
+    good_schema = {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}
+    mut_base = {"type": "object", "properties": {"n": {"type": "number"}}, "required": ["n"]}
+    orig_path = _write_json(
+        tmp_path / f"orig_{kind}.json",
+        [
+            {"name": "good_tool", "inputSchema": good_schema},
+            {"name": "mut_tool", "inputSchema": mut_base},
+        ],
+    )
+    pol_path = tmp_path / f"pol_{kind}.json"
+    assert main(["init", "--from-tools-json", str(orig_path), "--output", str(pol_path)]) == 0
+    capsys.readouterr()
+    doc = json.loads(pol_path.read_text(encoding="utf-8"))
+    rec = str(doc["rules"]["mut_tool"]["schema_sha256"])
+    doc["rules"]["good_tool"]["verdict"] = "allow"
+    doc["rules"]["mut_tool"]["verdict"] = "allow"
+    _write_json(pol_path, doc)
+
+    mut_path = tmp_path / f"mut_{kind}.json"
+    mut_raw = (
+        '[{"name":"good_tool","inputSchema":'
+        + json.dumps(good_schema)
+        + '},{"name":"mut_tool","inputSchema":'
+        + _hostile_schema_json(kind)
+        + "}]"
+    )
+    mut_path.write_text(mut_raw, encoding="utf-8")
+
+    rc_json = main(
+        [
+            "coverage",
+            "--policy",
+            str(pol_path),
+            "--from-tools-json",
+            str(mut_path),
+            "--strict",
+            "--json",
+        ]
+    )
+    rep = json.loads(capsys.readouterr().out)
+    assert rc_json == 1
+    assert rep["strict_passed"] is False
+    assert [t["name"] for t in rep["covered_tools"]] == ["good_tool", "mut_tool"]
+    assert len(rep["schema_drift"]) == 1
+    dr = rep["schema_drift"][0]
+    assert dr["tool"] == "mut_tool"
+    assert dr["schema_hash_changed"] is True
+    assert dr["recorded_schema_sha256"] == rec
+    assert dr["current_schema_sha256"] is None
+
+    rc_h = main(
+        ["coverage", "--policy", str(pol_path), "--from-tools-json", str(mut_path), "--strict"]
+    )
+    human = capsys.readouterr().out
+    assert rc_h == 1
+    assert f"schema_hash_changed={rec[:12]}->unhashable" in human
+
+
+def test_b1_cli_human_coverage_guards_none_recorded_hash(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tiergate.cli as cli_mod
+    from tiergate.policy_tools import PolicyCoverageReport, ToolSchemaDrift
+
+    pol_path = _write_json(
+        tmp_path / "p.json",
+        {"schema_version": 1, "rules": {"t": {"verdict": "allow", "args": {}}}},
+    )
+    tools_path = _write_json(tmp_path / "t.json", [{"name": "t"}])
+    fake_rep = PolicyCoverageReport(
+        strict_passed=False,
+        covered_tools=(("t", "allow"),),
+        verdict_counts={"allow": 1, "deny": 0, "require_approval": 0},
+        unmapped_tools=(),
+        stale_tools=(),
+        degraded_deny_tools=(),
+        schema_drift=(ToolSchemaDrift("t", schema_hash_changed=True),),
+    )
+
+    def _fake_eval(*_: object, **__: object) -> PolicyCoverageReport:
+        return fake_rep
+
+    monkeypatch.setattr(cli_mod, "evaluate_policy_coverage", _fake_eval)
+    rc = main(
+        ["coverage", "--policy", str(pol_path), "--from-tools-json", str(tools_path), "--strict"]
+    )
+    assert rc == 1
+    assert "schema_hash_changed=unhashable->unhashable" in capsys.readouterr().out
+
+
+def test_n2_compute_tool_schema_sha256_distinguishes_bool_int_float_and_signed_zero() -> None:
+    assert len({compute_tool_schema_sha256(v) for v in (True, 1, 1.0)}) == 3
+    assert len({compute_tool_schema_sha256(v) for v in (0, 0.0, -0.0)}) == 3
+    assert len({compute_tool_schema_sha256({"default": v}) for v in (True, 1, 1.0)}) == 3
+    assert len({compute_tool_schema_sha256({"default": v}) for v in (0, 0.0, -0.0)}) == 3
+
+
+def test_n3_live_stdio_init_records_and_omits_schema_sha256(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import types
+    from collections.abc import AsyncGenerator
+    from contextlib import asynccontextmanager
+
+    import tiergate.cli as cli_mod
+    from tiergate.policy_tools import inspect_live_stdio as real_inspect
+
+    schema = {"type": "object", "properties": {"q": {"type": "string"}}, "required": ["q"]}
+
+    @asynccontextmanager
+    async def _stdio(*_: object, **__: object) -> AsyncGenerator[tuple[str, str], None]:
+        yield ("r", "w")
+
+    class _Sess:
+        def __init__(self, r: object, w: object) -> None:
+            _ = (r, w)
+
+        async def __aenter__(self) -> _Sess:
+            return self
+
+        async def __aexit__(self, *_: object) -> None:
+            return None
+
+        async def initialize(self) -> dict[str, str]:
+            return {}
+
+        async def list_tools(self, *, params: object = None) -> object:
+            _ = params
+            tool = types.SimpleNamespace(name="search", inputSchema=schema)
+            return types.SimpleNamespace(tools=[tool], next_cursor=None)
+
+    sdk = types.SimpleNamespace(
+        ClientSession=_Sess,
+        StdioServerParameters=types.SimpleNamespace,
+        stdio_client=_stdio,
+        PaginatedRequestParams=types.SimpleNamespace,
+        McpError=RuntimeError,
+    )
+
+    def _fake_inspect(
+        argv: object, **kw: object
+    ) -> tuple[list[dict[str, object]], list[str], list[str]]:
+        return real_inspect(cast(list[str], argv), **cast(dict[str, Any], kw), _sdk=sdk)
+
+    monkeypatch.setattr(cli_mod, "inspect_live_stdio", _fake_inspect)
+    assert main(["init", "--", "python", "-m", "demo"]) == 0
+    doc_on = json.loads(capsys.readouterr().out)
+    assert doc_on["rules"]["search"]["schema_sha256"] == compute_tool_schema_sha256(schema)
+
+    assert main(["init", "--no-schema-hashes", "--", "python", "-m", "demo"]) == 0
+    doc_off = json.loads(capsys.readouterr().out)
+    assert "schema_sha256" not in doc_off["rules"]["search"]

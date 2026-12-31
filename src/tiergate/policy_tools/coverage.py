@@ -117,7 +117,12 @@ def evaluate_policy_coverage(
         counts[v] += 1
         raw = adv[name]
         rec = bundle.tool_schema_hashes.get(name)
-        cur = sc.compute_tool_schema_sha256(raw) if rec is not None else None
+        cur: str | None = None
+        if rec is not None:
+            try:
+                cur = sc.compute_tool_schema_sha256(raw)
+            except ValueError:
+                cur = None
         changed = rec is not None and rec != cur
         _, warn = sc._map_tool_rule(name, raw, "deny")  # pyright: ignore[reportPrivateUsage]
         pargs = set(rule.args_model.model_fields)

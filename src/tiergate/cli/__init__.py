@@ -526,10 +526,9 @@ def _run_coverage(
             )
             pts = [f"{k}={','.join(ascii(x)[1:-1] for x in v)}" for k, v in fs if v]
             if d.schema_hash_changed:
-                r12, c12 = (
-                    (d.recorded_schema_sha256 or "")[:12],
-                    (d.current_schema_sha256 or "")[:12],
-                )
+                rs, ch = d.recorded_schema_sha256, d.current_schema_sha256
+                r12 = "unhashable" if rs is None else rs[:12]
+                c12 = "unhashable" if ch is None else ch[:12]
                 pts.append(f"schema_hash_changed={r12}->{c12}")
             ls.append(f"  drift {ascii(d.tool)[1:-1]}: {'; '.join(pts)}")
         for lbl, sf in (("resources", rep.resources), ("prompts", rep.prompts)):
@@ -629,10 +628,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Audit tool/surface mapping, schema_sha256 drift, and unsupported schema keywords.",
         description=(
             "Compares tool/surface mapping, arg-name additions/removals, unsupported JSON Schema "
-            "keywords, and per-tool schema_sha256 digests when recorded (catching in-place "
-            "semantic mutations). Legacy rules without schema_sha256 keep arg-name and "
-            "unsupported-keyword comparison only; resource templates and prompt args are not "
-            "compared; raw-array tools JSON omits surface data."
+            "keywords, and per-tool schema_sha256 digests of inputSchema only (tool-level "
+            "description, annotations, and outputSchema are not hashed). Legacy rules without "
+            "schema_sha256 compare arg names and unsupported keywords only; resource templates "
+            "and prompt args are not compared; raw-array tools JSON omits surface data."
         ),
         allow_abbrev=False,
     )
