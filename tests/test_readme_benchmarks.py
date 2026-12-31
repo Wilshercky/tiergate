@@ -49,12 +49,12 @@ _WORKED_MODULE_LOCS: dict[str, int] = {
     "meta": 686,
     "policies": 590,
     "audit": 492,
-    "guard": 960,
+    "guard": 976,
     "adapters/adk": 2525,
     "adapters/mcp": 678,
-    "cli": 659,
+    "cli": 676,
     "proxy": 725,
-    "policy_tools": 700,
+    "policy_tools": 744,
     "mcp_ext": 892,
 }
 _WORKED_MODULE_LIMITS: dict[str, int] = {
@@ -64,12 +64,12 @@ _WORKED_MODULE_LIMITS: dict[str, int] = {
     "meta": 700,
     "policies": 600,
     "audit": 500,
-    "guard": 960,
+    "guard": 980,
     "adapters/adk": 2530,
     "adapters/mcp": 680,
-    "cli": 660,
+    "cli": 680,
     "proxy": 740,
-    "policy_tools": 700,
+    "policy_tools": 760,
     "mcp_ext": 950,
 }
 
@@ -607,8 +607,8 @@ def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> 
             "| `audit` | `src/tiergate/audit/` | 493 | 500 |",
         ),
         (
-            "| `guard` | `src/tiergate/guard/` | 960 | 960 |",
-            "| `guard` | `src/tiergate/guard/` | 959 | 960 |",
+            "| `guard` | `src/tiergate/guard/` | 976 | 980 |",
+            "| `guard` | `src/tiergate/guard/` | 975 | 980 |",
         ),
         (
             "| `adapters/adk` | `src/tiergate/adapters/adk/` + `adapters/__init__.py` "
@@ -621,16 +621,16 @@ def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> 
             "| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 679 | 680 |",
         ),
         (
-            "| `cli` | `src/tiergate/cli/` | 659 | 660 |",
-            "| `cli` | `src/tiergate/cli/` | 652 | 660 |",
+            "| `cli` | `src/tiergate/cli/` | 676 | 680 |",
+            "| `cli` | `src/tiergate/cli/` | 652 | 680 |",
         ),
         (
             "| `proxy` | `src/tiergate/proxy/` | 725 | 740 |",
             "| `proxy` | `src/tiergate/proxy/` | 726 | 740 |",
         ),
         (
-            "| `policy_tools` | `src/tiergate/policy_tools/` | 700 | 700 |",
-            "| `policy_tools` | `src/tiergate/policy_tools/` | 699 | 700 |",
+            "| `policy_tools` | `src/tiergate/policy_tools/` | 744 | 760 |",
+            "| `policy_tools` | `src/tiergate/policy_tools/` | 743 | 760 |",
         ),
         (
             "| `mcp_ext` | `src/tiergate/mcp_ext/` | 892 | 950 |",

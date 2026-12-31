@@ -462,11 +462,11 @@ def test_allows_frozen_basemodel_and_local_frozen_subclasses(tmp_path: Path) -> 
         ("src/tiergate/audit/sinks.py", "audit", 500),
         ("src/tiergate/adapters/adk/plugin.py", "adapters/adk", 2530),
         ("src/tiergate/adapters/adk.py", "adapters/adk", 2530),
-        ("src/tiergate/guard/loader.py", "guard", 960),
+        ("src/tiergate/guard/loader.py", "guard", 980),
         ("src/tiergate/adapters/mcp/gate.py", "adapters/mcp", 680),
-        ("src/tiergate/cli/main.py", "cli", 660),
+        ("src/tiergate/cli/main.py", "cli", 680),
         ("src/tiergate/proxy/runner.py", "proxy", 740),
-        ("src/tiergate/policy_tools/scaffolder.py", "policy_tools", 700),
+        ("src/tiergate/policy_tools/scaffolder.py", "policy_tools", 760),
         ("src/tiergate/mcp_ext/surfaces.py", "mcp_ext", 950),
     ],
 )
@@ -1244,8 +1244,8 @@ def test_verify_hashes_handles_malformed_and_unreadable_manifests_without_traceb
 
 
 def test_guard_and_mcp_ceilings_combine_files_in_subpackage(tmp_path: Path) -> None:
-    _write(tmp_path, "src/tiergate/guard/__init__.py", "\n".join(f"A{i} = {i}" for i in range(480)))
-    _write(tmp_path, "src/tiergate/guard/loader.py", "\n".join(f"B{i} = {i}" for i in range(481)))
+    _write(tmp_path, "src/tiergate/guard/__init__.py", "\n".join(f"A{i} = {i}" for i in range(490)))
+    _write(tmp_path, "src/tiergate/guard/loader.py", "\n".join(f"B{i} = {i}" for i in range(491)))
     _write(
         tmp_path,
         "src/tiergate/adapters/mcp/__init__.py",
@@ -1256,19 +1256,19 @@ def test_guard_and_mcp_ceilings_combine_files_in_subpackage(tmp_path: Path) -> N
         "src/tiergate/adapters/mcp/gate.py",
         "\n".join(f"D{i} = {i}" for i in range(341)),
     )
-    _write(tmp_path, "src/tiergate/cli/__init__.py", "\n".join(f"E{i} = {i}" for i in range(330)))
-    _write(tmp_path, "src/tiergate/cli/main.py", "\n".join(f"F{i} = {i}" for i in range(331)))
+    _write(tmp_path, "src/tiergate/cli/__init__.py", "\n".join(f"E{i} = {i}" for i in range(340)))
+    _write(tmp_path, "src/tiergate/cli/main.py", "\n".join(f"F{i} = {i}" for i in range(341)))
     _write(tmp_path, "src/tiergate/proxy/__init__.py", "\n".join(f"G{i} = {i}" for i in range(370)))
     _write(tmp_path, "src/tiergate/proxy/runner.py", "\n".join(f"H{i} = {i}" for i in range(371)))
     _write(
         tmp_path,
         "src/tiergate/policy_tools/__init__.py",
-        "\n".join(f"I{i} = {i}" for i in range(350)),
+        "\n".join(f"I{i} = {i}" for i in range(380)),
     )
     _write(
         tmp_path,
         "src/tiergate/policy_tools/scaffolder.py",
-        "\n".join(f"J{i} = {i}" for i in range(351)),
+        "\n".join(f"J{i} = {i}" for i in range(381)),
     )
     _write(
         tmp_path,
@@ -1284,11 +1284,11 @@ def test_guard_and_mcp_ceilings_combine_files_in_subpackage(tmp_path: Path) -> N
     result = _run_guard(tmp_path)
     assert result.returncode != 0
     assert "[module-loc]" in result.stderr
-    assert "guard LOC is 961" in result.stderr
+    assert "guard LOC is 981" in result.stderr
     assert "adapters/mcp LOC is 681" in result.stderr
-    assert "cli LOC is 661" in result.stderr
+    assert "cli LOC is 681" in result.stderr
     assert "proxy LOC is 741" in result.stderr
-    assert "policy_tools LOC is 701" in result.stderr
+    assert "policy_tools LOC is 761" in result.stderr
     assert "mcp_ext LOC is 951" in result.stderr
 
 

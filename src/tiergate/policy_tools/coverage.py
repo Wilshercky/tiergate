@@ -17,6 +17,9 @@ class ToolSchemaDrift:
     undeclared_upstream_args: tuple[str, ...] = ()
     stale_policy_args: tuple[str, ...] = ()
     unsupported_schema_keywords: tuple[str, ...] = ()
+    recorded_schema_sha256: str | None = None
+    current_schema_sha256: str | None = None
+    schema_hash_changed: bool = False
 
 
 @dataclass(frozen=True)
@@ -112,17 +115,23 @@ def evaluate_policy_coverage(
             continue
         cov.append((name, v := rule.verdict.value))
         counts[v] += 1
-        _, warn = sc._map_tool_rule(name, raw := adv[name], "deny")  # pyright: ignore[reportPrivateUsage]
+        raw = adv[name]
+        rec = bundle.tool_schema_hashes.get(name)
+        cur = sc.compute_tool_schema_sha256(raw) if rec is not None else None
+        changed = rec is not None and rec != cur
+        _, warn = sc._map_tool_rule(name, raw, "deny")  # pyright: ignore[reportPrivateUsage]
         pargs = set(rule.args_model.model_fields)
         if rule.verdict is PolicyGateVerdict.DENY and not pargs and warn is not None:
             deg.append(name)
+            if changed:
+                dr.append(ToolSchemaDrift(name, (), (), (), rec, cur, True))
             continue
         rp: object = cast(dict[str, object], raw).get("properties") if type(raw) is dict else None
         ua = {str(k) for k in cast(dict[object, object], rp)} if type(rp) is dict else set[str]()
         u, st = tuple(sorted(ua - pargs)), tuple(sorted(pargs - ua))
         uns = _unsupported_keywords(adv[name]) or (("unsupported_schema",) if warn else ())
-        if u or st or uns:
-            dr.append(ToolSchemaDrift(name, u, st, uns))
+        if u or st or uns or changed:
+            dr.append(ToolSchemaDrift(name, u, st, uns, rec, cur, changed))
     stale = tuple(sorted(set(rules) - set(adv)))
     rc = _res_cov(bundle, resource_uris) if (include_resources or bundle.resources) else None
     pr: Mapping[str, object] = bundle.prompts.rules if bundle.prompts is not None else {}

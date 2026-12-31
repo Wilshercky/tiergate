@@ -24,6 +24,7 @@ type FieldKind = Literal["str", "int", "float", "bool", "list"]
 type _Sf = Literal["resource", "prompt"]
 SCALAR_MAP: dict[ScalarKind, type[Any]] = {"str": str, "int": int, "float": float, "bool": bool}
 _SCH_RE, _RAW_SCH = re.compile(r"^[a-z][a-z0-9+.-]*$"), re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*$")
+_SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")
 _PORTS = MappingProxyType({"http": 80, "https": 443, "ws": 80, "wss": 443, "ftp": 21, "ssh": 22})
 _RC, _NON_STR = PolicyReasonCode, ("items", "ge", "le", "gt", "lt", "min_items", "max_items")
 RESERVED_FIELDS = frozenset({"model_config", "tool_context"})
@@ -50,6 +51,11 @@ def check_regex(pat: str, lbl: str) -> str:
     except re.error as exc:
         raise ValueError(f"Invalid regex on {lbl}: {exc}") from exc
     return pat
+
+
+def check_sha256(v: object) -> str:
+    req(type(v) is str and _SHA256_RE.fullmatch(v) is not None, "Invalid schema_sha256")
+    return cast(str, v)
 
 
 def exact_type[T](t: type[T], v: object) -> T:
@@ -201,6 +207,16 @@ class PolicyBundle(BaseModel):
     tools: ToolPolicy
     resources: ResourcePolicy | None = None
     prompts: PromptPolicy | None = None
+    tool_schema_hashes: Mapping[StrictStr, StrictStr] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _validate_hashes(self) -> PolicyBundle:
+        h = self.tool_schema_hashes
+        for k, v in h.items():
+            req(k in self.tools.rules, f"Unknown tool in tool_schema_hashes: {k!r}")
+            check_sha256(v)
+        object.__setattr__(self, "tool_schema_hashes", MappingProxyType(dict(h)))
+        return self
 
 
 class SurfaceDecision(BaseModel):

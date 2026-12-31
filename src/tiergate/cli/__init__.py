@@ -400,12 +400,16 @@ def _run_init(args: argparse.Namespace, *, has_sep: bool, upstream_argv: tuple[s
     verdict = cast(Literal["deny", "require_approval"], args.default_verdict)
     fmt = cast(Literal["json", "yaml"], args.format)
     inc_res, inc_prm = bool(args.include_resources), bool(args.include_prompts)
+    inc_sha = not bool(args.no_schema_hashes)
     if from_json is not None:
         if args.scrub_env or args.env_allowlist is not None:
             raise ValueError("--scrub-env and --env-allowlist require '-- <cmd> [args...]'")
-        res = scaffold_policy_from_tools_json(
-            from_json, default_verdict=verdict, include_resources=inc_res, include_prompts=inc_prm
-        )
+        kw_i = {
+            "include_resources": inc_res,
+            "include_prompts": inc_prm,
+            "include_schema_hashes": inc_sha,
+        }
+        res = scaffold_policy_from_tools_json(from_json, default_verdict=verdict, **kw_i)
     else:
         if not upstream_argv or not upstream_argv[0].strip():
             raise ValueError("init '-- <cmd> [args...]' requires a non-empty command")
@@ -426,6 +430,7 @@ def _run_init(args: argparse.Namespace, *, has_sep: bool, upstream_argv: tuple[s
             include_prompts=inc_prm,
             resource_uris=uris,
             prompt_names=prompts,
+            include_schema_hashes=inc_sha,
         )
     rendered = format_policy_document(res.document, fmt=fmt)
     if args.output is not None:
@@ -455,6 +460,9 @@ def _format_coverage_json(rep: PolicyCoverageReport) -> dict[str, JsonValue]:
             "undeclared_upstream_args": d.undeclared_upstream_args,
             "stale_policy_args": d.stale_policy_args,
             "unsupported_schema_keywords": d.unsupported_schema_keywords,
+            "recorded_schema_sha256": d.recorded_schema_sha256,
+            "current_schema_sha256": d.current_schema_sha256,
+            "schema_hash_changed": d.schema_hash_changed,
         }
         for d in rep.schema_drift
     ]
@@ -516,7 +524,13 @@ def _run_coverage(
                 ("stale_args", d.stale_policy_args),
                 ("unsupported", d.unsupported_schema_keywords),
             )
-            pts = (f"{k}={','.join(ascii(x)[1:-1] for x in v)}" for k, v in fs if v)
+            pts = [f"{k}={','.join(ascii(x)[1:-1] for x in v)}" for k, v in fs if v]
+            if d.schema_hash_changed:
+                r12, c12 = (
+                    (d.recorded_schema_sha256 or "")[:12],
+                    (d.current_schema_sha256 or "")[:12],
+                )
+                pts.append(f"schema_hash_changed={r12}->{c12}")
             ls.append(f"  drift {ascii(d.tool)[1:-1]}: {'; '.join(pts)}")
         for lbl, sf in (("resources", rep.resources), ("prompts", rep.prompts)):
             if sf is not None:
@@ -599,6 +613,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--force", action="store_true", help="Overwrite existing --output file.")
     p_init.add_argument("--include-resources", action="store_true", help="Include resources stub.")
     p_init.add_argument("--include-prompts", action="store_true", help="Include prompts stub.")
+    p_init.add_argument("--no-schema-hashes", action="store_true", help="Omit schema_sha256.")
     p_init.add_argument("--scrub-env", action="store_true", help="Scrub live subprocess env.")
     p_init.add_argument("--env-allowlist", action="append", default=None, metavar="KEY[,KEY...]")
 
@@ -611,11 +626,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_cov = sub.add_parser(
         "coverage",
-        help="Audit tool/surface mapping, arg-name drift, and unsupported schema keywords.",
+        help="Audit tool/surface mapping, schema_sha256 drift, and unsupported schema keywords.",
         description=(
-            "Compares tool/surface mapping, arg-name additions/removals, and unsupported JSON "
-            "Schema keywords; per-arg type/nullability/required/enum/bounds, resource templates, "
-            "and prompt args are not compared; raw-array tools JSON omits surface data."
+            "Compares tool/surface mapping, arg-name additions/removals, unsupported JSON Schema "
+            "keywords, and per-tool schema_sha256 digests when recorded (catching in-place "
+            "semantic mutations). Legacy rules without schema_sha256 keep arg-name and "
+            "unsupported-keyword comparison only; resource templates and prompt args are not "
+            "compared; raw-array tools JSON omits surface data."
         ),
         allow_abbrev=False,
     )
