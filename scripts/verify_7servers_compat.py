@@ -148,19 +148,39 @@ def _build_specs(root: Path, work: Path, url: str) -> list[ServerSpec]:
 
 def _scan_ps(my_pid: int) -> tuple[list[tuple[int, int, int, str]], set[int]]:
     if (ps := shutil.which("ps")) is None:
-        return [], set()
-    out = subprocess.run([ps, "-Ao", _PS_FMT], capture_output=True, text=True, timeout=10).stdout  # noqa: S603
+        raise VerifierSetupError("'ps' not found on PATH; cannot verify orphan processes")
+    try:
+        res = subprocess.run(  # noqa: S603
+            [ps, "-Ao", _PS_FMT],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        err_msg = " ".join(str(exc).split())
+        raise VerifierSetupError(f"Failed to run 'ps' for orphan verification: {err_msg}") from exc
+    if res.returncode != 0:
+        detail = " ".join((res.stderr or "").split()) or f"exit code {res.returncode}"
+        raise VerifierSetupError(f"'ps' failed during orphan verification: {detail}")
+    out = res.stdout
     rows: list[tuple[int, int, int, str]] = []
     kids: dict[int, list[int]] = {}
+    seen_self = False
     for ln in out.splitlines():
         parts = ln.strip().split(None, 3)
         if len(parts) != 4 or not all(p.isdigit() for p in parts[:3]):
             continue
         pid, ppid, pgid, cmd = int(parts[0]), int(parts[1]), int(parts[2]), parts[3]
-        if pid == my_pid or (ppid == my_pid and _PS_FMT in cmd):
+        if pid == my_pid:
+            seen_self = True
+            continue
+        if ppid == my_pid and _PS_FMT in cmd:
             continue
         rows.append((pid, ppid, pgid, cmd))
         kids.setdefault(ppid, []).append(pid)
+    if not seen_self:
+        raise VerifierSetupError("'ps' returned empty or incomplete process table")
     desc, st = set[int](), list(kids.get(my_pid, ()))
     while st:
         if (pid := st.pop()) not in desc:
@@ -192,7 +212,11 @@ def _count_orphans(my_pid: int, pids: set[int], pgids: set[int], tag: str) -> in
 
 
 def _cli(
-    args: Sequence[str], env: Mapping[str, str], pids: set[int], pgids: set[int]
+    args: Sequence[str],
+    env: Mapping[str, str],
+    pids: set[int],
+    pgids: set[int],
+    tag: str = "",
 ) -> subprocess.CompletedProcess[str]:
     cmd = [sys.executable, "-m", "tiergate.cli", *args]
     proc = subprocess.Popen(  # noqa: S603
@@ -205,6 +229,29 @@ def _cli(
     )
     pids.add(proc.pid)
     pgids.add(proc.pid)
+    run_tag = tag or env.get("TIERGATE_COMPAT_RUN_TAG", "")
+    done, lock = threading.Event(), threading.Lock()
+    snap_pids, snap_pgids = set[int](), set[int]()
+    snap_err: list[VerifierSetupError] = []
+    my_pid = os.getpid()
+
+    def _poll() -> None:
+        while True:
+            try:
+                cur_pids, cur_pgids = set[int](), set[int]()
+                _snapshot_live(my_pid, run_tag, cur_pids, cur_pgids)
+                with lock:
+                    snap_pids.update(cur_pids)
+                    snap_pgids.update(cur_pgids)
+            except VerifierSetupError as exc:
+                with lock:
+                    snap_err.append(exc)
+                return
+            if done.wait(0.03):
+                return
+
+    poller = threading.Thread(target=_poll, daemon=True)
+    poller.start()
     try:
         out, err = proc.communicate(timeout=35)
     except subprocess.TimeoutExpired:
@@ -212,6 +259,15 @@ def _cli(
             os.killpg(proc.pid, signal.SIGKILL)
         proc.communicate(timeout=5)
         raise
+    finally:
+        done.set()
+        poller.join(timeout=12.0)
+        with lock:
+            pids.update(snap_pids)
+            pgids.update(snap_pgids)
+            poll_err = snap_err[0] if snap_err else None
+    if poll_err is not None:
+        raise poll_err
     return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
 
@@ -368,9 +424,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         srv.shutdown()
         srv.server_close()
         time.sleep(0.2)
-        orphans = _count_orphans(os.getpid(), pids, pgids, tag)
-        if orphans != 0:
-            print(f"Error: {orphans} orphan child process(es) still alive", file=sys.stderr)
+        try:
+            orphans = _count_orphans(os.getpid(), pids, pgids, tag)
+        except VerifierSetupError as exc:
+            if setup_err is None:
+                setup_err = str(exc)
+        else:
+            if orphans != 0:
+                print(f"Error: {orphans} orphan child process(es) still alive", file=sys.stderr)
     if setup_err is not None:
         print(f"Error: {setup_err}", file=sys.stderr)
         return 2

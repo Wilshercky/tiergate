@@ -7,13 +7,16 @@ import importlib.util
 import io
 import json
 import os
+import signal
 import subprocess
 import sys
+import time
 import types
+import uuid
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from pydantic import AnyUrl
@@ -454,7 +457,7 @@ def test_b2_and_n8_verify_7servers_orphan_uri_denial_and_missing_build(
     v7 = importlib.util.module_from_spec(spec)
     sys.modules["v7"] = v7
     spec.loader.exec_module(v7)
-    tag = "tiergate-7s-testorphan"
+    tag = f"tiergate-7s-testorphan-{uuid.uuid4().hex[:8]}"
     proc = subprocess.Popen(  # noqa: S603
         [sys.executable, "-c", f"import time; _={tag!r}; time.sleep(20)"], start_new_session=True
     )
@@ -498,3 +501,214 @@ def test_b2_and_n8_verify_7servers_orphan_uri_denial_and_missing_build(
     assert v7.main(["--servers-dir", str(tmp_path)]) == 2
     err = capsys.readouterr().err
     assert ("Error:" in err, "Traceback" in err, "AssertionError" in err) == (True, False, False)
+
+
+def _load_v7() -> Any:
+    spec = importlib.util.spec_from_file_location(
+        "v7", REPO_ROOT / "scripts/verify_7servers_compat.py"
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["v7"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_d1_verify_7servers_cli_snapshots_detached_orphan_and_fails_cleanly(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    v7 = _load_v7()
+    stub_pkg = tmp_path / "tiergate"
+    stub_pkg.mkdir()
+    (stub_pkg / "__init__.py").write_text("", encoding="utf-8")
+    pid_file = tmp_path / "leaked.pid"
+    (stub_pkg / "cli.py").write_text(
+        "import os, pathlib, subprocess, sys, time\n"
+        "p = subprocess.Popen(\n"
+        "    [sys.executable, '-c', 'import time; time.sleep(30)'],\n"
+        "    stdin=subprocess.DEVNULL,\n"
+        "    stdout=subprocess.DEVNULL,\n"
+        "    stderr=subprocess.DEVNULL,\n"
+        "    start_new_session=True,\n"
+        ")\n"
+        "pathlib.Path(os.environ['LEAK_PID_FILE']).write_text(str(p.pid), encoding='utf-8')\n"
+        "time.sleep(0.25)\n",
+        encoding="utf-8",
+    )
+    sdir = tmp_path / "servers"
+    (sdir / "src").mkdir(parents=True)
+    observed: dict[str, Any] = {}
+
+    def _fake_verify_one(
+        _spec: Any, _work: Path, sdk_ver: str, tag: str, pids: set[int], pgids: set[int]
+    ) -> dict[str, Any]:
+        env = {
+            **os.environ,
+            "PYTHONPATH": str(tmp_path),
+            "LEAK_PID_FILE": str(pid_file),
+            "TIERGATE_COMPAT_RUN_TAG": tag,
+        }
+        res = v7._cli(["init"], env, pids, pgids)
+        assert res.returncode == 0, res.stderr
+        observed["tag"], observed["pids"], observed["pgids"] = tag, set(pids), set(pgids)
+        return {
+            "name": "stub",
+            "sdk_version": sdk_ver,
+            "tool_count": 1,
+            "degraded_deny_count": 0,
+            "listed_tools_count": 1,
+            "uri_reject_ok": None,
+            "resource_allow_ok": None,
+            "elapsed_sec": 0.1,
+        }
+
+    def _build_stub(*_: object) -> list[Any]:
+        return [NS(name="stub")]
+
+    monkeypatch.setattr(v7, "_sdk", lambda: (None, None, None, _FakeMcpErr, "1.30.0"))
+    monkeypatch.setattr(v7, "_build_specs", _build_stub)
+    monkeypatch.setattr(v7, "_verify_one", _fake_verify_one)
+
+    leaked_pid: int | None = None
+    try:
+        rc = v7.main(["--servers-dir", str(sdir)])
+        out = capsys.readouterr()
+        leaked_pid = int(pid_file.read_text(encoding="utf-8").strip())
+        assert rc == 1
+        assert "orphan child process(es) still alive" in out.err
+        assert "Traceback" not in out.err
+        assert "SUMMARY:" not in out.out
+        assert v7._count_orphans(os.getpid(), observed["pids"], observed["pgids"], "") >= 1
+    finally:
+        if leaked_pid is None and pid_file.is_file():
+            leaked_pid = int(pid_file.read_text(encoding="utf-8").strip())
+        if leaked_pid is not None:
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                try:
+                    os.kill(leaked_pid, sig)
+                except ProcessLookupError:
+                    break
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline:
+                    try:
+                        os.kill(leaked_pid, 0)
+                    except ProcessLookupError:
+                        break
+                    time.sleep(0.05)
+    assert v7._count_orphans(os.getpid(), observed["pids"], observed["pgids"], "") == 0
+
+
+@pytest.mark.parametrize("mode", ["missing", "nonzero"])
+def test_d4_verify_7servers_ps_missing_or_failing_fails_closed(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+) -> None:
+    v7 = _load_v7()
+    sdir = tmp_path / "servers"
+    (sdir / "src").mkdir(parents=True)
+
+    def _no_specs(*_: object) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(v7, "_sdk", lambda: (None, None, None, _FakeMcpErr, "1.30.0"))
+    monkeypatch.setattr(v7, "_build_specs", _no_specs)
+
+    real_which = v7.shutil.which
+    real_run = v7.subprocess.run
+    if mode == "missing":
+
+        def _missing_ps(name: str) -> str | None:
+            return None if name == "ps" else real_which(name)
+
+        monkeypatch.setattr(v7.shutil, "which", _missing_ps)
+    else:
+
+        def _fail_ps(cmd: Any, *args: Any, **kwargs: Any) -> Any:
+            if isinstance(cmd, list) and cmd:
+                cmd_items = [str(item) for item in cast(list[object], cmd)]
+                if Path(cmd_items[0]).name == "ps":
+                    return subprocess.CompletedProcess(
+                        cmd_items, 1, "", "ps unavailable\nsecond line\n"
+                    )
+            return real_run(cmd, *args, **kwargs)
+
+        monkeypatch.setattr(v7.subprocess, "run", _fail_ps)
+
+    with pytest.raises(v7.VerifierSetupError):
+        v7._count_orphans(os.getpid(), set(), set(), f"tiergate-7s-d4-{uuid.uuid4().hex[:8]}")
+
+    rc = v7.main(["--servers-dir", str(sdir)])
+    out = capsys.readouterr()
+    assert rc == 2
+    err_lines = [ln for ln in out.err.splitlines() if ln.strip()]
+    assert len(err_lines) == 1
+    assert err_lines[0].startswith("Error:")
+    if mode == "nonzero":
+        assert "ps unavailable second line" in err_lines[0]
+    assert "Traceback" not in out.err
+    assert "orphans=0" not in out.out
+    assert "SUMMARY:" not in out.out
+
+
+def test_n2_verify_7servers_scan_ps_handles_non_utf8_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    v7 = _load_v7()
+    shim = tmp_path / "ps"
+    raw_line = f"{os.getpid()} 1 1 python\\n999999 1 999999 arg-\\xff\\xfe-end\\n"
+    shim.write_text(
+        f"#!{sys.executable}\nimport sys\nsys.stdout.buffer.write(b'{raw_line}')\n",
+        encoding="utf-8",
+    )
+    shim.chmod(0o755)
+    real_which = v7.shutil.which
+
+    def _which_shim(name: str) -> str | None:
+        return str(shim) if name == "ps" else real_which(name)
+
+    monkeypatch.setattr(v7.shutil, "which", _which_shim)
+    rows, desc = v7._scan_ps(os.getpid())
+    assert desc == set()
+    assert any(pid == 999999 and "arg-" in cmd and "\ufffd" in cmd for pid, _, _, cmd in rows)
+
+
+@pytest.mark.parametrize("ps_stdout", ["", "1 0 1 /sbin/launchd\n"])
+def test_n3_verify_7servers_ps_empty_or_corrupt_stdout_fails_closed(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    ps_stdout: str,
+) -> None:
+    v7 = _load_v7()
+    sdir = tmp_path / "servers"
+    (sdir / "src").mkdir(parents=True)
+
+    def _no_specs(*_: object) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(v7, "_sdk", lambda: (None, None, None, _FakeMcpErr, "1.30.0"))
+    monkeypatch.setattr(v7, "_build_specs", _no_specs)
+    real_run = v7.subprocess.run
+
+    def _empty_ps(cmd: Any, *args: Any, **kwargs: Any) -> Any:
+        if isinstance(cmd, list) and cmd:
+            cmd_items = [str(item) for item in cast(list[object], cmd)]
+            if Path(cmd_items[0]).name == "ps":
+                return subprocess.CompletedProcess(cmd_items, 0, ps_stdout, "")
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(v7.subprocess, "run", _empty_ps)
+    with pytest.raises(v7.VerifierSetupError, match="empty or incomplete"):
+        v7._count_orphans(os.getpid(), set(), set(), f"tiergate-7s-n3-{uuid.uuid4().hex[:8]}")
+
+    rc = v7.main(["--servers-dir", str(sdir)])
+    out = capsys.readouterr()
+    assert rc == 2
+    err_lines = [ln for ln in out.err.splitlines() if ln.strip()]
+    assert len(err_lines) == 1
+    assert err_lines[0].startswith("Error:")
+    assert "Traceback" not in out.err
+    assert "SUMMARY:" not in out.out
