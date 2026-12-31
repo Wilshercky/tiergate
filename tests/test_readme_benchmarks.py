@@ -831,7 +831,7 @@ def _assert_security_md_parity(security_text: str) -> None:
     # 5. Model routing writable .model slot wording & 0.7.x release window
     assert "non-`None` `llm_request` with a writable `.model` attribute" in security_text
     assert "initially `None` writable `.model` slot" in security_text
-    assert "`0.7.x` (`0.7.1`, current release)" in security_text
+    assert "`0.7.x` (`0.7.2`, current release)" in security_text
     assert '"written by the agent, not checked"' in security_text
     assert "card-level truncation indicator" in security_text
 

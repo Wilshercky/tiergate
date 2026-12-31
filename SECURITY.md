@@ -4,7 +4,7 @@
 
 | Version | Supported |
 | --- | --- |
-| `0.7.x` (`0.7.1`, current release) | Yes |
+| `0.7.x` (`0.7.2`, current release) | Yes |
 | `0.6.x` (`0.6.0`) | Yes |
 | `< 0.6.0` | No |
 
