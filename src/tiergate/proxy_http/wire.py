@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import math
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import NoReturn, cast
+from typing import cast
 from urllib.parse import urlsplit
 
 MAX_BODY_BYTES, BATCH_REMOVAL_PROTOCOL_VERSION = 4 * 1024 * 1024, "2025-06-18"
-_HOST_RE = re.compile(r"^(?:\[([0-9a-fA-F:]+)\]|([A-Za-z0-9.-]+))(?::([0-9]+))?$")
+_HOST_RE = re.compile(r"^(?:\[([0-9a-fA-F:]+)\]|([A-Za-z0-9.-]+))(?::([0-9]{1,5}))?$")
+_PROTO_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 class WireGuardError(ValueError):
@@ -64,13 +66,18 @@ def _host(val: str) -> tuple[str, int | None]:
 
 
 def _origin(raw: str) -> tuple[str, str]:
-    u = urlsplit(raw)
-    bad = not raw or raw.lower() == "null" or any(c.isspace() or ord(c) < 33 for c in raw)
-    if bad or u.scheme not in {"http", "https"} or u.path or u.query or u.fragment or "@" in raw:
+    if not raw or raw.lower() == "null" or any(not 33 <= ord(c) <= 126 or c in "@?#" for c in raw):
+        raise WireGuardError(403, "Invalid Origin header")
+    try:
+        u = urlsplit(raw)
+    except ValueError:
+        raise WireGuardError(403, "Invalid Origin header") from None
+    if u.scheme not in {"http", "https"} or u.path:
         raise WireGuardError(403, "Invalid Origin header")
     host, port = _host(u.netloc)
-    base = f"[{host}]" if ":" in host else host
-    return f"{u.scheme.lower()}://{base}" + ("" if port is None else f":{port}"), host
+    return f"{u.scheme.lower()}://" + (f"[{host}]" if ":" in host else host) + (
+        "" if port is None else f":{port}"
+    ), host
 
 
 def _one(headers: Iterable[tuple[str, str]], key: str, st: int, opt: bool = False) -> str | None:
@@ -140,10 +147,10 @@ def check_body_size(
     content_length: str | None, observed_bytes: int, *, max_bytes: int = MAX_BODY_BYTES
 ) -> None:
     """Validate optional Content-Length and observed byte count against max_bytes."""
-    cl = content_length
-    if cl is not None and (not cl.isascii() or not cl.isdigit()):
+    cl = None if content_length is None else content_length.strip(" \t")
+    if cl is not None and (not cl or not cl.isascii() or not cl.isdigit()):
         raise WireGuardError(400, "Invalid Content-Length header")
-    if observed_bytes > max_bytes or (cl is not None and int(cl) > max_bytes):
+    if observed_bytes > max_bytes or (cl is not None and (len(cl) > 20 or int(cl) > max_bytes)):
         raise WireGuardError(413, "Request body exceeds maximum size")
 
 
@@ -155,8 +162,10 @@ def build_jsonrpc_error(
     return {"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": message}}
 
 
-def _no_const(_: str) -> NoReturn:
-    raise ValueError("non-finite")
+def _finite(raw: str) -> float:
+    if not math.isfinite(val := float(raw)):
+        raise ValueError("non-finite")
+    return val
 
 
 def parse_and_validate_jsonrpc_body(
@@ -164,14 +173,16 @@ def parse_and_validate_jsonrpc_body(
 ) -> dict[str, object] | list[dict[str, object]]:
     """Parse JSON-RPC body; reject malformed JSON, non-objects, and forbidden batches."""
     try:
-        parsed: object = json.loads(raw_bytes.decode("utf-8"), parse_constant=_no_const)
+        parsed: object = json.loads(
+            raw_bytes.decode("utf-8"), parse_constant=_finite, parse_float=_finite
+        )
     except (UnicodeDecodeError, json.JSONDecodeError, RecursionError, ValueError):
         raise WireGuardError(400, "Parse error", rpc_code=-32700) from None
     if isinstance(parsed, dict):
         return cast(dict[str, object], parsed)
-    if isinstance(parsed, list) and protocol_version is not None:
-        items = cast(list[object], parsed)
-        ok = protocol_version < BATCH_REMOVAL_PROTOCOL_VERSION and bool(items)
-        if ok and all(isinstance(x, dict) for x in items):
-            return [cast(dict[str, object], x) for x in items]
+    if isinstance(parsed, list) and protocol_version and _PROTO_RE.fullmatch(protocol_version):
+        its = cast(list[object], parsed)
+        ok = bool(its) and protocol_version < BATCH_REMOVAL_PROTOCOL_VERSION
+        if ok and all(isinstance(x, dict) for x in its):
+            return [cast(dict[str, object], x) for x in its]
     raise WireGuardError(400, "Invalid Request", rpc_code=-32600)

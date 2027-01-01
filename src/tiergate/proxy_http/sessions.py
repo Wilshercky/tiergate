@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import secrets
 import time
@@ -37,8 +38,9 @@ class SessionStore:
         max_sessions: int = DEFAULT_MAX_SESSIONS,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        if ttl_seconds <= 0.0 or max_sessions < 1:
-            raise ValueError("ttl_seconds must be positive and max_sessions >= 1")
+        bad_t = isinstance(ttl_seconds, bool) or not math.isfinite(ttl_seconds) or ttl_seconds <= 0
+        if bad_t or isinstance(max_sessions, bool) or max_sessions < 1:
+            raise ValueError("ttl_seconds must be positive finite and max_sessions >= 1")
         self._ttl, self._max, self._clock = ttl_seconds, max_sessions, clock
         self._sessions: dict[str, SessionRecord] = {}
 
@@ -75,8 +77,5 @@ class SessionStore:
 
     def delete(self, proxy_session_id: str) -> SessionRecord | None:
         """Remove and return the session record for both-side DELETE teardown."""
-        return (
-            self._sessions.pop(proxy_session_id, None)
-            if _SID_RE.fullmatch(proxy_session_id)
-            else None
-        )
+        sid = proxy_session_id
+        return self._sessions.pop(sid, None) if _SID_RE.fullmatch(sid) else None

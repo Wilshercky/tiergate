@@ -2154,6 +2154,23 @@ def test_rejects_forbidden_proxy_http_imports_and_calls(
     assert expected_tag in result.stderr
 
 
+@pytest.mark.parametrize("rel_path", ["src/tiergate/router.py", "src/tiergate/cli/main.py"])
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "def f() -> object:\n    import starlette\n    return starlette\n",
+        "import importlib\n\ndef f() -> object:\n    return importlib.import_module('uvicorn')\n",
+    ],
+)
+def test_rejects_lazy_http_stack_outside_proxy_http(
+    tmp_path: Path, rel_path: str, snippet: str
+) -> None:
+    _write(tmp_path, rel_path, snippet)
+    result = _run_guard(tmp_path)
+    assert result.returncode != 0
+    assert "[http-isolation]" in result.stderr
+
+
 @pytest.mark.parametrize(
     "snippet",
     [
