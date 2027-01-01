@@ -169,7 +169,7 @@ def build_ssrf_guarded_client(
                 raise SsrfError("Outbound request target mismatch")
             ips, hdrs = await _res_async(target, resolver), http.Headers(req.headers.raw)
             hdrs["host"] = target.host_header
-            ext = {**req.extensions, **({"sni_hostname": target.host} if rs == "https" else {})}
+            ext = {**req.extensions, **({"sni_hostname": th} if rs == "https" else {})}
             for i, ip in enumerate(ips):
                 url = req.url.copy_with(host=f"[{ip}]" if ":" in ip else ip)
                 out = http.Request(req.method, url, headers=hdrs, stream=req.stream, extensions=ext)

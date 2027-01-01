@@ -303,10 +303,16 @@ def test_ssrf_guards_and_client(monkeypatch: pytest.MonkeyPatch) -> None:
             with pytest.raises(exc):
                 await _send(tgt, u_ex, _r([_V4, _V6]), st_no)
             assert st_no.hosts == [_V4]
-        for tu in ("https://e.com./", "https://mcp.example.com.:8443/v1"):
+        for tu, exp_sni in (
+            ("https://e.com./", "e.com"),
+            ("https://mcp.example.com.:8443/v1", "mcp.example.com"),
+        ):
+            tr_dot = _Rec()
             assert (
-                await _send(ph.validate_upstream_url(tu), tu, _r([_V4]), _Rec())
+                await _send(ph.validate_upstream_url(tu), tu, _r([_V4]), tr_dot)
             ).status_code == 200
+            dot_sni = tr_dot.reqs[0].extensions["sni_hostname"]
+            assert (isinstance(dot_sni, str), dot_sni) == (True, exp_sni)
         assert (
             await _send(tgt, u_ex, _r([_V4, _V6]), st_500 := _StepT([500, 200]))
         ).status_code == 500

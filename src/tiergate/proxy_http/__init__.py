@@ -1,5 +1,13 @@
-"""Streamable HTTP MCP proxy guard primitives (ADR-0010, Slice 1)."""
+"""Streamable HTTP MCP proxy runtime and guard primitives (ADR-0010)."""
 
+from .app import (
+    HttpMcpProxyApp,
+    HttpProxyConfig,
+    SchemaVerifierFn,
+    build_asgi_app,
+    run_http_proxy,
+    run_http_proxy_sync,
+)
 from .headers import FORBIDDEN_HEADERS, HeaderRedactor, UpstreamAuthConfig, build_upstream_headers
 from .sessions import (
     DEFAULT_MAX_SESSIONS,
@@ -7,6 +15,13 @@ from .sessions import (
     SessionCapacityError,
     SessionRecord,
     SessionStore,
+)
+from .sse import (
+    SseError,
+    SseEventParser,
+    filter_tools_list_payload,
+    format_sse_event,
+    quarantine_jsonrpc_result,
 )
 from .ssrf import (
     ResolverFn,
@@ -38,22 +53,33 @@ __all__ = [
     "FORBIDDEN_HEADERS",
     "MAX_BODY_BYTES",
     "HeaderRedactor",
+    "HttpMcpProxyApp",
+    "HttpProxyConfig",
     "ResolverFn",
+    "SchemaVerifierFn",
     "SessionCapacityError",
     "SessionRecord",
     "SessionStore",
+    "SseError",
+    "SseEventParser",
     "SsrfError",
     "UpstreamAuthConfig",
     "UpstreamTarget",
     "WireGuardConfig",
     "WireGuardError",
+    "build_asgi_app",
     "build_jsonrpc_error",
     "build_ssrf_guarded_client",
     "build_upstream_headers",
     "check_body_size",
     "classify_and_validate_ip",
+    "filter_tools_list_payload",
+    "format_sse_event",
     "parse_and_validate_jsonrpc_body",
+    "quarantine_jsonrpc_result",
     "resolve_and_pin_host",
+    "run_http_proxy",
+    "run_http_proxy_sync",
     "validate_host_header",
     "validate_listen_config",
     "validate_origin_header",
