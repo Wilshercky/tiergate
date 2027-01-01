@@ -77,7 +77,7 @@ from tiergate.reporting import (
     evaluate_regression_gate,
 )
 
-__version__ = "0.7.3"
+__version__ = "0.7.4"
 
 __all__ = [
     "ALLOWLISTED_RUNBOOKS",

@@ -871,19 +871,18 @@ def test_n1_stalled_list_tools_does_not_wedge_concurrent_pinned_call(
         release.set()
         await t1
 
+    err = io.StringIO()
     monkeypatch.setattr(sys, "stdout", io.StringIO())
-    monkeypatch.setattr(sys, "stderr", io.StringIO())
+    monkeypatch.setattr(sys, "stderr", err)
     sdk, _ = _make_sdk(major=2, scenario=_sc, list_fn=_list_fn)
-    assert (
-        asyncio.run(
-            run_stdio_proxy(
-                McpProxyConfig(policy_path="p.json", upstream_argv=("py", "s.py")),
-                _make_bundle(),
-                _sdk=sdk,
-            )
+    rc = asyncio.run(
+        run_stdio_proxy(
+            McpProxyConfig(policy_path="p.json", upstream_argv=("py", "s.py")),
+            _make_bundle(),
+            _sdk=sdk,
         )
-        == 0
     )
+    assert rc == 0, err.getvalue()
 
 
 def test_n5_malformed_tools_and_raising_iterable_fail_closed() -> None:
@@ -911,5 +910,193 @@ def test_n5_malformed_tools_and_raising_iterable_fail_closed() -> None:
             assert res is not None
             assert _is_err(res)
             assert _body(res)["reason_code"] == "internal_error"
+
+    asyncio.run(_run())
+
+
+def _patch_short_verify_timeout(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
+    from tiergate.mcp_ext import SchemaPinGuard
+
+    orig_init = SchemaPinGuard.__init__
+
+    def _wrapped_init(self: Any, pins: Any, gate: Any, up: Any, sdk: Any, **kw: Any) -> None:
+        kw.setdefault("verify_timeout_seconds", seconds)
+        orig_init(self, pins, gate, up, sdk, **kw)
+
+    monkeypatch.setattr(SchemaPinGuard, "__init__", _wrapped_init)
+
+
+@pytest.mark.parametrize(
+    "bad_timeout", [0, 0.0, -1.0, float("nan"), float("inf"), float("-inf"), True, False]
+)
+def test_verify_timeout_invalid_values_raise_value_error(bad_timeout: Any) -> None:
+    from tiergate.adapters.mcp import TiergateMcpGate
+    from tiergate.mcp_ext import SchemaPinGuard
+    from tiergate.mcp_ext import schema_pin as sp
+
+    assert sp._VERIFY_TIMEOUT_S == 10.0  # pyright: ignore[reportPrivateUsage]
+    gate = TiergateMcpGate(_make_bundle().tools, raise_on_block=False)
+    with pytest.raises(ValueError, match="verify_timeout_seconds"):
+        SchemaPinGuard(
+            {"manage_item": _BASE_SHA}, gate, None, None, verify_timeout_seconds=bad_timeout
+        )
+
+
+@pytest.mark.parametrize("major", [1, 2])
+def test_verify_timeout_single_stalled_list_tools_fails_closed(
+    major: Literal[1, 2], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_short_verify_timeout(monkeypatch, 0.06)
+    audit_path, err, out = tmp_path / f"timeout_single_{major}.jsonl", io.StringIO(), {}
+
+    async def _list_fn(_c: str | None) -> Any:
+        await asyncio.sleep(5.0)
+        return _list_result(major, [_tool_obj(major, "manage_item", _BASE_SCHEMA)])
+
+    async def _sc(server: Any, _: dict[str, Any]) -> None:
+        out["call"] = await asyncio.wait_for(
+            _call(server, major, "manage_item", {"action": "read"}), timeout=0.5
+        )
+
+    monkeypatch.setattr(sys, "stdout", io.StringIO())
+    monkeypatch.setattr(sys, "stderr", err)
+    sdk, st = _make_sdk(major=major, scenario=_sc, list_fn=_list_fn)
+    cfg = McpProxyConfig(
+        policy_path="p.json", upstream_argv=("py", "s.py"), audit_jsonl=str(audit_path)
+    )
+    rc = asyncio.run(run_stdio_proxy(cfg, _make_bundle(), _sdk=sdk))
+    assert rc == 0, err.getvalue()
+    assert _is_err(out["call"])
+    assert _body(out["call"])["reason_code"] == PolicyReasonCode.INTERNAL_ERROR.value
+    assert st["tool_calls"] == []
+    assert "schema_sha256 failed for manage_item (upstream_timeout)" in err.getvalue()
+    assert stat.S_IMODE(os.stat(audit_path).st_mode) == 0o600
+    last = _read_audit(audit_path)[-1]
+    assert last["kind"] == AuditEventKind.POLICY_GATE.value
+    assert last["verdict"] == PolicyGateVerdict.DENY.value
+    assert last["reason_code"] == PolicyReasonCode.INTERNAL_ERROR.value
+    assert last["detail"] == "Upstream tools/list timed out during schema verification"
+
+
+def test_verify_timeout_slow_multipage_pagination_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_short_verify_timeout(monkeypatch, 0.08)
+    audit_path, err, out = tmp_path / "timeout_multipage.jsonl", io.StringIO(), {}
+
+    async def _list_fn(cur: str | None) -> Any:
+        await asyncio.sleep(0.035)
+        page = 0 if cur is None else int(cur)
+        if page < 5:
+            return _list_result(2, [], cursor=str(page + 1))
+        return _list_result(2, [_ToolCamel("manage_item", _BASE_SCHEMA)], cursor=None)
+
+    async def _sc(server: Any, _: dict[str, Any]) -> None:
+        out["call"] = await asyncio.wait_for(
+            _call(server, 2, "manage_item", {"action": "read"}), timeout=0.6
+        )
+
+    monkeypatch.setattr(sys, "stdout", io.StringIO())
+    monkeypatch.setattr(sys, "stderr", err)
+    sdk, st = _make_sdk(major=2, scenario=_sc, list_fn=_list_fn)
+    cfg = McpProxyConfig(
+        policy_path="p.json", upstream_argv=("py", "s.py"), audit_jsonl=str(audit_path)
+    )
+    rc = asyncio.run(run_stdio_proxy(cfg, _make_bundle(), _sdk=sdk))
+    assert rc == 0, err.getvalue()
+    assert _is_err(out["call"])
+    assert _body(out["call"])["reason_code"] == PolicyReasonCode.INTERNAL_ERROR.value
+    assert st["tool_calls"] == []
+    assert len(st["list_cursors"]) >= 2
+    assert "upstream_timeout" in err.getvalue()
+    last = _read_audit(audit_path)[-1]
+    assert last["reason_code"] == PolicyReasonCode.INTERNAL_ERROR.value
+    assert last["detail"] == "Upstream tools/list timed out during schema verification"
+
+
+@pytest.mark.parametrize("major", [1, 2])
+def test_verify_timeout_handshake_post_approval_stalled_list_tools_fails_closed(
+    major: Literal[1, 2], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_short_verify_timeout(monkeypatch, 0.06)
+    audit_path, err, stall, out = tmp_path / f"timeout_hs_{major}.jsonl", io.StringIO(), [False], {}
+    args = {"order_id": "ORD-1", "amount_usd": 25.0}
+
+    class _HsSess:
+        protocol_version = "2025-11-25"
+        client_params = types.SimpleNamespace(
+            protocol_version="2025-11-25",
+            capabilities=types.SimpleNamespace(
+                elicitation=types.SimpleNamespace(form=object(), url=None)
+            ),
+        )
+
+        async def elicit_form(self, message: str, requested_schema: dict[str, Any]) -> Any:
+            _ = (message, requested_schema)
+            stall[0] = True
+            return types.SimpleNamespace(action="accept", content={"confirm": True})
+
+    async def _list_fn(_c: str | None) -> Any:
+        if stall[0]:
+            await asyncio.sleep(5.0)
+        return _list_result(major, [_tool_obj(major, "issue_refund", _REFUND_SCHEMA)])
+
+    async def _sc(server: Any, _: dict[str, Any]) -> None:
+        out["call"] = await asyncio.wait_for(
+            _call(server, major, "issue_refund", args, session=_HsSess()), timeout=0.5
+        )
+
+    monkeypatch.setattr(sys, "stdout", io.StringIO())
+    monkeypatch.setattr(sys, "stderr", err)
+    sdk, st = _make_sdk(major=major, scenario=_sc, list_fn=_list_fn)
+    cfg = McpProxyConfig(
+        policy_path="p.json",
+        upstream_argv=("py", "s.py"),
+        enable_elicitation=True,
+        approval_ttl_seconds=60.0,
+        audit_jsonl=str(audit_path),
+    )
+    bundle = _make_bundle(include_pin=False, include_refund=True)
+    rc = asyncio.run(run_stdio_proxy(cfg, bundle, _sdk=sdk))
+    assert rc == 0, err.getvalue()
+    assert _is_err(out["call"])
+    assert _body(out["call"])["reason_code"] == PolicyReasonCode.APPROVAL_REJECTED.value
+    assert st["tool_calls"] == []
+    assert "schema_sha256 failed for issue_refund (upstream_timeout)" in err.getvalue()
+    assert stat.S_IMODE(os.stat(audit_path).st_mode) == 0o600
+    evs = _read_audit(audit_path)
+    assert any(
+        e["kind"] == AuditEventKind.POLICY_GATE.value
+        and e["verdict"] == PolicyGateVerdict.DENY.value
+        and e["reason_code"] == PolicyReasonCode.INTERNAL_ERROR.value
+        and e["detail"] == "Upstream tools/list timed out during schema verification"
+        for e in evs
+    )
+
+
+def test_verify_timeout_external_cancellation_propagates() -> None:
+    from tiergate.adapters.mcp import TiergateMcpGate
+    from tiergate.mcp_ext import SchemaPinGuard
+
+    gate = TiergateMcpGate(_make_bundle().tools, raise_on_block=False)
+
+    async def _run() -> None:
+        started, hold = asyncio.Event(), asyncio.Event()
+
+        async def _list_tools(*, params: Any = None) -> Any:
+            _ = params
+            started.set()
+            await hold.wait()
+            return _list_result(2, [_ToolCamel("manage_item", _BASE_SCHEMA)])
+
+        up = types.SimpleNamespace(list_tools=_list_tools)
+        guard = SchemaPinGuard(
+            {"manage_item": _BASE_SHA}, gate, up, None, verify_timeout_seconds=1.0
+        )
+        task = asyncio.create_task(guard.verify_before_call("manage_item"))
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
 
     asyncio.run(_run())
