@@ -464,10 +464,11 @@ def test_allows_frozen_basemodel_and_local_frozen_subclasses(tmp_path: Path) -> 
         ("src/tiergate/adapters/adk.py", "adapters/adk", 2530),
         ("src/tiergate/guard/loader.py", "guard", 980),
         ("src/tiergate/adapters/mcp/gate.py", "adapters/mcp", 680),
-        ("src/tiergate/cli/main.py", "cli", 680),
+        ("src/tiergate/cli/main.py", "cli", 760),
         ("src/tiergate/proxy/runner.py", "proxy", 740),
         ("src/tiergate/policy_tools/scaffolder.py", "policy_tools", 760),
         ("src/tiergate/mcp_ext/surfaces.py", "mcp_ext", 1020),
+        ("src/tiergate/proxy_http/wire.py", "proxy_http", 900),
     ],
 )
 def test_per_module_loc_ceilings_pass_at_limit_and_fail_above(
@@ -1256,8 +1257,8 @@ def test_guard_and_mcp_ceilings_combine_files_in_subpackage(tmp_path: Path) -> N
         "src/tiergate/adapters/mcp/gate.py",
         "\n".join(f"D{i} = {i}" for i in range(341)),
     )
-    _write(tmp_path, "src/tiergate/cli/__init__.py", "\n".join(f"E{i} = {i}" for i in range(340)))
-    _write(tmp_path, "src/tiergate/cli/main.py", "\n".join(f"F{i} = {i}" for i in range(341)))
+    _write(tmp_path, "src/tiergate/cli/__init__.py", "\n".join(f"E{i} = {i}" for i in range(380)))
+    _write(tmp_path, "src/tiergate/cli/main.py", "\n".join(f"F{i} = {i}" for i in range(381)))
     _write(tmp_path, "src/tiergate/proxy/__init__.py", "\n".join(f"G{i} = {i}" for i in range(370)))
     _write(tmp_path, "src/tiergate/proxy/runner.py", "\n".join(f"H{i} = {i}" for i in range(371)))
     _write(
@@ -1280,16 +1281,27 @@ def test_guard_and_mcp_ceilings_combine_files_in_subpackage(tmp_path: Path) -> N
         "src/tiergate/mcp_ext/surfaces.py",
         "\n".join(f"L{i} = {i}" for i in range(511)),
     )
+    _write(
+        tmp_path,
+        "src/tiergate/proxy_http/__init__.py",
+        "\n".join(f"M{i} = {i}" for i in range(450)),
+    )
+    _write(
+        tmp_path,
+        "src/tiergate/proxy_http/wire.py",
+        "\n".join(f"N{i} = {i}" for i in range(451)),
+    )
 
     result = _run_guard(tmp_path)
     assert result.returncode != 0
     assert "[module-loc]" in result.stderr
     assert "guard LOC is 981" in result.stderr
     assert "adapters/mcp LOC is 681" in result.stderr
-    assert "cli LOC is 681" in result.stderr
+    assert "cli LOC is 761" in result.stderr
     assert "proxy LOC is 741" in result.stderr
     assert "policy_tools LOC is 761" in result.stderr
     assert "mcp_ext LOC is 1021" in result.stderr
+    assert "proxy_http LOC is 901" in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -2073,3 +2085,86 @@ def test_rejects_forbidden_mcp_ext_imports_and_calls(
     assert "src/tiergate/mcp_ext/surfaces.py:" in result.stderr
     assert expected_tag in result.stderr
     assert "[unbucketed-module]" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    "rel_path",
+    [
+        "src/tiergate/router.py",
+        "src/tiergate/cli/main.py",
+        "src/tiergate/proxy/stdio.py",
+        "src/tiergate/proxy_http/wire.py",
+    ],
+)
+@pytest.mark.parametrize("mod", ["starlette", "starlette.applications", "uvicorn"])
+def test_rejects_eager_or_outside_http_stack_imports(
+    tmp_path: Path, rel_path: str, mod: str
+) -> None:
+    _write(tmp_path, rel_path, f"import {mod}\n")
+    result = _run_guard(tmp_path)
+    assert result.returncode != 0
+    assert "[http-isolation]" in result.stderr
+
+
+def test_allows_lazy_http_stack_and_cli_http_proxy_dispatch(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "src/tiergate/proxy_http/server.py",
+        "import importlib\n\n"
+        "def load_http() -> tuple[object, object]:\n"
+        "    import starlette\n"
+        "    uvicorn = importlib.import_module('uvicorn')\n"
+        "    return (starlette, uvicorn)\n",
+    )
+    _write(
+        tmp_path,
+        "src/tiergate/cli/main.py",
+        "import importlib\n\n"
+        "def _dispatch_mcp_http_proxy() -> object:\n"
+        "    from tiergate.proxy_http import WireGuardConfig\n"
+        "    return (WireGuardConfig, importlib.import_module('tiergate.proxy_http.wire'))\n",
+    )
+    result = _run_guard(tmp_path)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    ("snippet", "expected_tag"),
+    [
+        ("import mcp\n", "[mcp-isolation]"),
+        ("from google.adk.agents import LlmAgent\n", "[adk-isolation]"),
+        (
+            "import importlib\n\ndef f() -> object:\n"
+            "    return importlib.import_module('google.adk')\n",
+            "[http-isolation]",
+        ),
+        ("import tiergate.adapters.adk\n", "[http-isolation]"),
+        ("import os\n\ndef f() -> int:\n    return os.system('ls')\n", "[http-isolation]"),
+        ("import os\n\ndef f() -> object:\n    return os.popen('ls')\n", "[http-isolation]"),
+        ("def f(x: str) -> object:\n    return eval(x)\n", "[http-isolation]"),
+        ("def f(x: str) -> None:\n    exec(x)\n", "[http-isolation]"),
+    ],
+)
+def test_rejects_forbidden_proxy_http_imports_and_calls(
+    tmp_path: Path, snippet: str, expected_tag: str
+) -> None:
+    _write(tmp_path, "src/tiergate/proxy_http/wire.py", snippet)
+    result = _run_guard(tmp_path)
+    assert result.returncode != 0
+    assert expected_tag in result.stderr
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import tiergate.proxy_http\n",
+        "from tiergate import proxy_http\n",
+        "def _dispatch_mcp_proxy() -> object:\n    import tiergate.proxy_http\n    return 1\n",
+        'def f() -> object:\n    return __import__("tiergate", fromlist=["proxy_http"])\n',
+    ],
+)
+def test_rejects_non_dispatch_cli_proxy_http_imports(tmp_path: Path, snippet: str) -> None:
+    _write(tmp_path, "src/tiergate/cli/main.py", snippet)
+    result = _run_guard(tmp_path)
+    assert result.returncode != 0
+    assert "[cli-isolation]" in result.stderr

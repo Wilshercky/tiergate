@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AST harness guard for ADR-0001..0009 isolation, LOC, frozen models, and SHA-256."""
+"""AST harness guard for ADR-0001..0010 isolation, LOC, frozen models, and SHA-256."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import hashlib
 import json
 import re
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -28,10 +28,11 @@ MODULE_LOC_LIMITS: Mapping[str, int] = MappingProxyType(
         "adapters/adk": 2530,
         "guard": 980,
         "adapters/mcp": 680,
-        "cli": 680,
+        "cli": 760,
         "proxy": 740,
         "policy_tools": 760,
         "mcp_ext": 1020,
+        "proxy_http": 900,
     }
 )
 IMMUTABLE_OPTIMIZER_TARGETS: tuple[str, ...] = (
@@ -54,6 +55,7 @@ _CLI_FORBIDDEN_TIERGATE_SUBPKGS = frozenset({"adapters", "context", "graph", "me
 _POLICY_TOOLS_PROXY_ALLOWED_FUNCS = frozenset({"inspect_live_stdio", "_inspect_live_stdio"})
 _FORBIDDEN_OS_CALLS = frozenset({"system", "popen"})
 _FORBIDDEN_DIRECT_CALLS = frozenset({"eval", "exec"})
+_HTTP_STACK_PREFIXES = ("starlette", "uvicorn")
 _CLI_STDLIB_MODULES = frozenset(sys.stdlib_module_names)
 
 
@@ -106,6 +108,12 @@ def _is_mcp_ext_module(rel: Path) -> bool:
     return len(rel.parts) >= 4 and rel.parts[:3] == ("src", "tiergate", "mcp_ext")
 
 
+def _is_proxy_http_module(rel: Path) -> bool:
+    if not _is_src(rel):
+        return False
+    return len(rel.parts) >= 4 and rel.parts[:3] == ("src", "tiergate", "proxy_http")
+
+
 def _classify_module(rel: Path) -> str | None:
     if not _is_src(rel):
         return None
@@ -123,6 +131,7 @@ def _classify_module(rel: Path) -> str | None:
         "proxy",
         "policy_tools",
         "mcp_ext",
+        "proxy_http",
     }:
         return sub[0]
     if sub[0] == "adapters":
@@ -224,6 +233,10 @@ def _is_prefixed_module(name: str, prefix: str) -> bool:
 
 def _is_mcp_module(name: str) -> bool:
     return _is_prefixed_module(name, "mcp")
+
+
+def _is_http_stack_module(name: str) -> bool:
+    return any(_is_prefixed_module(name, p) for p in _HTTP_STACK_PREFIXES)
 
 
 def _extract_str_arg(call: ast.Call, index: int, kw_name: str) -> str | None:
@@ -470,10 +483,20 @@ class _ScopedDynamicImportVisitor(ast.NodeVisitor):
 
 
 class _McpImportVisitor(ast.NodeVisitor):
-    def __init__(self, rel: Path, *, allow_lazy_in_func: bool, tag: str = "mcp-isolation") -> None:
+    def __init__(
+        self,
+        rel: Path,
+        *,
+        allow_lazy_in_func: bool,
+        tag: str = "mcp-isolation",
+        matcher: Callable[[str], bool] = _is_mcp_module,
+        label: str = "MCP",
+    ) -> None:
         self.rel = rel
         self._allow_lazy_in_func = allow_lazy_in_func
         self._tag = tag
+        self._matcher = matcher
+        self._label = label
         self.findings: list[str] = []
         self._block_stack: list[str] = []
         self._scopes: list[tuple[set[str], set[str], set[str], set[str]]] = [
@@ -546,19 +569,19 @@ class _McpImportVisitor(ast.NodeVisitor):
         if self._is_lazy_allowed():
             return
         for alias in node.names:
-            if _is_mcp_module(alias.name):
+            if self._matcher(alias.name):
                 self.findings.append(
                     f"{self.rel}:{node.lineno}: [{self._tag}] "
-                    f"forbidden MCP static import ({alias.name})"
+                    f"forbidden {self._label} static import ({alias.name})"
                 )
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         if self._is_lazy_allowed():
             return
-        if node.level == 0 and _is_mcp_module(node.module or ""):
+        if node.level == 0 and self._matcher(node.module or ""):
             self.findings.append(
                 f"{self.rel}:{node.lineno}: [{self._tag}] "
-                f"forbidden MCP static import ({node.module})"
+                f"forbidden {self._label} static import ({node.module})"
             )
 
     def visit_Call(self, node: ast.Call) -> None:
@@ -584,20 +607,20 @@ class _McpImportVisitor(ast.NodeVisitor):
                 target = _extract_str_arg(node, 0, "name")
                 package = _extract_str_arg(node, 1, "package") if is_import_module else None
                 mcp_target: str | None = None
-                if target is not None and _is_mcp_module(target):
+                if target is not None and self._matcher(target):
                     mcp_target = target
                 elif (
                     is_import_module
                     and target is not None
                     and target.startswith(".")
                     and package is not None
-                    and _is_mcp_module(package)
+                    and self._matcher(package)
                 ):
                     mcp_target = f"{package}{target}"
                 if mcp_target is not None:
                     self.findings.append(
                         f"{self.rel}:{node.lineno}: [{self._tag}] "
-                        f"forbidden MCP dynamic import ({mcp_target})"
+                        f"forbidden {self._label} dynamic import ({mcp_target})"
                     )
         self.generic_visit(node)
 
@@ -715,6 +738,13 @@ class _CliImportVisitor(ast.NodeVisitor):
             and self._scope_stack[0][1] == "_dispatch_mcp_proxy"
         )
 
+    def _is_proxy_http_dispatch_allowed(self) -> bool:
+        return (
+            len(self._scope_stack) == 1
+            and self._scope_stack[0][0] in {"func", "async_func"}
+            and self._scope_stack[0][1] == "_dispatch_mcp_http_proxy"
+        )
+
     def _check_module_target(self, target: str, lineno: int, *, kind: str) -> None:
         parts = [p for p in target.split(".") if p]
         if not parts:
@@ -733,6 +763,12 @@ class _CliImportVisitor(ast.NodeVisitor):
                     self.findings.append(
                         f"{self.rel}:{lineno}: [cli-isolation] "
                         f"forbidden eager or non-dispatch proxy {kind} import ({target})"
+                    )
+            elif sub == "proxy_http":
+                if not self._is_proxy_http_dispatch_allowed():
+                    self.findings.append(
+                        f"{self.rel}:{lineno}: [cli-isolation] "
+                        f"forbidden eager or non-dispatch proxy_http {kind} import ({target})"
                     )
             elif sub in _CLI_FORBIDDEN_TIERGATE_SUBPKGS:
                 self.findings.append(
@@ -831,7 +867,9 @@ class _CliImportVisitor(ast.NodeVisitor):
             target = resolved
         if target == "tiergate":
             for alias in node.names:
-                if alias.name == "proxy" or alias.name in _CLI_FORBIDDEN_TIERGATE_SUBPKGS:
+                if alias.name in {"proxy", "proxy_http"} or (
+                    alias.name in _CLI_FORBIDDEN_TIERGATE_SUBPKGS
+                ):
                     self._check_module_target(f"tiergate.{alias.name}", node.lineno, kind="static")
         else:
             self._check_module_target(target, node.lineno, kind="static")
@@ -886,7 +924,9 @@ class _CliImportVisitor(ast.NodeVisitor):
                         )
                     elif resolved == "tiergate" and fl_names:
                         for name in fl_names:
-                            if name == "proxy" or name in _CLI_FORBIDDEN_TIERGATE_SUBPKGS:
+                            if name in {"proxy", "proxy_http"} or (
+                                name in _CLI_FORBIDDEN_TIERGATE_SUBPKGS
+                            ):
                                 self._check_module_target(
                                     f"tiergate.{name}", node.lineno, kind="dynamic"
                                 )
@@ -1358,6 +1398,10 @@ def _check_bucket_isolation(tree: ast.AST, rel: Path) -> list[str]:
         visitor = _BucketIsolationVisitor(rel, tag="mcp-ext-isolation", is_policy_tools=False)
         visitor.visit(tree)
         return visitor.findings
+    if _is_proxy_http_module(rel):
+        visitor = _BucketIsolationVisitor(rel, tag="http-isolation", is_policy_tools=False)
+        visitor.visit(tree)
+        return visitor.findings
     return []
 
 
@@ -1417,6 +1461,18 @@ def _check_mcp_imports(tree: ast.AST, rel: Path) -> list[str]:
     else:
         allow_lazy, tag = False, "mcp-isolation"
     visitor = _McpImportVisitor(rel, allow_lazy_in_func=allow_lazy, tag=tag)
+    visitor.visit(tree)
+    return visitor.findings
+
+
+def _check_http_imports(tree: ast.AST, rel: Path) -> list[str]:
+    visitor = _McpImportVisitor(
+        rel,
+        allow_lazy_in_func=_is_proxy_http_module(rel),
+        tag="http-isolation",
+        matcher=_is_http_stack_module,
+        label="HTTP stack",
+    )
     visitor.visit(tree)
     return visitor.findings
 
@@ -1888,8 +1944,8 @@ def check_paths(root: Path, raw_paths: list[str]) -> tuple[list[str], list[str]]
             if module_name is None:
                 errors.append(
                     f"{rel}:1: [unbucketed-module] file is outside "
-                    f"ADR-0003/ADR-0005/ADR-0006/ADR-0007/ADR-0008/ADR-0009 module ceilings "
-                    f"({', '.join(MODULE_LOC_LIMITS)})"
+                    f"ADR-0003/ADR-0005/ADR-0006/ADR-0007/ADR-0008/ADR-0009/ADR-0010 "
+                    f"module ceilings ({', '.join(MODULE_LOC_LIMITS)})"
                 )
             else:
                 module_loc[module_name] += _count_code_lines(source)
@@ -1899,6 +1955,7 @@ def check_paths(root: Path, raw_paths: list[str]) -> tuple[list[str], list[str]]
             errors.extend(_check_otel_imports(tree, rel))
             errors.extend(_check_yaml_imports(tree, rel))
             errors.extend(_check_mcp_imports(tree, rel))
+            errors.extend(_check_http_imports(tree, rel))
             errors.extend(_check_proxy_adk_imports(tree, rel))
             errors.extend(_check_bucket_isolation(tree, rel))
             errors.extend(_check_cli_imports(tree, rel))

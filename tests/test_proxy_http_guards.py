@@ -1,0 +1,319 @@
+"""Adversarial tests for Streamable HTTP MCP proxy guard primitives (ADR-0010)."""
+
+from __future__ import annotations
+
+import asyncio
+import importlib.abc
+import importlib.machinery
+import json
+import subprocess
+import sys
+from collections.abc import Sequence
+
+import httpx2
+import pytest
+
+from tiergate import proxy_http as ph
+
+_V4, _V6 = "93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"
+_LOOP = ph.validate_listen_config(host="127.0.0.1", port=8765)
+_REM = ph.validate_listen_config(
+    host="0.0.0.0",  # noqa: S104
+    port=8765,
+    allow_non_loopback=True,
+    allow_hosts=("proxy.example.com",),
+    allow_origins=("https://app.example.com",),
+)
+_BAD_HOSTS = (
+    "127.0.0.1:evil.example localhost.evil.com localhost. u@127.0.0.1 127.0.0.1/p "
+    "127.0.0.1: 127.0.0.1:080 127.0.0.1:0 127.0.0.1:65536 [::1]:e evil.ex:1"
+)
+_BAD_ORIGINS = (
+    "null file:///etc/passwd javascript:alert(1) http://127.0.0.1/p http://127.0.0.1?q=1 "
+    "http://127.0.0.1#f http://u@127.0.0.1 http://127.0.0.1:evil.ex http://localhost.evil.com "
+    "https://evil.example"
+)
+_BAD_URLS_INS = (
+    "file:///etc/passwd ftp://ex.com/m gopher://ex.com/1 http://2130706433/ http://0x7f000001/"
+)
+_BAD_URLS_DEF = (
+    "https://u:p@ex.com/v1 https:///nohost https://ex.com/#f https://ex.com:99999/v1 "
+    "http://ex.com/v1 https://169.254.169.254/mcp"
+)
+_BAD_IPS_PUB = (
+    "10.0.0.1 172.16.0.1 192.168.1.1 100.64.0.1 169.254.169.254 224.0.0.1 "
+    "0.0.0.0 fe80::1 fc00::1 ff02::1 :: ::ffff:169.254.169.254 ::ffff:10.0.0.1"
+)
+
+
+class _Rec(httpx2.AsyncBaseTransport):
+    def __init__(self) -> None:
+        self.reqs: list[httpx2.Request] = []
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        self.reqs.append(request)
+        return httpx2.Response(200, content=b'{"jsonrpc":"2.0","id":1,"result":{"ok":true}}')
+
+
+class _BlockHttp(importlib.abc.MetaPathFinder):
+    def find_spec(
+        self, fullname: str, path: Sequence[str] | None, target: object | None = None
+    ) -> importlib.machinery.ModuleSpec | None:
+        if fullname.split(".", 1)[0] in {"httpx", "httpx2"}:
+            raise ModuleNotFoundError(f"blocked {fullname}")
+        return None
+
+
+def test_wire_listen_host_origin() -> None:
+    for h, nl, ah, ao in (
+        ("0.0.0.0", False, (), ()),  # noqa: S104
+        ("192.0.2.10", False, ("x",), ()),
+        ("0.0.0.0", True, (), ()),  # noqa: S104
+        ("127.0.0.1", False, ("*",), ()),
+        ("127.0.0.1", False, ("*.ex.com",), ()),
+        ("127.0.0.1", False, (), ("*",)),
+        ("127.0.0.1", False, (), ("https://*.ex.com",)),
+    ):
+        with pytest.raises(ValueError, match=r"loopback|allow_hosts|wildcard"):
+            ph.validate_listen_config(
+                host=h, port=8765, allow_non_loopback=nl, allow_hosts=ah, allow_origins=ao
+            )
+    assert (isinstance(_LOOP, ph.WireGuardConfig), _LOOP.allow_non_loopback) == (True, False)
+    assert _REM.allow_hosts == frozenset({"proxy.example.com"})
+    bad_h = [[], ["127.0.0.1", "localhost"], ["127.0.0.1 "], *([v] for v in _BAD_HOSTS.split())]
+    for vals in bad_h:
+        with pytest.raises(ph.WireGuardError) as he:
+            ph.validate_host_header([("host", v) for v in vals], _LOOP)
+        assert he.value.status_code == 403
+    for h in ("127.0.0.1", "127.0.0.1:8765", "[::1]", "[::1]:8765", "localhost:8765"):
+        assert ph.validate_host_header([("Host", h)], _LOOP)
+    assert ph.validate_host_header([("Host", "Proxy.Example.com:8443")], _REM)
+    with pytest.raises(ph.WireGuardError) as rhe:
+        ph.validate_host_header([("Host", "127.0.0.1")], _REM)
+    assert rhe.value.status_code == 403
+    bad_o = [[""], ["http://127.0.0.1", "http://localhost"], *([v] for v in _BAD_ORIGINS.split())]
+    for vals in bad_o:
+        with pytest.raises(ph.WireGuardError) as oe:
+            ph.validate_origin_header([("origin", v) for v in vals], _LOOP)
+        assert oe.value.status_code == 403
+    oc = ph.validate_listen_config(
+        host="127.0.0.1", port=8765, allow_origins=("https://app.example.com",)
+    )
+    assert ph.validate_origin_header([], oc) is None
+    assert ph.validate_origin_header([("Origin", "http://127.0.0.1:3000")], oc)
+    assert ph.validate_origin_header([("Origin", "https://app.example.com")], oc)
+    with pytest.raises(ph.WireGuardError) as roe:
+        ph.validate_origin_header([("Origin", "http://127.0.0.1:3000")], _REM)
+    assert roe.value.status_code == 403
+
+
+def test_wire_ct_body_and_jsonrpc() -> None:
+    bad_cts: tuple[list[tuple[str, str]], ...] = (
+        [],
+        [("content-type", "text/plain")],
+        [("content-type", "application/xml")],
+        [("content-type", "application/json; charset=latin-1")],
+        [("content-type", "application/json"), ("content-type", "application/json")],
+    )
+    for hdrs in bad_cts:
+        with pytest.raises(ph.WireGuardError) as cte:
+            ph.validate_post_content_type(hdrs)
+        assert cte.value.status_code == 415
+    for ct in (
+        "application/json",
+        "APPLICATION/JSON; charset=utf-8",
+        'application/json; charset="UTF-8"',
+    ):
+        ph.validate_post_content_type([("Content-Type", ct)])
+    mb = ph.MAX_BODY_BYTES
+    for raw in ("abc", "-1", "1.2", "+1", "1_0"):
+        with pytest.raises(ph.WireGuardError) as sze:
+            ph.check_body_size(raw, 0)
+        assert sze.value.status_code == 400
+    for cl, obs in ((str(mb + 1), 0), (str(mb), mb + 1), (None, mb + 1)):
+        with pytest.raises(ph.WireGuardError) as sze:
+            ph.check_body_size(cl, obs)
+        assert sze.value.status_code == 413
+    ph.check_body_size(str(mb), mb)
+    ph.check_body_size(None, mb)
+    for raw in (b"{bad-sk-tok-xyz", b'{"a": NaN}'):
+        with pytest.raises(ph.WireGuardError) as pe:
+            ph.parse_and_validate_jsonrpc_body(raw, protocol_version="2025-06-18")
+        assert (pe.value.status_code, pe.value.rpc_code, pe.value.message) == (
+            400,
+            -32700,
+            "Parse error",
+        )
+        assert "sk-tok-xyz" not in str(pe.value)
+    assert ph.build_jsonrpc_error(-32700, "Parse error", request_id=True) == {
+        "jsonrpc": "2.0",
+        "id": None,
+        "error": {"code": -32700, "message": "Parse error"},
+    }
+    batch = json.dumps([{"jsonrpc": "2.0", "id": 1, "method": "ping"}]).encode()
+    for proto in (None, "2025-06-18", "2026-07-28"):
+        with pytest.raises(ph.WireGuardError) as be:
+            ph.parse_and_validate_jsonrpc_body(batch, protocol_version=proto)
+        assert (be.value.status_code, be.value.rpc_code) == (400, -32600)
+    assert isinstance(
+        ph.parse_and_validate_jsonrpc_body(batch, protocol_version="2025-03-26"), list
+    )
+    for non_obj in (b"123", b'"hi"', b"true", b"null", b"[]"):
+        with pytest.raises(ph.WireGuardError) as re_exc:
+            ph.parse_and_validate_jsonrpc_body(non_obj, protocol_version="2025-06-18")
+        assert (re_exc.value.status_code, re_exc.value.rpc_code) == (400, -32600)
+    ok_j = ph.parse_and_validate_jsonrpc_body(b'{"id":1}', protocol_version="2026-07-28")
+    assert isinstance(ok_j, dict)
+
+
+def test_ssrf_guards_and_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    for url in _BAD_URLS_INS.split():
+        with pytest.raises(ph.SsrfError):
+            ph.validate_upstream_url(url, allow_insecure_http=True)
+    for url in _BAD_URLS_DEF.split():
+        with pytest.raises(ph.SsrfError):
+            ph.validate_upstream_url(url)
+    for ok in (
+        "http://127.0.0.1:8/m",
+        "http://[::1]:8/m",
+        "http://localhost:8/m",
+        "https://ex.com/m",
+    ):
+        assert ph.validate_upstream_url(ok).host
+    assert ph.validate_upstream_url("http://ex.com/m", allow_insecure_http=True).scheme == "http"
+    for ip in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+        with pytest.raises(ph.SsrfError):
+            ph.classify_and_validate_ip(ip, allow_loopback=False)
+    for ip in _BAD_IPS_PUB.split():
+        with pytest.raises(ph.SsrfError):
+            ph.classify_and_validate_ip(ip, allow_loopback=True)
+    assert ph.classify_and_validate_ip(_V4, allow_loopback=False) == _V4
+    assert ph.classify_and_validate_ip(_V6, allow_loopback=False) == _V6
+    assert ph.classify_and_validate_ip("::ffff:127.0.0.1", allow_loopback=True) == "127.0.0.1"
+
+    def _r(vals: list[str]) -> ph.ResolverFn:
+        return lambda _h, _p: vals
+
+    def _boom(_h: str, _p: int) -> list[str]:
+        raise OSError("dns")
+
+    dns_cases: tuple[tuple[str, bool, ph.ResolverFn], ...] = (
+        ("ex.com", False, _r([])),
+        ("ex.com", False, _boom),
+        ("localhost", True, _r(["169.254.169.254"])),
+        ("localhost", True, _r([_V4])),
+        ("ex.com", False, _r(["127.0.0.1"])),
+        ("ex.com", False, _r([_V4, "10.0.0.1"])),
+    )
+    for h, lp, fn in dns_cases:
+        with pytest.raises(ph.SsrfError):
+            ph.resolve_and_pin_host(h, 443, is_literal_loopback=lp, resolver=fn)
+    tgt = ph.validate_upstream_url("https://mcp.example.com:8443/v1")
+    rec, ans = _Rec(), iter([[_V4], ["169.254.169.254"]])
+
+    async def _run() -> None:
+        async with ph.build_ssrf_guarded_client(
+            tgt, resolver=lambda _h, _p: next(ans), base_transport=rec
+        ) as c:
+            assert (c.follow_redirects, c.trust_env) == (False, False)
+            res = await c.post("https://mcp.example.com:8443/v1", json={"p": 1})
+            assert res.status_code == 200
+            for u in ("https://mcp.example.com:8443/v1", "https://evil.example:8443/v1"):
+                with pytest.raises(ph.SsrfError):
+                    await c.post(u, json={"p": 2})
+        v6 = _Rec()
+        async with ph.build_ssrf_guarded_client(
+            tgt, resolver=lambda _h, _p: [_V6], base_transport=v6
+        ) as c6:
+            await c6.post("https://mcp.example.com:8443/v1", json={})
+        assert f"[{_V6}]" in str(v6.reqs[0].url)
+
+    asyncio.run(_run())
+    r0 = rec.reqs[0]
+    assert (len(rec.reqs), r0.url.host, r0.headers["host"]) == (1, _V4, "mcp.example.com:8443")
+    sni = r0.extensions["sni_hostname"]
+    assert (isinstance(sni, str), sni) == (True, "mcp.example.com")
+    for n in [m for m in sys.modules if m.split(".", 1)[0] in {"httpx", "httpx2"}]:
+        monkeypatch.delitem(sys.modules, n, raising=False)
+    monkeypatch.setattr(sys, "meta_path", [_BlockHttp(), *sys.meta_path])
+    with pytest.raises(ImportError, match=r"tiergate\[http\]"):
+        ph.build_ssrf_guarded_client(tgt)
+
+
+def test_sessions_headers_and_isolated_import() -> None:
+    now = [1000.0]
+    st = ph.SessionStore(ttl_seconds=60.0, max_sessions=2, clock=lambda: now[0])
+    s1, s2 = st.create("up-1", "2026-07-28"), st.create(None, "2025-06-18")
+    assert (len(s1.proxy_session_id) >= 32, s2.upstream_session_id) == (True, None)
+    assert (st.get("short"), st.get("bad!")) == (None, None)
+    with pytest.raises(ph.SessionCapacityError):
+        st.create("up-3", "2026-07-28")
+    assert (st.get(s1.proxy_session_id) is not None, st.get(s2.proxy_session_id) is not None) == (
+        True,
+        True,
+    )
+    now[0] = 1061.0
+    s3 = st.create("up-3", "2026-07-28")
+    assert (st.get(s1.proxy_session_id), st.get(s3.proxy_session_id) is not None) == (None, True)
+    now[0] = 1000.0
+    assert st.get(s3.proxy_session_id) is None
+    s4 = st.create("up-4", "2026-07-28")
+    assert (rm := st.delete(s4.proxy_session_id)) is not None
+    assert (rm.upstream_session_id, st.delete(s4.proxy_session_id)) == ("up-4", None)
+    tok, kv = "tok-super-fake-val-999", "k-fake-123"
+    env = {"BEARER": tok, "API_KEY": kv, "BAD": "line1\r\nEvil: 1"}
+    cfg = ph.UpstreamAuthConfig.from_env(
+        bearer_env="BEARER",
+        header_envs={"X-Api-Key": "API_KEY"},
+        forward_headers=("X-Tenant-Id",),
+        environ=env,
+    )
+    assert (tok in repr(cfg), kv in repr(cfg)) == (False, False)
+    for b_e, h_e, fwd in (
+        ("MISS", {}, ()),
+        (None, {"X-B\r\n": "API_KEY"}, ()),
+        (None, {"X-B": "BAD"}, ()),
+        (None, {"Authorization": "API_KEY"}, ()),
+        (None, {}, ("cookie",)),
+        (None, {}, ("host",)),
+        (None, {"X-Api-Key": "API_KEY"}, ("x-api-key",)),
+    ):
+        with pytest.raises(ValueError, match=r"env|header|Header|Missing") as ve:
+            ph.UpstreamAuthConfig.from_env(
+                bearer_env=b_e, header_envs=h_e, forward_headers=fwd, environ=env
+            )
+        assert ("line1" in str(ve.value), kv in str(ve.value)) == (False, False)
+    assert {"connection", "authorization", "trailers"} <= ph.FORBIDDEN_HEADERS
+    out = ph.build_upstream_headers(
+        [
+            ("Authorization", "Bearer d"),
+            ("Cookie", "a=1"),
+            ("Proxy-Authorization", "Basic x"),
+            ("Connection", "X-Hop"),
+            ("X-Hop", "no"),
+            ("X-Tenant-Id", "t-42"),
+            ("X-Drop", "no"),
+        ],
+        cfg,
+        upstream_session_id="up-s",
+        protocol_version="2026-07-28",
+    )
+    assert out == {
+        "authorization": f"Bearer {tok}",
+        "x-api-key": kv,
+        "x-tenant-id": "t-42",
+        "mcp-session-id": "up-s",
+        "mcp-protocol-version": "2026-07-28",
+    }
+    red = ph.HeaderRedactor.from_config(cfg)
+    sc = red.redact_text(f"e {tok} {kv}")
+    assert (tok in sc, kv in sc) == (False, False)
+    sm = red.redact_mapping({"authorization": f"Bearer {tok}", "x-tenant-id": "r", "n": {"k": kv}})
+    assert (sm["authorization"], sm["x-tenant-id"]) == ("[REDACTED]", "[REDACTED]")
+    assert (tok in json.dumps(sm), kv in json.dumps(sm)) == (False, False)
+    c = (
+        "import sys,tiergate,tiergate.proxy_http;b=[m for m in ('starlette','uvicorn','httpx',"
+        "'mcp','yaml','opentelemetry','google.adk') if m in sys.modules];assert not b,b;print('ok')"
+    )
+    p = subprocess.run([sys.executable, "-I", "-c", c], capture_output=True, text=True, check=False)  # noqa: S603
+    assert (p.returncode, p.stdout.strip()) == (0, "ok")

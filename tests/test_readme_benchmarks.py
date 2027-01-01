@@ -56,6 +56,7 @@ _WORKED_MODULE_LOCS: dict[str, int] = {
     "proxy": 738,
     "policy_tools": 756,
     "mcp_ext": 1020,
+    "proxy_http": 520,
 }
 _WORKED_MODULE_LIMITS: dict[str, int] = {
     "core": 2520,
@@ -67,10 +68,11 @@ _WORKED_MODULE_LIMITS: dict[str, int] = {
     "guard": 980,
     "adapters/adk": 2530,
     "adapters/mcp": 680,
-    "cli": 680,
+    "cli": 760,
     "proxy": 740,
     "policy_tools": 760,
     "mcp_ext": 1020,
+    "proxy_http": 900,
 }
 
 _WORKED_V1_CASSETTE_TOTAL = 344
@@ -476,7 +478,7 @@ def _assert_readme_module_locs(readme_text: str, actual_locs: dict[str, int]) ->
             "Module Bucket",
             "Path",
             "LOC",
-            "ADR-0003 / ADR-0005 / ADR-0006 / ADR-0007 / ADR-0008 / ADR-0009 Ceiling",
+            "ADR-0003 / ADR-0005 / ADR-0006 / ADR-0007 / ADR-0008 / ADR-0009 / ADR-0010 Ceiling",
         ),
     )
     by_bucket = {r[0]: (int(r[2].replace(",", "")), int(r[3].replace(",", ""))) for r in rows}
@@ -506,10 +508,12 @@ def _assert_readme_tier_models(readme_text: str, expected: TierModelMap) -> None
     assert 'pip install "tiergate[adk]"' in readme_text
     assert 'pip install "tiergate[yaml]"' in readme_text
     assert 'pip install "tiergate[mcp]"' in readme_text
+    assert 'pip install "tiergate[http]"' in readme_text
     assert "uv sync --frozen --dev" in readme_text
     assert 'uv pip install -e ".[adk]"' in readme_text
     assert 'uv pip install -e ".[yaml]"' in readme_text
     assert 'uv pip install -e ".[mcp]"' in readme_text
+    assert 'uv pip install -e ".[http]"' in readme_text
     assert "tiergate.git@v0.4.0" not in readme_text
     assert "tiergate.git@v0.5.0" not in readme_text
     assert "tiergate.git@v0.5.1" not in readme_text
@@ -621,8 +625,8 @@ def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> 
             "| `adapters/mcp` | `src/tiergate/adapters/mcp/` | 679 | 680 |",
         ),
         (
-            "| `cli` | `src/tiergate/cli/` | 680 | 680 |",
-            "| `cli` | `src/tiergate/cli/` | 652 | 680 |",
+            "| `cli` | `src/tiergate/cli/` | 680 | 760 |",
+            "| `cli` | `src/tiergate/cli/` | 652 | 760 |",
         ),
         (
             "| `proxy` | `src/tiergate/proxy/` | 738 | 740 |",
@@ -635,6 +639,10 @@ def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> 
         (
             "| `mcp_ext` | `src/tiergate/mcp_ext/` | 1,020 | 1,020 |",
             "| `mcp_ext` | `src/tiergate/mcp_ext/` | 1,019 | 1,020 |",
+        ),
+        (
+            "| `proxy_http` | `src/tiergate/proxy_http/` | 520 | 900 |",
+            "| `proxy_http` | `src/tiergate/proxy_http/` | 521 | 900 |",
         ),
         ("- **`Harness Candidate`**:", "- **`Renamed Candidate`**:"),
         ("fast=gemini-3.5-flash-lite", "fast=gemini-wrong-fast"),
@@ -708,6 +716,7 @@ def test_readme_adr_links_resolve_to_markdown_files() -> None:
         "ADR-0007",
         "ADR-0008",
         "ADR-0009",
+        "ADR-0010",
         "v0.3.0 Spec",
         "v0.4.0 Spec",
         "v0.5.0 Spec",
@@ -750,6 +759,7 @@ def test_readme_adr_links_resolve_to_markdown_files() -> None:
         assert example_rel in readme_text
         assert (REPO_ROOT / example_rel).is_file()
     assert "docs/adr/0009-onboarding-cli-modern-elicitation-mcp-surfaces.md" in readme_text
+    assert "docs/adr/0010-streamable-http-mcp-proxy.md" in readme_text
     assert "docs/specs/v0.7.0-onboarding-mcp-completeness.md" in readme_text
     assert "docs/audit-v0.7.0.md" in readme_text
     assert "docs/retro-v0.7.0.md" in readme_text
@@ -860,6 +870,8 @@ def _assert_security_md_parity(security_text: str) -> None:
     assert "[proxy-isolation]" in security_text
     assert "[policy-tools-isolation]" in security_text
     assert "[mcp-ext-isolation]" in security_text
+    assert "[http-isolation]" in security_text
+    assert "proxy_http" in security_text
     assert "ttl_ms=0" in security_text
     assert 'cache_scope="private"' in security_text
     assert "/Secrets.env" in security_text
