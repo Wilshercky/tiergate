@@ -22,11 +22,12 @@ def test_pyproject_core_dependencies_and_atomic_optional_extras() -> None:
     assert project["dependencies"] == ["pydantic>=2.0", "google-genai>=1.0"]
 
     extras = cast(dict[str, list[str]], project["optional-dependencies"])
-    assert set(extras.keys()) == {"adk", "yaml", "mcp"}
+    assert set(extras.keys()) == {"adk", "yaml", "mcp", "http"}
     assert "all" not in extras
     assert extras["adk"] == ["google-adk>=1.14.0"]
     assert extras["yaml"] == ["pyyaml>=6.0"]
     assert extras["mcp"] == ["mcp>=1.0"]
+    assert extras["http"] == ["starlette>=0.40", "uvicorn>=0.30", "httpx>=0.27"]
 
     scripts = cast(dict[str, str], project["scripts"])
     assert scripts == {"tiergate": "tiergate.cli:main"}
@@ -39,6 +40,8 @@ def test_uv_lock_purity_excludes_optional_stacks_and_keeps_core_deps() -> None:
 
     assert "google-adk" not in names
     assert "mcp" not in names
+    assert "starlette" not in names
+    assert "uvicorn" not in names
     assert not any(name.startswith("opentelemetry") for name in names)
 
     tiergate_pkg = next(pkg for pkg in packages if pkg["name"] == "tiergate")
