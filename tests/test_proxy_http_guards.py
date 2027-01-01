@@ -11,6 +11,7 @@ import subprocess
 import sys
 import types
 from collections.abc import Sequence
+from typing import cast
 
 import httpx2
 import pytest
@@ -253,6 +254,11 @@ def test_ssrf_guards_and_client(monkeypatch: pytest.MonkeyPatch) -> None:
     rec, ans = _Rec(set_cookie="sid=secret; Path=/"), iter([[_V4], ["169.254.169.254"]])
     tls_err = httpx2.ConnectError("tls")
     tls_err.__cause__ = ssl.SSLCertVerificationError("bad cert")
+    ctx_in = httpx2.ConnectError("inner")
+    ctx_in.__context__ = ssl.SSLCertVerificationError("bad cert")
+    ctx_in.__cause__ = None
+    tls_ctx = httpx2.ConnectError("outer")
+    tls_ctx.__cause__ = ctx_in
 
     async def _fake_gai(_h: str, _p: int, **_kw: object) -> list[object]:
         return [(2, 1, 6, "", (_V4, 8443))]
@@ -290,12 +296,17 @@ def test_ssrf_guards_and_client(monkeypatch: pytest.MonkeyPatch) -> None:
         assert st_ok.hosts == ["::1", "127.0.0.1"]
         for err, exc in (
             (tls_err, httpx2.ConnectError),
+            (tls_ctx, httpx2.ConnectError),
             (httpx2.ConnectTimeout("to"), httpx2.ConnectTimeout),
         ):
             st_no = _StepT([err, 200])
             with pytest.raises(exc):
                 await _send(tgt, u_ex, _r([_V4, _V6]), st_no)
             assert st_no.hosts == [_V4]
+        for tu in ("https://e.com./", "https://mcp.example.com.:8443/v1"):
+            assert (
+                await _send(ph.validate_upstream_url(tu), tu, _r([_V4]), _Rec())
+            ).status_code == 200
         assert (
             await _send(tgt, u_ex, _r([_V4, _V6]), st_500 := _StepT([500, 200]))
         ).status_code == 500
@@ -333,7 +344,7 @@ def test_sessions_headers_and_isolated_import() -> None:
     for bad_ttl in (True, False, 0.0, -1.0, float("nan"), float("inf"), float("-inf")):
         with pytest.raises(ValueError, match="ttl_seconds"):
             ph.SessionStore(ttl_seconds=bad_ttl)
-    for bad_max in (True, False, 0, -1):
+    for bad_max in (True, False, 0, -1, cast(int, float("nan"))):
         with pytest.raises(ValueError, match="max_sessions"):
             ph.SessionStore(max_sessions=bad_max)
     now = [1000.0]

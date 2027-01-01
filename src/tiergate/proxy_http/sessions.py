@@ -39,7 +39,7 @@ class SessionStore:
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         bad_t = isinstance(ttl_seconds, bool) or not math.isfinite(ttl_seconds) or ttl_seconds <= 0
-        if bad_t or isinstance(max_sessions, bool) or max_sessions < 1:
+        if bad_t or type(max_sessions) is not int or max_sessions < 1:
             raise ValueError("ttl_seconds must be positive finite and max_sessions >= 1")
         self._ttl, self._max, self._clock = ttl_seconds, max_sessions, clock
         self._sessions: dict[str, SessionRecord] = {}

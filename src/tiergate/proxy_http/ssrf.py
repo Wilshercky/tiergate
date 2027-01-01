@@ -129,7 +129,13 @@ async def _res_async(t: UpstreamTarget, resolver: AsyncResolverFn | None) -> tup
 
 
 def _is_tls_err(exc: BaseException | None) -> bool:
-    return exc is not None and (isinstance(exc, ssl.SSLError) or _is_tls_err(exc.__cause__))
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        if isinstance(exc, ssl.SSLError):
+            return True
+        seen.add(id(exc))
+        exc = exc.__cause__ or exc.__context__
+    return False
 
 
 def _load_http(base_transport: Any | None) -> Any:
@@ -153,13 +159,13 @@ def build_ssrf_guarded_client(
     """Build an async HTTP client with per-request DNS pinning, SNI str, and no redirects."""
     http = _load_http(base_transport)
     inner = http.AsyncHTTPTransport(trust_env=False) if base_transport is None else base_transport
-    dp = 443 if target.scheme == "https" else 80
+    dp, th = 443 if target.scheme == "https" else 80, target.host.rstrip(".")
 
     class _Pinned(http.AsyncBaseTransport):
         async def handle_async_request(self, req: Any) -> Any:
             rs, rh = req.url.scheme.lower(), req.url.raw_host.decode("ascii").lower().rstrip(".")
             rn = a.compressed if (a := _ip(rh)) else rh
-            if (rs, rn, req.url.port or dp) != (target.scheme, target.host, target.port):
+            if (rs, rn, req.url.port or dp) != (target.scheme, th, target.port):
                 raise SsrfError("Outbound request target mismatch")
             ips, hdrs = await _res_async(target, resolver), http.Headers(req.headers.raw)
             hdrs["host"] = target.host_header
