@@ -1,6 +1,6 @@
 # tiergate
 
-Clean-room multi-`Stage` LLM routing, fail-closed `Policy Gate`, declarative `Policy Document` loader, standalone `Tool Guard`, zero-code `Policy CLI` (`init`, `validate`, `simulate`, `test`, `coverage`, `mcp-proxy`), local `Stdio MCP Proxy`, opt-in handshake-era and `2026-07-28` SEP-2322 `Continuation Elicitation`, opt-in MCP Resources and Prompts policies, opt-in client-boundary `Response Quarantine`, in-process `TiergateMcpGate`, user-defined `Tool Policy`, `Context Guard`, unified `Audit Event` sinks, HITL confirmation TTL & redacted read-back, opt-in ADK model-tier routing, deterministic sequential `Task Graph`, and offline `Meta-Harness` evaluation workbench (`v0.7.4`) for proving measurable reliability, safety, latency, and cost improvements across model `Tier` slots.
+Clean-room multi-`Stage` LLM routing, fail-closed `Policy Gate`, declarative `Policy Document` loader, standalone `Tool Guard`, zero-code `Policy CLI` (`init`, `validate`, `simulate`, `test`, `coverage`, `mcp-proxy`, `mcp-http-proxy`), local `Stdio MCP Proxy`, Streamable HTTP MCP proxy, opt-in handshake-era and `2026-07-28` SEP-2322 `Continuation Elicitation`, opt-in MCP Resources and Prompts policies, opt-in client-boundary `Response Quarantine`, in-process `TiergateMcpGate`, user-defined `Tool Policy`, `Context Guard`, unified `Audit Event` sinks, HITL confirmation TTL & redacted read-back, opt-in ADK model-tier routing, deterministic sequential `Task Graph`, and offline `Meta-Harness` evaluation workbench (`v0.8.0`) for proving measurable reliability, safety, latency, and cost improvements across model `Tier` slots.
 
 ![tiergate Billing Ops Policy Gate, HITL, and quarantine demo](https://raw.githubusercontent.com/Wilshercky/tiergate/main/docs/assets/tiergate-hero-demo.svg)
 
@@ -8,7 +8,7 @@ Clean-room multi-`Stage` LLM routing, fail-closed `Policy Gate`, declarative `Po
 
 Drop `TiergateAdkPlugin` into any Google ADK `App` to enforce a closed-world `Tool Policy`, fail-closed `Policy Gate` verdicts, interactive `user_content` quarantine, opt-in `Context Guard` tool-output quarantine (`enable_context_guard=True` or `enable_tool_output_quarantine=True`, default `False`, with runtime-gated `ChainedToolResult` propagation), opt-in server-bound native ADK HITL confirmation with TTL & canonical secret-redacted read-back, unified `Audit Event` JSONL/OpenTelemetry pipelines, opt-in `before_model_callback` model-tier routing, and per-invocation `Run Trace` telemetry with zero ADK session-state writes.
 
-Install from a local source checkout (recommended for reviewing `v0.7.4` prior to release tagging) or from PyPI (`v0.7.4` publishes to PyPI on release; atomic optional extras `yaml`, `mcp`, and `adk` stay outside core dependencies and core `uv.lock`):
+Install from a local source checkout (recommended for reviewing `v0.8.0` prior to release tagging) or from PyPI (`v0.8.0` publishes to PyPI on release; atomic optional extras `yaml`, `mcp`, `http`, and `adk` stay outside core dependencies and core `uv.lock`):
 
 ```bash
 # Local source checkout / repo contributors (keeps tracked uv.lock free of google-adk, mcp, and opentelemetry)
@@ -107,7 +107,7 @@ uv run --frozen python examples/adk_custom_policy_quickstart.py
 uv run --frozen python examples/adk_plugin_quickstart.py
 ```
 
-## Zero-Code `Policy CLI`, `Stdio MCP Proxy` & Desktop MCP Client Configs (`v0.7.4`)
+## Zero-Code `Policy CLI`, `Stdio MCP Proxy` & Desktop MCP Client Configs (`v0.8.0`)
 
 Scaffold fail-closed `Policy Document`s from offline JSON tool exports or live local stdio MCP servers (`tiergate init`), validate `schema_version: 1` policies (`tiergate validate`), run multi-surface CI regression suites across tools, resources, and prompts (`tiergate test`), simulate single tool calls with separated readback (`tiergate simulate`), and wrap any local stdio MCP server without writing Python glue code (`ADR-0008`, `ADR-0009`). Exit codes are deterministic: `validate`/`simulate`/`mcp-proxy` use `0` allow/valid/clean shutdown, `2` usage/policy/runtime error or unexpected child crash, `3` deny, `4` approval required; `test` uses `0` all pass, `1` assertion failure, `2` usage/policy/cases/I/O error; `coverage` uses `0` report generated (or `--strict` clean), `1` `--strict` unmapped/stale/drift finding, `2` usage/policy/JSON/live-startup/I/O error; `init` uses `0` valid policy emitted, `2` error.
 
@@ -253,7 +253,7 @@ Replace `your_mcp_server` with your local stdio MCP server module that reads `AP
 }
 ```
 
-## Declarative `Policy Document`, Standalone `Tool Guard`, and In-Process `TiergateMcpGate` (`v0.7.4`)
+## Declarative `Policy Document`, Standalone `Tool Guard`, and In-Process `TiergateMcpGate` (`v0.8.0`)
 
 Use `tiergate` outside Google ADK with zero framework lock-in (`ADR-0007`, `ADR-0009`):
 
@@ -271,9 +271,9 @@ Key runtime guarantees of `TiergateAdkPlugin`:
 - **Unified standalone `Audit Event` pipeline (`src/tiergate/audit/`)**: Every invocation collects lightweight local immutable `AuditEvent` records (`AdkRunSummary.audit_events` and `plugin.audit_events`, zero external I/O by default, `RunTrace` untouched). Pass `audit_sink=` (`InMemoryAuditSink`, `JsonlAuditSink` creating new files with `0o600` and per-instance `threading.Lock`, where pre-existing target files/streams must be empty or end with `\n` and carry operator-managed permissions, zero-dep lazy-import `OtelSpanAuditSink` emitting `"tiergate.audit"` with `gen_ai.tool.name`/`gen_ai.request.model`, or `CompositeAuditSink`) to stream all 6 event kinds (`policy_gate`, `hitl_requested`, `hitl_resolved`, `tool_quarantine`, `context_overflow`, `model_route`) with zero raw argument objects and static adapter-emitted details. Under `audit_fail_closed=True` (default), same-call sink failures preserve primary `deny` reason codes while event-clock failures return `internal_error`, and both latch a taint-independent `inv.audit_failed_error` blocking subsequent `allow`/`require_approval` tool calls in that invocation.
 - **Opt-in `before_model_callback` model-tier routing**: Set `enable_model_routing=True` (with optional `stage_tier_map` and `escalate_on_risk=True`) to rewrite a non-`None` `llm_request` with a writable `.model` slot from `TierModelMap` independently of `enable_context_guard` and with zero `session.state` writes, preserving the `Stage.VERIFY >= balanced` floor, preserving `partial=True` streaming chunks, and guarding against stage drift before `after_model_callback` recording. When `escalate_on_risk=True`, **Custom-Policy mode** escalates to `Tier.FRONTIER` on `tainted`, `tool_output_tainted`, `provenance_clash`, `prior_policy_deny`, or `prior_require_approval`, whereas **Runbook mode** escalates at `Stage.VERIFY` on `low_confidence`, `fault_retried`, `approval_sensitive`, `provenance_clash`, `tool_output_tainted`, or `budget_overflow`.
 - **Zero session state writes**: All per-invocation quarantine state, `Policy Gate` decisions, `Audit Event` sequences, model-tier routing state, and `Run Trace` telemetry stay inside adapter memory keyed by `invocation_id` rather than mutating ADK `session.state`.
-- **Offline parity**: Run `env -u GEMINI_API_KEY uv run --frozen pytest` (`1,589` offline tests) or `env -u GEMINI_API_KEY uv run --frozen pytest -m adk` (`218` ADK-marked tests) to verify `Policy Gate`, `Tool Policy`, `Context Guard`, HITL TTL, `Audit Event`, model-tier routing, `Policy CLI` (`init`, `validate`, `simulate`, `test`, `coverage`, `mcp-proxy`, `mcp-http-proxy`), `Stdio MCP Proxy`, Streamable HTTP MCP proxy, `Continuation Elicitation`, MCP Resources & Prompts, `Response Quarantine`, and `Run Trace` parity against the standalone `Harness`.
+- **Offline parity**: Run `env -u GEMINI_API_KEY uv run --frozen pytest` (`1,590` offline tests) or `env -u GEMINI_API_KEY uv run --frozen pytest -m adk` (`218` ADK-marked tests) to verify `Policy Gate`, `Tool Policy`, `Context Guard`, HITL TTL, `Audit Event`, model-tier routing, `Policy CLI` (`init`, `validate`, `simulate`, `test`, `coverage`, `mcp-proxy`, `mcp-http-proxy`), `Stdio MCP Proxy`, Streamable HTTP MCP proxy, `Continuation Elicitation`, MCP Resources & Prompts, `Response Quarantine`, and `Run Trace` parity against the standalone `Harness`.
 
-## Architecture (`v0.7.4`)
+## Architecture (`v0.8.0`)
 
 `tiergate` keeps routing, fail-closed `Policy Gate` enforcement, and deterministic grading in a dependency-light standalone core (`src/tiergate/*.py`, 2,501 LOC) alongside focused zero-ADK packages: `Context Guard` (`src/tiergate/context/`, 585 LOC), sequential `Task Graph` (`src/tiergate/graph/`, 597 LOC), bounded offline `Meta-Harness` (`src/tiergate/meta/`, 686 LOC), standalone `Tool Policy` (`src/tiergate/policies/`, 590 LOC), standalone zero-OTel `Audit Event` (`src/tiergate/audit/`, 492 LOC), declarative `Policy Document` + shared `guard/surfaces.py` + standalone `Tool Guard` (`src/tiergate/guard/`, 976 LOC), `Policy Scaffolder` + `Declarative Policy Test` + coverage analyzer (`src/tiergate/policy_tools/`, 756 LOC), and stdlib `Policy CLI` (`src/tiergate/cli/`, 749 LOC), all behind a narrow `ProviderClient` protocol (`ADR-0001` through `ADR-0010`). Concrete model IDs are supplied via `TierModelMap` (`fast`, `balanced`, `frontier`) rather than hardcoded in `Stage` logic. Optional framework integrations stay strictly isolated under `src/tiergate/adapters/adk/` (`2,525` LOC under `[adk]`), `src/tiergate/adapters/mcp/` (`678` LOC under `[mcp]`, including opt-in client-boundary `Response Quarantine` and handshake-era MCP Elicitation), `src/tiergate/proxy/` (`738` LOC under `[mcp]`, `Stdio MCP Proxy`), and `src/tiergate/mcp_ext/` (`1,020` LOC under `[mcp]`, opt-in MCP Resources & Prompts, `2026-07-28` `Continuation Elicitation`, and runtime `schema_sha256` rug-pull enforcement) with zero `google-adk`, zero `mcp`, and zero `opentelemetry` entries in core `uv.lock`.
 
@@ -333,7 +333,7 @@ Measured by `scripts/check_harness.py` (non-empty, non-comment code lines):
 | `proxy` | `src/tiergate/proxy/` | 738 | 740 |
 | `policy_tools` | `src/tiergate/policy_tools/` | 756 | 760 |
 | `mcp_ext` | `src/tiergate/mcp_ext/` | 1,020 | 1,020 |
-| `proxy_http` | `src/tiergate/proxy_http/` | 2,094 | 2,100 |
+| `proxy_http` | `src/tiergate/proxy_http/` | 2,098 | 2,100 |
 
 ## Domain Vocabulary & Project Docs
 
@@ -379,7 +379,7 @@ Core design and governance documents:
 - [ADR-0008](docs/adr/0008-cli-stdio-mcp-proxy-response-quarantine.md): Zero-code stdlib `Policy CLI`, `Stdio MCP Proxy`, opt-in handshake-era MCP Elicitation, opt-in client-boundary MCP `Response Quarantine`, and 11-bucket AST-guarded LOC caps (`v0.6.0`).
 - [v0.6.0 Spec](docs/specs/v0.6.0-cli-mcp-proxy-quarantine.md): Engineering specification for `Policy CLI`, `Stdio MCP Proxy`, MCP Elicitation, `Response Quarantine`, and milestones `M23`-`M26`.
 - [ADR-0009](docs/adr/0009-onboarding-cli-modern-elicitation-mcp-surfaces.md): `Policy Scaffolder` (`tiergate init`), `Declarative Policy Test` (`tiergate test`), `2026-07-28` SEP-2322 `Continuation Elicitation`, opt-in MCP Resources & Prompts with `Response Quarantine`, shared `guard/surfaces.py`, and 13-bucket AST-guarded LOC caps (`v0.7.0`).
-- [ADR-0010](docs/adr/0010-streamable-http-mcp-proxy.md) defines the Streamable HTTP MCP proxy architecture, `tiergate[http]` optional extra, `[http-isolation]`, and 14-bucket LOC caps (`v0.8.0` Slice 1 guard primitives, Slice 2a pure ASGI/SSE runtime, and Slice 2b live paginated `schema_sha256` verifier plus `tiergate mcp-http-proxy` CLI).
+- [ADR-0010](docs/adr/0010-streamable-http-mcp-proxy.md) defines the Streamable HTTP MCP proxy architecture, `tiergate[http]` optional extra, `[http-isolation]`, and 14-bucket LOC caps (shipped in `v0.8.0`: Slice 1 guard primitives, Slice 2a pure ASGI/SSE runtime, Slice 2b live paginated `schema_sha256` verifier plus `tiergate mcp-http-proxy` CLI, and Round-1 hardening).
 - [v0.7.0 Spec](docs/specs/v0.7.0-onboarding-mcp-completeness.md): Engineering specification for Policy Onboarding CLI, `2026-07-28` `Continuation Elicitation`, opt-in MCP Resources & Prompts, and milestones `M27`-`M30`.
 - [CODING_STANDARDS.md](CODING_STANDARDS.md): Review rules, fail-closed defaults, and lean-core budget.
 - [SECURITY.md](SECURITY.md): Supported versions, vulnerability reporting, and fail-closed `Policy Gate`, `Tool Policy`, `Policy Document`, `Tool Guard`, `TiergateMcpGate`, `Policy CLI`, `Policy Scaffolder`, `Declarative Policy Test`, `Stdio MCP Proxy`, `Continuation Elicitation`, MCP Resources & Prompts, `Response Quarantine`, `Context Guard`, HITL TTL, `Audit Event`, and model-tier routing boundaries.

@@ -334,6 +334,7 @@ class HttpMcpProxyApp:
             ),
             "content-type": "application/json",
             "accept": "application/json, text/event-stream",
+            "accept-encoding": "identity",
         }
 
     def _post(
@@ -971,6 +972,9 @@ def run_http_proxy_sync(
     schema_verifier: SchemaVerifierFn | None = None,
 ) -> int:
     """Synchronous entrypoint for run_http_proxy returning exit code 0 or 2."""
-    return asyncio.run(
-        run_http_proxy(config, bundle, err_stream=err_stream, schema_verifier=schema_verifier)
-    )
+    try:
+        return asyncio.run(
+            run_http_proxy(config, bundle, err_stream=err_stream, schema_verifier=schema_verifier)
+        )
+    except KeyboardInterrupt:
+        return 0

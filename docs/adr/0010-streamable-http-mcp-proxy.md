@@ -1,10 +1,10 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # Streamable HTTP MCP Security Proxy Architecture (`v0.8.0`)
 
-For `v0.8.0`, we introduce a dedicated HTTP-to-HTTP reverse proxy command (`tiergate mcp-http-proxy`) implemented in an isolated `src/tiergate/proxy_http/` package while keeping core dependencies frozen, `uv.lock` at `46` packages, and Slice 1 scoped purely to reusable guard primitives with zero live ASGI server yet.
+For `v0.8.0`, we ship a dedicated HTTP-to-HTTP reverse proxy command (`tiergate mcp-http-proxy`) implemented in an isolated `src/tiergate/proxy_http/` package while keeping core dependencies frozen and `uv.lock` at `46` packages. Slice 1 delivered reusable guard primitives, Slice 2a delivered the pure ASGI/SSE proxy runtime, Slice 2b delivered the live paginated `schema_sha256` verifier and `mcp-http-proxy` CLI, and Round-1 polish added `accept-encoding: identity` upstream enforcement, non-echoing auth env-var errors, huge-integer timeout validation, and clean `SIGINT` exit `0`.
 
 1. Dedicated `tiergate mcp-http-proxy` surface and standalone `tiergate[http]` extra: Listen on loopback by default and require explicit `--allow-non-loopback` plus non-empty `--allow-host` allowlists (rejecting `*` wildcards) for non-loopback binds. Build the server directly on Starlette and Uvicorn ASGI plus an async HTTP client with zero `mcp` SDK HTTP manager import. Declare `http = ["starlette>=0.40", "uvicorn>=0.30", "httpx>=0.27"]` under `[project.optional-dependencies]` while keeping `[project.dependencies]` frozen at `["pydantic>=2.0", "google-genai>=1.0"]` and `uv.lock` unchanged at `46` packages. In `build_ssrf_guarded_client`, lazily import `httpx` first and fall back to transitive `httpx2` (walking `type(base_transport).__mro__` when supplied, raising `ImportError` pointing to `pip install "tiergate[http]"` if neither is available) so importing `tiergate.proxy_http` itself loads neither `httpx` nor `httpx2` (while `httpx2` enters transitively via core `google-genai` when `tiergate` is imported).
 2. AST-guarded 14-bucket LOC ceilings and `[http-isolation]`: Add bucket `proxy_http` with ceiling `2,100` LOC (Slice 1 holds `<= 558` LOC, Slice 2a adds the ASGI/SSE proxy runtime with a fail-closed `schema_verifier` hook, and Slice 2b adds live paginated `schema_sha256` verification and the `mcp-http-proxy` CLI cleanly under `2,100` LOC while preserving all isolation rules) and raise `cli` ceiling from `680` to `760` (`680` actual LOC in Slice 1). Leave all 12 other bucket ceilings and actual LOC counts unchanged. Enforce `[http-isolation]` forbidding `starlette` and `uvicorn` everywhere in `src/tiergate/` except lazy function-scoped imports inside `src/tiergate/proxy_http/`. Inside `src/tiergate/proxy_http/`, forbid `mcp`, `google.adk`, `tiergate.adapters.adk`, `os.system`, `os.popen`, `eval`, `exec`, and `shell=True`. Extend `_CliImportVisitor` to forbid `tiergate.proxy_http` everywhere in `src/tiergate/cli/` except lazy function-scoped import inside `_dispatch_mcp_http_proxy`.
@@ -20,6 +20,6 @@ For `v0.8.0`, we introduce a dedicated HTTP-to-HTTP reverse proxy command (`tier
 
 ## Consequences
 
-- Operators and Slice 2 gain self-contained, unit-tested wire, SSRF, session, and header guard bricks with zero eager optional dependencies loaded on `import tiergate` or `import tiergate.proxy_http`.
+- Operators gain self-contained, unit-tested wire, SSRF, session, header, SSE quarantine, and live paginated `schema_sha256` pinning components with zero eager optional dependencies loaded on `import tiergate` or `import tiergate.proxy_http`.
 - Core `uv.lock` remains `46` packages and immutable SHA-256 locks on `src/tiergate/policy.py` and `src/tiergate/grader.py` remain unchanged.
-- Live ASGI serving, SSE `Response Quarantine`, `schema_sha256` enforcement, and `tiergate mcp-http-proxy` CLI wiring ship in Slice 2 within the remaining `proxy_http` and `cli` headroom.
+- Live ASGI serving, SSE `Response Quarantine`, `schema_sha256` enforcement, `tiergate mcp-http-proxy` CLI wiring, and Round-1 hardening (`accept-encoding: identity`, non-echoing auth env-var errors, huge-integer timeout `ValueError`, clean `SIGINT` exit `0`) ship in `v0.8.0` within the `2,100` `proxy_http` and `760` `cli` LOC ceilings (`2,098` and `749` actual).

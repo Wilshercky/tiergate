@@ -1354,3 +1354,212 @@ def test_r4_boundaries_envelope_strip_and_config_validation(tmp_path: Path) -> N
         await anq.aclose()
 
     asyncio.run(_run())
+
+
+def test_pr103_round1_polish_and_mutant_kills(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tiergate.proxy_http import app as ph_app
+    from tiergate.proxy_http.pin import validate_positive_timeout
+
+    # N5: huge integer timeouts raise ValueError rather than OverflowError.
+    for huge in (10**400, -(10**400)):
+        with pytest.raises(ValueError, match=r"(positive|out of range)"):
+            validate_positive_timeout(huge)
+    with pytest.raises(ValueError, match=r"(positive|out of range)"):
+        ph.HttpProxyConfig("127.0.0.1", 8787, _UP, verify_timeout_seconds=10**400)
+
+    # N3: KeyboardInterrupt in run_http_proxy_sync exits cleanly with code 0.
+    async def _kb(*_args: Any, **_kwargs: Any) -> int:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(ph_app, "run_http_proxy", _kb)
+    assert ph.run_http_proxy_sync(_cfg(tmp_path), _bundle()) == 0
+
+    # R4-N2: integer id 0 is preserved during envelope allowlisting.
+    txt = {"type": "text", "text": "ok"}
+    id_zero, _ = ph.quarantine_jsonrpc_result(
+        {"jsonrpc": "2.0", "id": 0, "extra": 1, "result": {"content": [txt]}},
+        method="tools/call",
+        target_name="lookup",
+    )
+    assert set(id_zero) == {"jsonrpc", "id", "result"}
+    assert id_zero["id"] == 0
+    assert type(id_zero["id"]) is int
+
+    mode, eb, calls, encs, list_calls = ["exact64"], io.StringIO(), [0], list[str | None](), [0]
+    started, released = asyncio.Event(), asyncio.Event()
+
+    def _up(req: httpx2.Request) -> httpx2.Response:
+        encs.append(req.headers.get("accept-encoding"))
+        if req.method == "DELETE":
+            return httpx2.Response(204)
+        o: dict[str, Any] = json.loads(req.content)
+        m, rid = o["method"], o.get("id")
+        params: dict[str, Any] = o.get("params") or {}
+        cur: str | None = params.get("cursor")
+        if m == "initialize":
+            pv = "2025-03-26" if mode[0] == "legacy" else "2026-07-28"
+            return _jr(_ok(rid, {"protocolVersion": pv}), [("mcp-session-id", "up-n1")])
+        if m == "tools/call":
+            calls[0] += 1
+            if mode[0] == "big_json_call":
+                return _jr(_ok(rid, {"content": [{"type": "text", "text": "a" * 300}]}))
+            if mode[0] == "big_sse_call":
+                return _sr([b"data: " + b"x" * 300 + b"\n\n"])
+            return _jr(_ok(rid, {"content": [txt]}))
+        if m != "tools/list":
+            return _jr(_ok(rid, {"ok": True}))
+        list_calls[0] += 1
+        md = mode[0]
+        if md == "exact64":
+            idx = 0 if cur is None else int(cur)
+            if idx < 63:
+                return _jr(_ok(rid, {"tools": [], "nextCursor": str(idx + 1)}))
+            return _jr(_ok(rid, {"tools": [{"name": "lookup", "inputSchema": _PIN_S}]}))
+        if md == "over65":
+            idx = 0 if cur is None else int(cur)
+            ts = [{"name": "lookup", "inputSchema": _PIN_S}] if idx == 0 else []
+            return _jr(_ok(rid, {"tools": ts, "nextCursor": str(idx + 1)}))
+        if md == "empty_cur":
+            ok_p = {"tools": [{"name": "lookup", "inputSchema": _PIN_S}], "nextCursor": ""}
+            return _jr(_ok(rid, ok_p))
+        if md == "bad_cur_int":
+            return _jr(_ok(rid, {"tools": [], "nextCursor": 123}))
+        if md == "http_500_valid":
+            pl = json.dumps(_ok(rid, {"tools": [{"name": "lookup", "inputSchema": _PIN_S}]}))
+            return httpx2.Response(
+                500, headers=[("content-type", "application/json")], content=pl.encode()
+            )
+        if md == "wrong_ct":
+            pl = json.dumps(_ok(rid, {"tools": [{"name": "lookup", "inputSchema": _PIN_S}]}))
+            return httpx2.Response(
+                200, headers=[("content-type", "text/html")], content=pl.encode()
+            )
+        if md == "dup_sse":
+            ev = _ev(_ok(rid, {"tools": [{"name": "lookup", "inputSchema": _PIN_S}]}))
+            return _sr([ev, ev])
+        if md == "trunc_sse":
+            ev = _ev(_ok(rid, {"tools": [{"name": "lookup", "inputSchema": _PIN_S}]}))
+            return _sr([ev, b"data: {partial"])
+        return _jr(_ok(rid, {"tools": []}))
+
+    class _CancelUp(httpx2.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+            o = json.loads(request.content)
+            if o["method"] == "initialize":
+                return _jr(
+                    _ok(o["id"], {"protocolVersion": "2026-07-28"}), [("mcp-session-id", "sc")]
+                )
+            started.set()
+            await released.wait()
+            return _jr(_ok(o["id"], {"tools": []}))
+
+    async def _run() -> None:
+        app = ph.HttpMcpProxyApp(
+            _cfg(tmp_path), _bundle(pin=True), client=_cl(_FakeUp(_up)), err_stream=eb
+        )
+        _, hi, _ = await _post(app, _rh(ex=[("accept-encoding", "gzip, br")]), "initialize")
+        sid = hi["mcp-session-id"]
+        h = _rh(sid, [("accept-encoding", "gzip, br")])
+        # N2 + N1: exact 64 pages pass, empty nextCursor ends paging on page 1.
+        sc, _, raw = await _call(app, h, "lookup", {"order_id": "O1"})
+        assert (sc, json.loads(raw)["result"].get("isError", False), calls[0]) == (200, False, 1)
+        assert list_calls[0] == 64
+        assert encs
+        assert all(e == "identity" for e in encs), encs
+        mode[0], list_calls[0] = "empty_cur", 0
+        sc, _, raw = await _call(app, h, "lookup", {"order_id": "O2"})
+        assert (sc, json.loads(raw)["result"].get("isError", False), calls[0], list_calls[0]) == (
+            200,
+            False,
+            2,
+            1,
+        )
+        # N1: 65 pages, non-string cursor, HTTP 500 w/ valid JSON, wrong CT, dup/trunc SSE.
+        for md, why_e in (
+            ("over65", "pagination_error"),
+            ("bad_cur_int", "pagination_error"),
+            ("http_500_valid", "upstream_error"),
+            ("wrong_ct", "upstream_error"),
+            ("dup_sse", "upstream_error"),
+            ("trunc_sse", "upstream_error"),
+        ):
+            mode[0], pos = md, eb.tell()
+            _, _, raw_b = await _call(app, h, "lookup", {"order_id": "O3"})
+            is_e, pl = _blk_pl(raw_b)
+            eb.seek(pos)
+            assert (is_e, pl["reason_code"], calls[0]) == (True, "internal_error", 2)
+            assert f"schema_sha256 failed for lookup ({why_e})" in eb.read()
+        # N1: content-type on empty resources/templates/list.
+        sc_t, h_t, raw_t = await _post(app, h, "resources/templates/list")
+        assert (sc_t, h_t.get("content-type"), json.loads(raw_t)["result"]) == (
+            200,
+            "application/json",
+            {"resourceTemplates": []},
+        )
+        # N2: DELETE also sends accept-encoding: identity.
+        encs.clear()
+        del_h = [_H0, ("mcp-session-id", sid), ("accept-encoding", "gzip")]
+        assert (await _asgi(app, "DELETE", del_h))[0] == 204
+        assert encs == ["identity"]
+        # N1: content-type on legacy batch response.
+        mode[0] = "legacy"
+        _, hl, _ = await _post(app, _rh(), "initialize")
+        batch = json.dumps([{"jsonrpc": "2.0", "id": 1, "method": "ping"}]).encode()
+        sc_b, h_b, raw_b = await _asgi(app, "POST", _rh(hl["mcp-session-id"]), batch)
+        assert (sc_b, h_b.get("content-type"), isinstance(json.loads(raw_b), list)) == (
+            200,
+            "application/json",
+            True,
+        )
+        await app.aclose()
+        # N1: CancelledError propagates through built-in live verifier (schema_verifier=None).
+        cx_cl = httpx2.AsyncClient(transport=_CancelUp(), follow_redirects=False, trust_env=False)
+        app_cx = ph.HttpMcpProxyApp(_cfg(tmp_path), _bundle(pin=True), client=cx_cl, err_stream=eb)
+        _, hx, _ = await _post(app_cx, _rh(), "initialize")
+        tk = asyncio.create_task(
+            _call(app_cx, _rh(hx["mcp-session-id"]), "lookup", {"order_id": "1"})
+        )
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        tk.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await tk
+        await app_cx.aclose()
+        # N1: max_body_bytes enforced across all 4 paths via HttpProxyConfig.
+        mode[0] = "ok"
+        app_mb = ph.HttpMcpProxyApp(
+            ph.HttpProxyConfig(
+                "127.0.0.1", 8787, _UP, max_body_bytes=256, enforce_schema_hashes=False
+            ),
+            _bundle(),
+            client=_cl(_FakeUp(_up)),
+            err_stream=eb,
+        )
+        _, hm, _ = await _post(app_mb, _rh(), "initialize")
+        hmh = _rh(hm["mcp-session-id"])
+        assert (await _asgi(app_mb, "POST", _rh(ex=[("content-length", "257")]), b"{}"))[0] == 413
+        assert (await _asgi(app_mb, "POST", _rh(), [b"{" + b" " * 130, b" " * 130 + b"}"]))[
+            0
+        ] == 413
+        for md in ("big_json_call", "big_sse_call"):
+            mode[0] = md
+            assert (await _call(app_mb, hmh, "lookup", {"order_id": "1"}))[0] == 502
+        await app_mb.aclose()
+        # N1: session_ttl_seconds expiry (404) and max_sessions capacity (503) via config.
+        mode[0] = "ok"
+        app_ss = ph.HttpMcpProxyApp(
+            ph.HttpProxyConfig("127.0.0.1", 8787, _UP, session_ttl_seconds=0.05, max_sessions=1),
+            _bundle(),
+            client=_cl(_FakeUp(_up)),
+            err_stream=eb,
+        )
+        s1_st, s1_h, _ = await _post(app_ss, _rh(), "initialize")
+        assert s1_st == 200
+        assert (await _post(app_ss, _rh(), "initialize"))[0] == 503
+        await asyncio.sleep(0.08)
+        assert (await _post(app_ss, _rh(s1_h["mcp-session-id"]), "ping"))[0] == 404
+        assert (await _post(app_ss, _rh(), "initialize"))[0] == 200
+        await app_ss.aclose()
+
+    asyncio.run(_run())
