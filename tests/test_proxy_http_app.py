@@ -431,7 +431,7 @@ def test_gating_pin_hook_surfaces_sse_quarantine_and_redaction(
                 )
             )[2]
         )
-        assert (is_e, pl["reason_code"], len(calls)) == (True, "internal_error", 0)
+        assert (is_e, pl["reason_code"], len(calls)) == (True, "schema_violation", 0)
         await anv.aclose()
         app = ph.HttpMcpProxyApp(
             _cfg(tmp_path, auth=auth),
@@ -717,7 +717,7 @@ def test_review_blockers_and_nits(tmp_path: Path) -> None:
                 }
             ).encode()
             await _asgi(app, "POST", h, notif)
-            assert len(calls) == pre
+            assert calls[pre:] == ([] if nm == "blocked" else ["tools/list"])
         app2 = ph.HttpMcpProxyApp(
             _cfg(tmp_path),
             _bundle(allow_tpl=False, max_rb=256),
@@ -985,6 +985,371 @@ def test_r3_allowlisting_ir_no_quarantine_and_cancel(tmp_path: Path) -> None:
         with pytest.raises(asyncio.CancelledError):
             await tk
         assert (disc_st[0], disc_st[1], set(asyncio.all_tasks()) == before) == (True, False, True)
+        await app.aclose()
+        await anq.aclose()
+
+    asyncio.run(_run())
+
+
+def test_live_pin_verifier_pagination_sse_failures_and_timeouts(tmp_path: Path) -> None:
+    calls, mode, seen_hdrs, eb = list[str](), ["pages"], list[dict[str, str]](), io.StringIO()
+    br, sk, fv, ap = "bearer-pin-secret", "hdr-pin-secret", "tenant-pin-priv", tmp_path / "a.jsonl"
+    auth = ph.UpstreamAuthConfig.from_env(
+        bearer_env="TB",
+        header_envs={"X-Api-Key": "TK"},
+        forward_headers=("X-Tenant",),
+        environ={"TB": br, "TK": sk},
+    )
+    deep: Any = {"x": "leaf"}
+    for _ in range(260):
+        deep = {"n": deep}
+
+    def _up(req: httpx2.Request) -> httpx2.Response:
+        o: dict[str, Any] = json.loads(req.content)
+        m, rid = o["method"], o.get("id")
+        params: dict[str, Any] = o.get("params") or {}
+        cur: str | None = params.get("cursor")
+        seen_hdrs.append(dict(req.headers))
+        if m == "initialize":
+            return _jr(_ok(rid, {"protocolVersion": "2026-07-28"}), [("mcp-session-id", "real-up")])
+        if m == "tools/call":
+            calls.append(m)
+            return _jr(_ok(rid, {"content": [{"type": "text", "text": "ok"}]}))
+        md = mode[0]
+        if md == "pages":
+            if cur is None:
+                return _jr(
+                    _ok(rid, {"tools": [{"name": "o1", "inputSchema": {}}], "nextCursor": "p2"})
+                )
+            return _jr(_ok(rid, {"tools": [{"name": "lookup", "inputSchema": _PIN_S}]}))
+        if md == "sse_prime":
+            p0 = b"id: prime-0\ndata:\n\n"
+            p1 = _ev({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"p": 1}})
+            return _sr(
+                [p0, p1, _ev(_ok(rid, {"tools": [{"name": "lookup", "inputSchema": _PIN_S}]}))]
+            )
+        if md == "id_bool":
+            return _jr(_ok(True, {"tools": [{"name": "lookup", "inputSchema": _PIN_S}]}))
+        if md == "id_mismatch":
+            return _jr(_ok("wrong", {"tools": [{"name": "lookup", "inputSchema": _PIN_S}]}))
+        if md == "batch":
+            return httpx2.Response(
+                200, headers=[("content-type", "application/json")], content=b"[]"
+            )
+        if md == "srv_req":
+            return _jr({"jsonrpc": "2.0", "id": rid, "method": "ping"})
+        if md == "http_500":
+            return httpx2.Response(
+                500, headers=[("content-type", "application/json")], content=b"{}"
+            )
+        if md == "rpc_err":
+            return _jr({"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": "x"}})
+        if md == "big_json":
+            return _jr(_ok(rid, {"tools": [{"name": "x", "inputSchema": {"d": "a" * 512}}]}))
+        if md == "big_sse":
+            return _sr([b"data: " + b"x" * 600 + b"\n\n"])
+        if md == "bad_tools":
+            return _jr(_ok(rid, {"tools": "not-a-list"}))
+        if md == "bad_item":
+            return _jr(_ok(rid, {"tools": ["nope"]}))
+        if md == "exc":
+            raise httpx2.ConnectError("boom")
+        if md == "max_pages":
+            idx = 0 if cur is None else int(cur)
+            return _jr(_ok(rid, {"tools": [], "nextCursor": str(idx + 1)}))
+        if md == "cycle":
+            nxt = "c2" if cur == "c1" else "c1"
+            return _jr(_ok(rid, {"tools": [], "nextCursor": nxt}))
+        if md == "bad_cursor":
+            return _jr(_ok(rid, {"tools": [], "nextCursor": 123}))
+        if md == "dup_same":
+            t = {"name": "lookup", "inputSchema": _PIN_S}
+            return _jr(_ok(rid, {"tools": [t, t]}))
+        if md == "dup_cross":
+            return _jr(
+                _ok(
+                    rid,
+                    {"tools": [{"name": "lookup", "inputSchema": _PIN_S}]}
+                    | ({} if cur else {"nextCursor": "p2"}),
+                )
+            )
+        if md == "missing":
+            return _jr(_ok(rid, {"tools": [{"name": "other", "inputSchema": {}}]}))
+        if md in ("no_schema", "none_schema", "list_schema", "str_schema", "deep_schema"):
+            sc_map: dict[str, Any] = {
+                "none_schema": None,
+                "list_schema": [],
+                "str_schema": "bad",
+                "deep_schema": deep,
+            }
+            item: dict[str, Any] = {"name": "lookup"} | (
+                {} if md == "no_schema" else {"inputSchema": sc_map[md]}
+            )
+            return _jr(_ok(rid, {"tools": [item]}))
+        if md == "drift":
+            return _jr(_ok(rid, {"tools": [{"name": "lookup", "inputSchema": _DRIFT_S}]}))
+        return _jr(_ok(rid, {"tools": []}))
+
+    class _SlowUp(httpx2.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+            o = json.loads(request.content)
+            if o["method"] == "initialize":
+                return _jr(
+                    _ok(o["id"], {"protocolVersion": "2026-07-28"}), [("mcp-session-id", "s")]
+                )
+            await asyncio.sleep(0.5)
+            return _jr(_ok(o["id"], {"tools": []}))
+
+    async def _run() -> None:
+        cfg = ph.HttpProxyConfig(
+            "127.0.0.1",
+            8787,
+            _UP,
+            auth_config=auth,
+            audit_jsonl=str(ap),
+            verify_timeout_seconds=0.2,
+        )
+        app = ph.HttpMcpProxyApp(cfg, _bundle(pin=True), client=_cl(_FakeUp(_up)), err_stream=eb)
+        _, hi, _ = await _post(app, _rh(), "initialize")
+        sid = hi["mcp-session-id"]
+        h = _rh(sid, [("x-tenant", fv), ("authorization", "Bearer bad")])
+        for md in ("pages", "sse_prime"):
+            mode[0], seen_hdrs[:] = md, []
+            sc, _, raw = await _call(app, h, "lookup", {"order_id": "O1"})
+            assert (sc, json.loads(raw)["result"].get("isError", False)) == (200, False)
+            lh = seen_hdrs[0]
+            assert (lh["mcp-session-id"], lh["mcp-protocol-version"]) == ("real-up", "2026-07-28")
+            assert (lh["authorization"], lh["x-api-key"], lh["x-tenant"]) == (
+                f"Bearer {br}",
+                sk,
+                fv,
+            )
+        assert len(calls) == 2
+        app_sm = ph.HttpMcpProxyApp(
+            ph.HttpProxyConfig("127.0.0.1", 8787, _UP, audit_jsonl=str(ap), max_body_bytes=256),
+            _bundle(pin=True),
+            client=_cl(_FakeUp(_up)),
+            err_stream=eb,
+        )
+        _, hs, _ = await _post(app_sm, _rh(), "initialize")
+        for md in ("big_json", "big_sse"):
+            mode[0] = md
+            is_e, pl = _blk_pl(
+                (await _call(app_sm, _rh(hs["mcp-session-id"]), "lookup", {"order_id": "1"}))[2]
+            )
+            assert (is_e, pl["reason_code"], len(calls)) == (True, "internal_error", 2)
+        await app_sm.aclose()
+        cases = (
+            ("id_bool", "internal_error", "upstream_error"),
+            ("id_mismatch", "internal_error", "upstream_error"),
+            ("batch", "internal_error", "upstream_error"),
+            ("srv_req", "internal_error", "upstream_error"),
+            ("http_500", "internal_error", "upstream_error"),
+            ("rpc_err", "internal_error", "upstream_error"),
+            ("bad_tools", "internal_error", "upstream_error"),
+            ("bad_item", "internal_error", "upstream_error"),
+            ("exc", "internal_error", "upstream_error"),
+            ("max_pages", "internal_error", "pagination_error"),
+            ("cycle", "internal_error", "pagination_error"),
+            ("bad_cursor", "internal_error", "pagination_error"),
+            ("dup_same", "schema_violation", "duplicate_tool_name"),
+            ("dup_cross", "schema_violation", "duplicate_tool_name"),
+            ("missing", "schema_violation", "missing_tool"),
+            ("no_schema", "schema_violation", "unhashable_schema"),
+            ("none_schema", "schema_violation", "unhashable_schema"),
+            ("list_schema", "schema_violation", "unhashable_schema"),
+            ("str_schema", "schema_violation", "unhashable_schema"),
+            ("deep_schema", "schema_violation", "unhashable_schema"),
+            ("drift", "schema_violation", "schema_drift"),
+        )
+        for md, rc_e, why_e in cases:
+            mode[0], pos = md, eb.tell()
+            _, rh_b, raw_b = await _call(app, h, "lookup", {"order_id": "O2"})
+            is_e, pl = _blk_pl(raw_b)
+            eb.seek(pos)
+            assert rh_b.get("content-type") == "application/json"
+            assert (is_e, pl["reason_code"], len(calls)) == (True, rc_e, 2)
+            assert f"schema_sha256 failed for lookup ({why_e})" in eb.read()
+        sc404, h404, _ = await _asgi(app, "POST", _rh(), _rpc("initialize"), path="/nope")
+        assert (sc404, h404.get("content-type")) == (404, "application/json")
+        _, hblk, _ = await _call(app, h, "blocked", {})
+        assert hblk.get("content-type") == "application/json"
+        eb_txt, au_txt = eb.getvalue(), ap.read_text(encoding="utf-8")
+        for sec in (br, sk, fv, sid):
+            assert sec not in eb_txt
+            assert sec not in au_txt
+        assert stat.S_IMODE(ap.stat().st_mode) == 0o600
+        await app.aclose()
+        tcfg = ph.HttpProxyConfig("127.0.0.1", 8787, _UP, verify_timeout_seconds=0.05)
+        slow_cl = httpx2.AsyncClient(transport=_SlowUp(), follow_redirects=False, trust_env=False)
+        app_t = ph.HttpMcpProxyApp(tcfg, _bundle(pin=True), client=slow_cl, err_stream=eb)
+        _, ht, _ = await _post(app_t, _rh(), "initialize")
+        pos = eb.tell()
+        is_e, pl = _blk_pl(
+            (await _call(app_t, _rh(ht["mcp-session-id"]), "lookup", {"order_id": "1"}))[2]
+        )
+        eb.seek(pos)
+        assert (is_e, pl["reason_code"], "upstream_timeout" in eb.read()) == (
+            True,
+            "internal_error",
+            True,
+        )
+        await app_t.aclose()
+
+        async def _slow_v(n: str, e: str, hs: Any, s: ph.SessionRecord) -> str | None:
+            await asyncio.sleep(0.5)
+            return None
+
+        app_cv = ph.HttpMcpProxyApp(
+            tcfg,
+            _bundle(pin=True),
+            client=_cl(_FakeUp(_up)),
+            err_stream=eb,
+            schema_verifier=_slow_v,
+        )
+        _, hc, _ = await _post(app_cv, _rh(), "initialize")
+        is_e, pl = _blk_pl(
+            (await _call(app_cv, _rh(hc["mcp-session-id"]), "lookup", {"order_id": "1"}))[2]
+        )
+        assert (is_e, pl["reason_code"], len(calls)) == (True, "internal_error", 2)
+        await app_cv.aclose()
+        started, released = asyncio.Event(), asyncio.Event()
+
+        async def _cancel_v(n: str, e: str, hs: Any, s: ph.SessionRecord) -> str | None:
+            started.set()
+            await released.wait()
+            return None
+
+        app_cx = ph.HttpMcpProxyApp(
+            cfg,
+            _bundle(pin=True),
+            client=_cl(_FakeUp(_up)),
+            err_stream=eb,
+            schema_verifier=_cancel_v,
+        )
+        _, hx, _ = await _post(app_cx, _rh(), "initialize")
+        tk = asyncio.create_task(
+            _call(app_cx, _rh(hx["mcp-session-id"]), "lookup", {"order_id": "1"})
+        )
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        tk.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await tk
+        await app_cx.aclose()
+        mode[0] = "drift"
+        app_off = ph.HttpMcpProxyApp(
+            _cfg(tmp_path, en=False), _bundle(pin=True), client=_cl(_FakeUp(_up)), err_stream=eb
+        )
+        _, ho, _ = await _post(app_off, _rh(), "initialize")
+        pre = len(seen_hdrs)
+        sc, _, raw = await _call(app_off, _rh(ho["mcp-session-id"]), "lookup", {"order_id": "1"})
+        assert (sc, json.loads(raw)["result"].get("isError", False), len(calls)) == (200, False, 3)
+        assert len(seen_hdrs) == pre + 1
+        await app_off.aclose()
+
+    asyncio.run(_run())
+
+
+def test_r4_boundaries_envelope_strip_and_config_validation(tmp_path: Path) -> None:
+    bad_cfgs: tuple[dict[str, Any], ...] = (
+        {"verify_timeout_seconds": True},
+        {"verify_timeout_seconds": float("nan")},
+        {"verify_timeout_seconds": float("inf")},
+        {"verify_timeout_seconds": 0.0},
+        {"verify_timeout_seconds": -1.0},
+        {"verify_timeout_seconds": 1e20},
+        {"verify_timeout_seconds": 1e308},
+        {"upstream_timeout_seconds": 1e20},
+        {"session_ttl_seconds": False},
+        {"session_ttl_seconds": 1e20},
+        {"max_sessions": True},
+        {"max_sessions": 0},
+        {"max_body_bytes": False},
+        {"max_body_bytes": -5},
+    )
+    for kw in bad_cfgs:
+        with pytest.raises(ValueError, match=r"(positive|out of range)"):
+            ph.HttpProxyConfig("127.0.0.1", 8787, _UP, **kw)
+    box: list[tuple[bool, dict[str, Any]]] = [(False, {})]
+    txt = {"type": "text", "text": "ok"}
+
+    def _up(req: httpx2.Request) -> httpx2.Response:
+        o = json.loads(req.content)
+        m, rid = o["method"], o.get("id")
+        if m == "initialize":
+            return _jr(_ok(rid, {"protocolVersion": "2026-07-28"}), [("mcp-session-id", "r4")])
+        as_sse, pl = box[0]
+        env = {**_ok(rid, pl), "extraEnvelope": _INJ}
+        return _sr([_ev(env)]) if as_sse else _jr(env)
+
+    def _nest(depth: int) -> Any:
+        v: Any = "leaf"
+        for _ in range(depth):
+            v = {"k": v}
+        return v
+
+    async def _run() -> None:
+        app = ph.HttpMcpProxyApp(_cfg(tmp_path), _bundle(), client=_cl(_FakeUp(_up)))
+        _, hi, _ = await _post(app, _rh(), "initialize")
+        h = _rh(hi["mcp-session-id"])
+        anq = ph.HttpMcpProxyApp(
+            ph.HttpProxyConfig("127.0.0.1", 8787, _UP, quarantine_responses=False),
+            _bundle(),
+            client=_cl(_FakeUp(_up)),
+        )
+        _, hn, _ = await _post(anq, _rh(), "initialize")
+        for s in (False, True):
+            ir_cases: tuple[dict[str, Any], ...] = (
+                {"resultType": "input_required", "content": [txt]},
+                {"inputRequests": {"k": {}}, "content": [txt]},
+            )
+            for ir_pl in ir_cases:
+                box[0] = (s, ir_pl)
+                for cur_app, ch in ((app, h), (anq, _rh(hn["mcp-session-id"]))):
+                    raw = _unframe((await _call(cur_app, ch, "lookup", {"order_id": "1"}))[2])
+                    assert (
+                        json.loads(raw["result"]["content"][0]["text"])["reason_code"]
+                        == "internal_error"
+                    )
+            for meth, params, pl in (
+                (
+                    "tools/call",
+                    {"name": "lookup", "arguments": {"order_id": "1"}},
+                    {"content": [txt]},
+                ),
+                (
+                    "resources/read",
+                    {"uri": "file:///docs/a"},
+                    {"contents": [{"uri": "file:///docs/a", "text": "ok"}]},
+                ),
+                (
+                    "prompts/get",
+                    {"name": "sum", "arguments": {"topic": "x"}},
+                    {"description": "d", "messages": [{"role": "user", "content": txt}]},
+                ),
+            ):
+                box[0] = (s, pl)
+                out = _unframe((await _post(app, h, meth, params))[2])
+                assert set(out) == {"jsonrpc", "id", "result"}
+                assert "extraEnvelope" not in out
+                if meth == "prompts/get":
+                    assert "UNTRUSTED_TOOL_OUTPUT" in out["result"]["description"]
+            for ok_s, bad_s in (
+                (_nest(16), _nest(17)),
+                ({"items": list(range(256))}, {"items": list(range(257))}),
+            ):
+                box[0] = (s, {"content": [txt], "structuredContent": ok_s})
+                ok_r = _unframe((await _call(app, h, "lookup", {"order_id": "1"}))[2])["result"]
+                assert ok_r["structuredContent"] == ok_s
+                box[0] = (s, {"content": [txt], "structuredContent": bad_s})
+                bad_r = _unframe((await _call(app, h, "lookup", {"order_id": "1"}))[2])["result"]
+                assert json.loads(bad_r["content"][0]["text"])["reason_code"] == "schema_violation"
+        no_id, _ = ph.quarantine_jsonrpc_result(
+            {"jsonrpc": "2.0", "extra": 1, "result": {"content": [txt]}},
+            method="tools/call",
+            target_name="lookup",
+        )
+        assert set(no_id) == {"jsonrpc", "result"}
         await app.aclose()
         await anq.aclose()
 

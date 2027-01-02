@@ -9,6 +9,7 @@ from .app import (
     run_http_proxy_sync,
 )
 from .headers import FORBIDDEN_HEADERS, HeaderRedactor, UpstreamAuthConfig, build_upstream_headers
+from .pin import MAX_PIN_PAGES, build_http_schema_verifier, verify_http_tool_schema
 from .sessions import (
     DEFAULT_MAX_SESSIONS,
     DEFAULT_SESSION_TTL_SECONDS,
@@ -52,6 +53,7 @@ __all__ = [
     "DEFAULT_SESSION_TTL_SECONDS",
     "FORBIDDEN_HEADERS",
     "MAX_BODY_BYTES",
+    "MAX_PIN_PAGES",
     "HeaderRedactor",
     "HttpMcpProxyApp",
     "HttpProxyConfig",
@@ -68,6 +70,7 @@ __all__ = [
     "WireGuardConfig",
     "WireGuardError",
     "build_asgi_app",
+    "build_http_schema_verifier",
     "build_jsonrpc_error",
     "build_ssrf_guarded_client",
     "build_upstream_headers",
@@ -85,4 +88,5 @@ __all__ = [
     "validate_origin_header",
     "validate_post_content_type",
     "validate_upstream_url",
+    "verify_http_tool_schema",
 ]

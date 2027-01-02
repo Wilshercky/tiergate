@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import importlib
 import json
-import math
 import re
 import sys
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
@@ -21,8 +20,8 @@ from tiergate import policies as pol
 from tiergate.mcp_ext.surfaces import format_audit_prompt_name, format_audit_resource_name
 
 from . import headers as hd
+from . import pin, sse, ssrf
 from . import sessions as se
-from . import sse, ssrf
 from . import wire as wr
 
 type _H = Sequence[tuple[str, str]]
@@ -83,6 +82,9 @@ class HttpProxyConfig:
     quarantine_responses: bool = True
     verify_timeout_seconds: float = 10.0
     upstream_timeout_seconds: float = 30.0
+    session_ttl_seconds: float = se.DEFAULT_SESSION_TTL_SECONDS
+    max_sessions: int = se.DEFAULT_MAX_SESSIONS
+    max_body_bytes: int = wr.MAX_BODY_BYTES
     scenario_id: str = "mcp-http-proxy"
 
     def __post_init__(self) -> None:
@@ -97,11 +99,13 @@ class HttpProxyConfig:
         ep = self.endpoint_path
         if not gd.is_clean_str(ep) or not ep.startswith("/") or any(c.isspace() for c in ep):
             raise ValueError("endpoint_path must start with '/' and contain no whitespace/controls")
-        if any(
-            isinstance(v, bool) or not math.isfinite(v) or v <= 0
-            for v in (self.verify_timeout_seconds, self.upstream_timeout_seconds)
-        ):
-            raise ValueError("Timeout seconds must be a positive finite number")
+        pin.validate_positive_timeout(self.verify_timeout_seconds, "verify_timeout_seconds")
+        pin.validate_positive_timeout(self.upstream_timeout_seconds, "upstream_timeout_seconds")
+        pin.validate_positive_timeout(self.session_ttl_seconds, "session_ttl_seconds")
+        if type(self.max_sessions) is not int or self.max_sessions < 1:
+            raise ValueError("max_sessions must be a positive integer")
+        if type(self.max_body_bytes) is not int or self.max_body_bytes < 1:
+            raise ValueError("max_body_bytes must be a positive integer")
         if not gd.is_clean_str(self.scenario_id) or (
             self.audit_jsonl is not None and not gd.is_clean_str(self.audit_jsonl)
         ):
@@ -207,7 +211,7 @@ async def _sr(sd: Any, st: int, b: bytes, hs: list[tuple[bytes, bytes]]) -> None
 
 
 async def _ej(sd: Any, st: int, c: int, msg: str, rid: Any = None, ex: _H = ()) -> None:
-    await _sr(sd, st, _jb(_er(c, msg, rid)), _rh([_CT], ex))
+    await _sr(sd, st, _jb(_er(c, msg, rid)), _rh((), [_CT, *ex]))
 
 
 async def _watch_disc(recv: Any) -> bool:
@@ -281,7 +285,9 @@ class HttpMcpProxyApp:
             if client is None
             else client
         )
-        self._ss = session_store or se.SessionStore()
+        self._ss = session_store or se.SessionStore(
+            ttl_seconds=c.session_ttl_seconds, max_sessions=c.max_sessions
+        )
         sk = au.JsonlAuditSink(c.audit_jsonl) if c.audit_jsonl else None
         self._sk = _RedSink(sk, self._red, self._err) if sk else None
         self._g: Any = gd.ToolGuard(
@@ -296,7 +302,21 @@ class HttpMcpProxyApp:
             if c.enforce_schema_hashes
             else {}
         )
-        self._sv = schema_verifier
+        self._sv: SchemaVerifierFn | None = (
+            schema_verifier
+            if schema_verifier is not None
+            else (
+                pin.build_http_schema_verifier(
+                    self._cl,
+                    c.upstream_url,
+                    c.auth_config,
+                    max_body_bytes=c.max_body_bytes,
+                    verify_timeout_seconds=c.verify_timeout_seconds,
+                )
+                if c.enforce_schema_hashes
+                else None
+            )
+        )
 
     async def aclose(self) -> None:
         if self._owns:
@@ -335,8 +355,9 @@ class HttpMcpProxyApp:
             self._errlog(f"upstream DELETE failed ({type(exc).__name__})")
 
     async def _rone(self, r: Any, has_id: bool, rid: str | int | None) -> dict[str, Any]:
+        mb = self._cfg.max_body_bytes
         if _is_sse(r):
-            psr, out = sse.SseEventParser(), cast(dict[str, Any] | None, None)
+            psr, out = sse.SseEventParser(max_bytes=mb), cast(dict[str, Any] | None, None)
             async for ch in r.aiter_bytes():
                 for _, _, o in psr.feed(ch):
                     if o is not None:
@@ -348,7 +369,7 @@ class HttpMcpProxyApp:
             return out
         buf = bytearray()
         async for ch in r.aiter_bytes():
-            if len(buf) + len(ch) > wr.MAX_BODY_BYTES:
+            if len(buf) + len(ch) > mb:
                 raise sse.SseError("Upstream JSON exceeds maximum size")
             buf.extend(ch)
         if not isinstance(p := sse.parse_strict_json(bytes(buf).decode("utf-8")), dict):
@@ -376,11 +397,14 @@ class HttpMcpProxyApp:
         if self._sv is None:
             return self._pdeny(s, rid, nm, _RC.INTERNAL_ERROR, "verifier_unavailable")
         try:
-            why = await self._sv(nm, self._pins[nm], hs, ss)
+            async with asyncio.timeout(self._cfg.verify_timeout_seconds):
+                why = await self._sv(nm, self._pins[nm], hs, ss)
         except asyncio.CancelledError:
             raise
-        except Exception:
-            why = "upstream_error"
+        except TimeoutError:
+            why = "upstream_timeout"
+        except Exception as exc:
+            why = "upstream_timeout" if pin.is_timeout_exc(exc) else "upstream_error"
         return (
             None
             if why is None
@@ -472,7 +496,7 @@ class HttpMcpProxyApp:
 
     async def _stream_sse(self, ctx: _Ctx, r: Any, rh: _H, sd: Any, recv: Any) -> None:
         _, _, _, _, has_id, rid = ctx
-        psr, st = sse.SseEventParser(), False
+        psr, st = sse.SseEventParser(max_bytes=self._cfg.max_body_bytes), False
 
         async def _pump() -> None:
             nonlocal st
@@ -701,7 +725,7 @@ class HttpMcpProxyApp:
                         and _allows(self._b.tools, cast(str, tn), ta)
                         and (bk := await self._vpin(s, rid, cast(str, tn), hs, ss))
                     ):
-                        return await _sr(sd, 200, _jb(bk), _rh([_CT]))
+                        return await _sr(sd, 200, _jb(bk), _rh((), [_CT]))
                     try:
                         cn, va, sha, _, _ = await self._g._gate_async(tn, ta, nae=True, keep=True)
                     except gd.ToolPolicyBlockedError as ex:
@@ -712,7 +736,7 @@ class HttpMcpProxyApp:
                             ex.unverified_agent_text,
                             ex.call_sha256,
                         )
-                        return await _sr(sd, 200, _jb(bk), _rh([_CT]))
+                        return await _sr(sd, 200, _jb(bk), _rh((), [_CT]))
                     return await self._fwd(
                         (s, meth, cn, sha, has_id, rid),
                         {**b, "params": {"name": cn, "arguments": va}},
@@ -734,7 +758,7 @@ class HttpMcpProxyApp:
                         sd,
                         200,
                         _jb({"jsonrpc": "2.0", "id": rid, "result": {"resourceTemplates": []}}),
-                        _rh([_CT]),
+                        _rh((), [_CT]),
                     )
                 if (
                     meth in ("resources/list", "resources/templates/list")
@@ -774,7 +798,7 @@ class HttpMcpProxyApp:
                 if cap:
                     raw_b = b"".join(cap)
                     if "text/event-stream" in ct[0]:
-                        psr = sse.SseEventParser()
+                        psr = sse.SseEventParser(max_bytes=self._cfg.max_body_bytes)
                         out.extend(
                             o
                             for _, _, o in psr.feed(raw_b)
@@ -788,7 +812,7 @@ class HttpMcpProxyApp:
         except Exception as exc:
             self._errlog(f"batch failed ({type(exc).__name__})")
             return await _ej(sd, 502, -32603, "Upstream error")
-        await (_sr(sd, 200, _jb(out), _rh([_CT])) if out else _sr(sd, 202, b"", _rh(())))
+        await (_sr(sd, 200, _jb(out), _rh((), [_CT])) if out else _sr(sd, 202, b"", _rh(())))
 
     async def _read_post(self, hs: _H, receive: Any) -> tuple[bytes | None, int, str]:
         try:
@@ -796,13 +820,13 @@ class HttpMcpProxyApp:
             cl, cl_ok = _one(hs, "content-length")
             if not cl_ok:
                 return None, 400, "Invalid Content-Length"
-            wr.check_body_size(cl, 0)
+            wr.check_body_size(cl, 0, max_bytes=self._cfg.max_body_bytes)
             buf = bytearray()
             while True:
                 if (ch := await receive()).get("type") == "http.disconnect":
                     return None, 0, ""
                 buf.extend(ch.get("body", b""))
-                wr.check_body_size(cl, len(buf))
+                wr.check_body_size(cl, len(buf), max_bytes=self._cfg.max_body_bytes)
                 if not ch.get("more_body", False):
                     return bytes(buf), 200, ""
         except ValueError as exc:

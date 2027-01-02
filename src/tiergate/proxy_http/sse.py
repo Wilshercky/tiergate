@@ -56,10 +56,11 @@ def parse_strict_json(raw: str) -> object:
 
 def hash_tool_schema_match(tool: Mapping[str, Any], expected: str) -> str | None:
     """Return None on matching inputSchema sha256, else schema_drift or unhashable_schema."""
-    raw = tool.get("inputSchema")
-    raw = tool["input_schema"] if raw is None and "input_schema" in tool else raw
+    raw = tool.get("inputSchema") if "inputSchema" in tool else tool.get("input_schema")
+    if not isinstance(raw, Mapping):
+        return "unhashable_schema"
     try:
-        actual = compute_tool_schema_sha256(raw)
+        actual = compute_tool_schema_sha256(cast(object, raw))
     except (ValueError, TypeError, RecursionError):
         return "unhashable_schema"
     return None if hmac.compare_digest(actual, expected) else "schema_drift"
@@ -306,6 +307,10 @@ def _blocked_post(
     return {"jsonrpc": "2.0", "id": rid, "result": res}, all_s
 
 
+def _res_env(msg: Mapping[str, Any], res: dict[str, Any]) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", **({"id": msg["id"]} if "id" in msg else {}), "result": res}
+
+
 def quarantine_jsonrpc_result(
     msg: Mapping[str, Any], *, method: str, target_name: str
 ) -> tuple[dict[str, Any], tuple[str, ...]]:
@@ -333,14 +338,14 @@ def quarantine_jsonrpc_result(
                 return _blocked_post(msg, t, err, sigs, tool=True)
         out_t: dict[str, Any] = {k: v for k, v in res.items() if k in _TK}
         out_t["content"] = oc
-        return {**msg, "result": out_t}, tuple(sorted(sigs))
+        return _res_env(msg, out_t), tuple(sorted(sigs))
     if method == "resources/read":
         if not isinstance(cs := res.get("contents"), list):
             return _blocked_post(msg, t, "unsupported_content_type", sigs, tool=False)
         out_r, err = _qall(cast(list[object], cs), lambda e: _qres(e, t, sigs))
         if err is not None:
             return _blocked_post(msg, t, err, sigs, tool=False)
-        return {**msg, "result": {"contents": out_r}}, tuple(sorted(sigs))
+        return _res_env(msg, {"contents": out_r}), tuple(sorted(sigs))
     out_p: dict[str, Any] = {}
     if (d := res.get("description")) is not None:
         if not isinstance(d, str):
@@ -366,7 +371,7 @@ def quarantine_jsonrpc_result(
             return _blocked_post(msg, t, err, sigs, tool=False)
         om.append({"role": role, "content": oc})
     out_p["messages"] = om
-    return {**msg, "result": out_p}, tuple(sorted(sigs))
+    return _res_env(msg, out_p), tuple(sorted(sigs))
 
 
 class SseEventParser:

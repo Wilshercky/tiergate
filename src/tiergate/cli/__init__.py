@@ -128,7 +128,7 @@ def _emit_error(
     policy_path: str | None = None,
     cases_path: str | None = None,
 ) -> int:
-    msg = _format_error(exc)
+    msg = " ".join(_format_error(exc).splitlines())
     if as_json:
         payload: dict[str, JsonValue] = {"error_type": type(exc).__name__, "error": msg}
         if command == "validate":
@@ -547,6 +547,53 @@ def _dispatch_mcp_proxy(config: McpProxyConfig, policy: ToolPolicy | PolicyBundl
     return run_stdio_proxy_sync(config, policy)
 
 
+def _dispatch_mcp_http_proxy(args: argparse.Namespace) -> int:
+    from tiergate import proxy_http as ph
+
+    red = ph.HeaderRedactor(())
+    try:
+        b_env = cast(str | None, args.upstream_bearer_env)
+        if b_env is not None and not _ENV_KEY_RE.fullmatch(b_env):
+            raise ValueError("Invalid --upstream-bearer-env variable name")
+        h_envs: dict[str, str] = {}
+        for raw in cast(list[str], args.upstream_header_env):
+            hdr, sep, ev = raw.partition("=")
+            low = hdr.lower()
+            if not sep or not hdr or not _ENV_KEY_RE.fullmatch(ev) or low in h_envs:
+                raise ValueError("Invalid or duplicate --upstream-header-env (HEADER=ENV_VAR)")
+            h_envs[low] = ev
+        auth = ph.UpstreamAuthConfig.from_env(
+            bearer_env=b_env, header_envs=h_envs, forward_headers=tuple(args.forward_header)
+        )
+        red = ph.HeaderRedactor.from_config(auth)
+        cfg = ph.HttpProxyConfig(
+            listen_host=str(args.host),
+            listen_port=int(args.port),
+            upstream_url=str(args.upstream),
+            endpoint_path=str(args.endpoint_path),
+            allow_non_loopback=bool(args.allow_non_loopback),
+            allow_hosts=tuple(args.allow_host),
+            allow_origins=tuple(args.allow_origin),
+            allow_insecure_http=bool(args.allow_insecure_http),
+            auth_config=auth,
+            audit_jsonl=cast(str | None, args.audit_log),
+            enforce_schema_hashes=bool(args.enforce_schema_hashes),
+            quarantine_responses=bool(args.quarantine_responses),
+            verify_timeout_seconds=float(args.verify_timeout),
+            upstream_timeout_seconds=float(args.upstream_timeout),
+            session_ttl_seconds=float(args.session_ttl),
+            max_sessions=int(args.max_sessions),
+            max_body_bytes=int(args.max_body_bytes),
+        )
+        return ph.run_http_proxy_sync(cfg, load_policy_bundle(str(args.policy)))
+    except (_StreamWriteError, BrokenPipeError):
+        raise
+    except Exception as exc:
+        msg = " ".join(red.redact_text(_format_error(exc)).splitlines())
+        _write_line(f"tiergate: error ({type(exc).__name__}): {msg}", err=True)
+        return 2
+
+
 def _run_mcp_proxy(
     args: argparse.Namespace,
     *,
@@ -606,6 +653,30 @@ def build_parser() -> argparse.ArgumentParser:
     p_px.add_argument(
         "--no-enforce-schema-hashes", dest="enforce_schema_hashes", action="store_false"
     )
+
+    p_hp = sub.add_parser("mcp-http-proxy", help="Proxy HTTP MCP server.", allow_abbrev=False)
+    p_hp.add_argument("--policy", required=True, help="Policy Document path.")
+    p_hp.add_argument("--upstream", required=True, help="Upstream HTTP MCP URL.")
+    p_hp.add_argument("--host", default="127.0.0.1", help="Listen host.")
+    p_hp.add_argument("--port", type=int, default=8787, help="Listen port.")
+    p_hp.add_argument("--endpoint-path", default="/mcp", help="Exact proxy endpoint path.")
+    p_hp.add_argument("--allow-non-loopback", action="store_true", help="Allow non-loopback bind.")
+    p_hp.add_argument("--allow-host", action="append", default=[], help="Allowed Host entry.")
+    p_hp.add_argument("--allow-origin", action="append", default=[], help="Allowed Origin entry.")
+    p_hp.add_argument("--allow-insecure-http", action="store_true", help="Allow http:// upstream.")
+    p_hp.add_argument("--upstream-bearer-env", default=None, help="Env var for Bearer token.")
+    p_hp.add_argument("--upstream-header-env", action="append", default=[], metavar="HEADER=ENV")
+    p_hp.add_argument("--forward-header", action="append", default=[], help="Forward header name.")
+    p_hp.add_argument("--audit-log", default=None, help="Optional 0o600 JSONL audit file.")
+    p_hp.add_argument("--no-verify-schemas", dest="enforce_schema_hashes", action="store_false")
+    p_hp.add_argument("--verify-timeout", type=float, default=10.0, help="Pin timeout (s).")
+    p_hp.add_argument(
+        "--no-quarantine-responses", dest="quarantine_responses", action="store_false"
+    )
+    p_hp.add_argument("--session-ttl", type=float, default=1800.0, help="Session TTL (s).")
+    p_hp.add_argument("--max-sessions", type=int, default=64, help="Max live sessions.")
+    p_hp.add_argument("--max-body-bytes", type=int, default=4 * 1024 * 1024, help="Max body bytes.")
+    p_hp.add_argument("--upstream-timeout", type=float, default=30.0, help="Upstream timeout (s).")
 
     p_init = sub.add_parser(
         "init", help="Scaffold a fail-closed Policy Document.", allow_abbrev=False
@@ -689,6 +760,8 @@ def _main(argv: Sequence[str] | None = None) -> int:
             return _run_simulate(parsed_args)
         if parsed_args.command == "mcp-proxy":
             return _run_mcp_proxy(parsed_args, has_sep=has_sep, upstream_argv=upstream_argv)
+        if parsed_args.command == "mcp-http-proxy":
+            return _dispatch_mcp_http_proxy(parsed_args)
         if parsed_args.command == "init":
             return _run_init(parsed_args, has_sep=has_sep, upstream_argv=upstream_argv)
         if parsed_args.command == "test":
@@ -709,7 +782,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
         )
         as_json = (
             False
-            if command in ("mcp-proxy", "init")
+            if command in ("mcp-proxy", "mcp-http-proxy", "init")
             else (
                 bool(getattr(parsed_args, "as_json", False))
                 if parsed_args is not None
