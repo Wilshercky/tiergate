@@ -1426,3 +1426,48 @@ def test_mcp_http_proxy_errors_sanitize_and_hint(
     assert (rc, out.out) == (2, "")
     assert "tiergate[http]" in out.err
     assert "Traceback" not in out.err
+
+    # N4: mistaken tokens passed as env-var names are never echoed on stderr.
+    monkeypatch.delenv("ghp_FakeToken123", raising=False)
+    monkeypatch.delenv("ghp_FakeHeader999", raising=False)
+    rc = main([*base, "--upstream-bearer-env", "ghp_FakeToken123"])
+    out = capsys.readouterr()
+    assert (rc, out.out) == (2, "")
+    assert "ghp_FakeToken123" not in out.err
+    assert "Traceback" not in out.err
+    rc = main([*base, "--upstream-header-env", "X-Api-Key=ghp_FakeHeader999"])
+    out = capsys.readouterr()
+    assert (rc, out.out) == (2, "")
+    assert "ghp_FakeHeader999" not in out.err
+    assert "upstream header" in out.err.lower()
+    monkeypatch.delenv("X_API_KEY", raising=False)
+    for bad_flag in (
+        ["--upstream-header-env", "sk_live_secret123=X_API_KEY"],
+        ["--upstream-header-env", "X-Key: sk_live_secret123=TG_BR"],
+        ["--forward-header", "X-Api-Key=sk_live_secret123"],
+    ):
+        rc = main([*base, *bad_flag])
+        out = capsys.readouterr()
+        assert (rc, out.out) == (2, "")
+        assert "sk_live_secret123" not in out.err
+        assert "Traceback" not in out.err
+
+    # N1: duplicate header env check, secret redaction ([REDACTED]), and single-line collapse.
+    dup_args = ["--upstream-header-env", "X-Dup=TG_BR", "--upstream-header-env", "x-dup=TG_BR"]
+    rc = main([*base, *dup_args])
+    out = capsys.readouterr()
+    assert (rc, out.out) == (2, "")
+    assert "duplicate" in out.err.lower()
+
+    def _boom_secret(cfg: Any, bundle: Any) -> int:
+        raise RuntimeError("boom line1\nsuper-secret-xyz\nline3")
+
+    monkeypatch.setattr(ph, "run_http_proxy_sync", _boom_secret)
+    rc = main([*base, "--upstream-bearer-env", "TG_BR"])
+    out = capsys.readouterr()
+    assert (rc, out.out) == (2, "")
+    assert "[REDACTED]" in out.err
+    assert "super-secret-xyz" not in out.err
+    assert len(out.err.splitlines()) == 1
+    assert "line1" in out.err
+    assert "line3" in out.err

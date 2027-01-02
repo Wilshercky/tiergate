@@ -56,7 +56,7 @@ _WORKED_MODULE_LOCS: dict[str, int] = {
     "proxy": 738,
     "policy_tools": 756,
     "mcp_ext": 1020,
-    "proxy_http": 2094,
+    "proxy_http": 2098,
 }
 _WORKED_MODULE_LIMITS: dict[str, int] = {
     "core": 2520,
@@ -641,8 +641,8 @@ def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> 
             "| `mcp_ext` | `src/tiergate/mcp_ext/` | 1,019 | 1,020 |",
         ),
         (
-            "| `proxy_http` | `src/tiergate/proxy_http/` | 2,094 | 2,100 |",
-            "| `proxy_http` | `src/tiergate/proxy_http/` | 2,095 | 2,100 |",
+            "| `proxy_http` | `src/tiergate/proxy_http/` | 2,098 | 2,100 |",
+            "| `proxy_http` | `src/tiergate/proxy_http/` | 2,099 | 2,100 |",
         ),
         ("- **`Harness Candidate`**:", "- **`Renamed Candidate`**:"),
         ("fast=gemini-3.5-flash-lite", "fast=gemini-wrong-fast"),
@@ -838,10 +838,10 @@ def _assert_security_md_parity(security_text: str) -> None:
     assert "subsequent **tool** decisions" in security_text
     assert "inv.audit_failed_error" in security_text
 
-    # 5. Model routing writable .model slot wording & 0.7.x release window
+    # 5. Model routing writable .model slot wording & 0.8.x release window
     assert "non-`None` `llm_request` with a writable `.model` attribute" in security_text
     assert "initially `None` writable `.model` slot" in security_text
-    assert "`0.7.x` (`0.7.4`, current release)" in security_text
+    assert "`0.8.x` (`0.8.0`, current release)" in security_text
     assert '"written by the agent, not checked"' in security_text
     assert "card-level truncation indicator" in security_text
 

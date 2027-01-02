@@ -17,7 +17,7 @@ _NO_SET: frozenset[str] = frozenset()
 _H1 = frozenset({"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te"})
 _H2 = frozenset({"trailer", "trailers", "transfer-encoding", "upgrade", "host", "content-length"})
 _H3 = frozenset({"content-type", "accept", "authorization", "cookie", "mcp-session-id", "origin"})
-FORBIDDEN_HEADERS = _H1 | _H2 | _H3 | frozenset({"mcp-protocol-version"})
+FORBIDDEN_HEADERS = _H1 | _H2 | _H3 | frozenset({"mcp-protocol-version", "accept-encoding"})
 
 
 def _chk_val(raw: str, label: str) -> str:
@@ -26,10 +26,10 @@ def _chk_val(raw: str, label: str) -> str:
     return raw
 
 
-def _env(name: str, env: Mapping[str, str]) -> str:
+def _env(name: str, env: Mapping[str, str], target: str) -> str:
     if _ENV_RE.fullmatch(name) is None or not (raw := env.get(name)):
-        raise ValueError(f"Missing, empty, or invalid auth env var: {name}")
-    return _chk_val(raw, name)
+        raise ValueError(f"environment variable for {target} is unset, empty, or invalid")
+    return _chk_val(raw, target)
 
 
 @dataclass(frozen=True)
@@ -51,18 +51,18 @@ class UpstreamAuthConfig:
     ) -> UpstreamAuthConfig:
         """Resolve and validate auth env vars without leaking secret values."""
         env = os.environ if environ is None else environ
-        bearer = _env(bearer_env, env) if bearer_env is not None else None
+        bearer = _env(bearer_env, env, "upstream bearer auth") if bearer_env is not None else None
         static: dict[str, str] = {}
         for k, e in (header_envs or {}).items():
             low = k.lower()
             if _TOK_RE.fullmatch(k) is None or low in FORBIDDEN_HEADERS or low in static:
-                raise ValueError(f"Invalid, forbidden, or duplicate header in header_envs: {k}")
-            static[low] = _env(e, env)
+                raise ValueError("Invalid, forbidden, or duplicate upstream header name")
+            static[low] = _env(e, env, "upstream header")
         fwd: set[str] = set()
         for k in forward_headers:
             low = k.lower()
             if _TOK_RE.fullmatch(k) is None or low in FORBIDDEN_HEADERS or low in static:
-                raise ValueError(f"Invalid, forbidden, or colliding header: {k}")
+                raise ValueError("Invalid, forbidden, or colliding forwarded header name")
             fwd.add(low)
         return cls(bearer, MappingProxyType(static), frozenset(fwd))
 

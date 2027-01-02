@@ -386,9 +386,11 @@ def test_sessions_headers_and_isolated_import() -> None:
         (None, {"X-B\r\n": "API_KEY"}, ()),
         (None, {"X-B": "BAD"}, ()),
         (None, {"Authorization": "API_KEY"}, ()),
+        (None, {"Accept-Encoding": "API_KEY"}, ()),
         (None, {"X-A": "API_KEY", "x-a": "API_KEY"}, ()),
         (None, {}, ("cookie",)),
         (None, {}, ("host",)),
+        (None, {}, ("accept-encoding",)),
         (None, {"X-Api-Key": "API_KEY"}, ("x-api-key",)),
     ):
         with pytest.raises(ValueError, match=r"env|header|Header|Missing") as ve:
@@ -396,7 +398,37 @@ def test_sessions_headers_and_isolated_import() -> None:
                 bearer_env=b_e, header_envs=h_e, forward_headers=fwd, environ=env
             )
         assert ("line1" in str(ve.value), kv in str(ve.value)) == (False, False)
-    assert {"connection", "authorization", "trailers"} <= ph.FORBIDDEN_HEADERS
+    with pytest.raises(ValueError, match=r"env") as bve:
+        ph.UpstreamAuthConfig.from_env(bearer_env="ghp_FakeToken123", environ={})
+    assert ("ghp_FakeToken123" not in str(bve.value), "bearer" in str(bve.value).lower()) == (
+        True,
+        True,
+    )
+    with pytest.raises(ValueError, match=r"env") as hve:
+        ph.UpstreamAuthConfig.from_env(
+            header_envs={"X-Api-Key": "ghp_FakeHeaderTok456"}, environ={}
+        )
+    assert ("ghp_FakeHeaderTok456" not in str(hve.value), "upstream header" in str(hve.value)) == (
+        True,
+        True,
+    )
+    for h_e, fwd in (
+        ({"sk_live_secret123": "X_API_KEY"}, ()),
+        ({"X-Key: sk_live_secret123": "API_KEY"}, ()),
+        ({}, ("X-Api-Key=sk_live_secret123",)),
+    ):
+        with pytest.raises(ValueError, match=r"env|header") as n3e:
+            ph.UpstreamAuthConfig.from_env(header_envs=h_e, forward_headers=fwd, environ=env)
+        assert "sk_live_secret123" not in str(n3e.value)
+    with pytest.raises(ValueError, match=r"header") as cve:
+        ph.UpstreamAuthConfig.from_env(
+            bearer_env="ghp_FakeCrLfTok789", environ={"ghp_FakeCrLfTok789": "bad\r\nval"}
+        )
+    assert ("ghp_FakeCrLfTok789" not in str(cve.value), "bad" not in str(cve.value)) == (
+        True,
+        True,
+    )
+    assert {"connection", "authorization", "trailers", "accept-encoding"} <= ph.FORBIDDEN_HEADERS
     hdrs = [
         ("Authorization", "Bearer d"),
         ("Cookie", "a=1"),

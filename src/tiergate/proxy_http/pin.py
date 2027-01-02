@@ -21,15 +21,14 @@ type _VerifierFn = Callable[[str, str, _H, se.SessionRecord], Awaitable[str | No
 
 def validate_positive_timeout(value: float, label: str = "verify_timeout_seconds") -> float:
     """Validate positive finite timeout without timedelta microsecond overflow."""
-    if type(value) not in (int, float) or not math.isfinite(value) or value <= 0.0:
-        raise ValueError(f"{label} must be a positive finite number")
     try:
-        us = round(float(value) * 1_000_000)
-        if us < 1:
-            raise ValueError(f"{label} out of range")
+        ok = type(value) in (int, float) and math.isfinite(value) and value > 0.0
+        us = round(float(value) * 1_000_000) if ok else 0
         _ = timedelta(microseconds=us)
-    except OverflowError as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError(f"{label} out of range") from exc
+    if not ok or us < 1:
+        raise ValueError(f"{label} must be a positive finite number")
     return float(value)
 
 
@@ -64,7 +63,7 @@ async def _read_page(resp: Any, rid: str, max_bytes: int) -> dict[str, Any]:
             0,
             cast(dict[str, Any] | None, None),
         )
-        async for ch in resp.aiter_bytes():
+        async for ch in resp.aiter_raw():
             total += len(ch)
             if total > max_bytes:
                 raise sse.SseError("Upstream SSE exceeds maximum size")
@@ -81,7 +80,7 @@ async def _read_page(resp: Any, rid: str, max_bytes: int) -> dict[str, Any]:
     if ct != "application/json":
         raise sse.SseError("Unsupported upstream content-type")
     buf = bytearray()
-    async for ch in resp.aiter_bytes():
+    async for ch in resp.aiter_raw():
         if len(buf) + len(ch) > max_bytes:
             raise sse.SseError("Upstream JSON exceeds maximum size")
         buf.extend(ch)
@@ -119,6 +118,7 @@ async def verify_http_tool_schema(
         ),
         "content-type": "application/json",
         "accept": "application/json, text/event-stream",
+        "accept-encoding": "identity",
     }
     hits, seen, cursor, exhausted = (
         list[Mapping[str, Any]](),
