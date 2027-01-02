@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import importlib.abc
 import io
 import json
@@ -185,7 +186,7 @@ def _jr(obj: dict[str, Any], h: Sequence[tuple[str, str]] = ()) -> httpx2.Respon
     return httpx2.Response(
         200,
         headers=[("content-type", "application/json"), *h],
-        content=json.dumps(obj, ensure_ascii=True).encode("utf-8"),
+        stream=_Chunks([json.dumps(obj, ensure_ascii=True).encode("utf-8")]),
     )
 
 
@@ -1034,20 +1035,21 @@ def test_live_pin_verifier_pagination_sse_failures_and_timeouts(tmp_path: Path) 
             return _jr(_ok("wrong", {"tools": [{"name": "lookup", "inputSchema": _PIN_S}]}))
         if md == "batch":
             return httpx2.Response(
-                200, headers=[("content-type", "application/json")], content=b"[]"
+                200, headers=[("content-type", "application/json")], stream=_Chunks([b"[]"])
             )
         if md == "srv_req":
             return _jr({"jsonrpc": "2.0", "id": rid, "method": "ping"})
         if md == "http_500":
             return httpx2.Response(
-                500, headers=[("content-type", "application/json")], content=b"{}"
+                500, headers=[("content-type", "application/json")], stream=_Chunks([b"{}"])
             )
         if md == "rpc_err":
             return _jr({"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": "x"}})
         if md == "big_json":
             return _jr(_ok(rid, {"tools": [{"name": "x", "inputSchema": {"d": "a" * 512}}]}))
         if md == "big_sse":
-            return _sr([b"data: " + b"x" * 600 + b"\n\n"])
+            big_t = {"name": "lookup", "inputSchema": _PIN_S, "d": "a" * 300}
+            return _sr([_ev(_ok(rid, {"tools": [big_t]}))])
         if md == "bad_tools":
             return _jr(_ok(rid, {"tools": "not-a-list"}))
         if md == "bad_item":
@@ -1406,7 +1408,25 @@ def test_pr103_round1_polish_and_mutant_kills(
             if mode[0] == "big_json_call":
                 return _jr(_ok(rid, {"content": [{"type": "text", "text": "a" * 300}]}))
             if mode[0] == "big_sse_call":
-                return _sr([b"data: " + b"x" * 300 + b"\n\n"])
+                return _sr([_ev(_ok(rid, {"content": [{"type": "text", "text": "a" * 300}]}))])
+            if mode[0] == "gzip_call":
+                gz_j = gzip.compress(
+                    json.dumps(
+                        _ok(rid, {"content": [{"type": "text", "text": "A" * 200_000}]})
+                    ).encode()
+                )
+                return httpx2.Response(
+                    200,
+                    headers=[("content-type", "application/json"), ("content-encoding", "gzip")],
+                    stream=_Chunks([gz_j]),
+                )
+            if mode[0] == "gzip_sse":
+                gz_s = gzip.compress(_ev(_ok(rid, {"content": [txt]})))
+                return httpx2.Response(
+                    200,
+                    headers=[("content-type", "text/event-stream"), ("content-encoding", "gzip")],
+                    stream=_Chunks([gz_s]),
+                )
             return _jr(_ok(rid, {"content": [txt]}))
         if m != "tools/list":
             return _jr(_ok(rid, {"ok": True}))
@@ -1420,21 +1440,32 @@ def test_pr103_round1_polish_and_mutant_kills(
         if md == "over65":
             idx = 0 if cur is None else int(cur)
             ts = [{"name": "lookup", "inputSchema": _PIN_S}] if idx == 0 else []
-            return _jr(_ok(rid, {"tools": ts, "nextCursor": str(idx + 1)}))
+            bp: dict[str, Any] = {"tools": ts} | ({"nextCursor": str(idx + 1)} if idx < 64 else {})
+            return _jr(_ok(rid, bp))
         if md == "empty_cur":
             ok_p = {"tools": [{"name": "lookup", "inputSchema": _PIN_S}], "nextCursor": ""}
             return _jr(_ok(rid, ok_p))
         if md == "bad_cur_int":
-            return _jr(_ok(rid, {"tools": [], "nextCursor": 123}))
+            if cur is None:
+                return _jr(_ok(rid, {"tools": [], "nextCursor": 123}))
+            return _jr(_ok(rid, {"tools": [{"name": "lookup", "inputSchema": _PIN_S}]}))
+        if md == "gzip_pin":
+            gp = _ok(rid, {"tools": [{"name": "lookup", "inputSchema": _PIN_S}]})
+            gz_p = gzip.compress(json.dumps(gp).encode())
+            return httpx2.Response(
+                200,
+                headers=[("content-type", "application/json"), ("content-encoding", "gzip")],
+                stream=_Chunks([gz_p]),
+            )
         if md == "http_500_valid":
             pl = json.dumps(_ok(rid, {"tools": [{"name": "lookup", "inputSchema": _PIN_S}]}))
             return httpx2.Response(
-                500, headers=[("content-type", "application/json")], content=pl.encode()
+                500, headers=[("content-type", "application/json")], stream=_Chunks([pl.encode()])
             )
         if md == "wrong_ct":
             pl = json.dumps(_ok(rid, {"tools": [{"name": "lookup", "inputSchema": _PIN_S}]}))
             return httpx2.Response(
-                200, headers=[("content-type", "text/html")], content=pl.encode()
+                200, headers=[("content-type", "text/html")], stream=_Chunks([pl.encode()])
             )
         if md == "dup_sse":
             ev = _ev(_ok(rid, {"tools": [{"name": "lookup", "inputSchema": _PIN_S}]}))
@@ -1480,6 +1511,7 @@ def test_pr103_round1_polish_and_mutant_kills(
         for md, why_e in (
             ("over65", "pagination_error"),
             ("bad_cur_int", "pagination_error"),
+            ("gzip_pin", "upstream_error"),
             ("http_500_valid", "upstream_error"),
             ("wrong_ct", "upstream_error"),
             ("dup_sse", "upstream_error"),
@@ -1542,7 +1574,7 @@ def test_pr103_round1_polish_and_mutant_kills(
         assert (await _asgi(app_mb, "POST", _rh(), [b"{" + b" " * 130, b" " * 130 + b"}"]))[
             0
         ] == 413
-        for md in ("big_json_call", "big_sse_call"):
+        for md in ("big_json_call", "big_sse_call", "gzip_call", "gzip_sse"):
             mode[0] = md
             assert (await _call(app_mb, hmh, "lookup", {"order_id": "1"}))[0] == 502
         await app_mb.aclose()

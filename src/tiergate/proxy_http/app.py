@@ -1,4 +1,4 @@
-"""Pure ASGI 3.0 Streamable HTTP MCP security proxy (ADR-0010, Slice 2a)."""
+"""Pure ASGI 3.0 Streamable HTTP MCP security proxy runtime (ADR-0010)."""
 
 from __future__ import annotations
 
@@ -359,7 +359,7 @@ class HttpMcpProxyApp:
         mb = self._cfg.max_body_bytes
         if _is_sse(r):
             psr, out = sse.SseEventParser(max_bytes=mb), cast(dict[str, Any] | None, None)
-            async for ch in r.aiter_bytes():
+            async for ch in r.aiter_raw():
                 for _, _, o in psr.feed(ch):
                     if o is not None:
                         _check_frame(o, has_id, rid)
@@ -369,7 +369,7 @@ class HttpMcpProxyApp:
                 raise sse.SseError("Missing SSE JSON-RPC response")
             return out
         buf = bytearray()
-        async for ch in r.aiter_bytes():
+        async for ch in r.aiter_raw():
             if len(buf) + len(ch) > mb:
                 raise sse.SseError("Upstream JSON exceeds maximum size")
             buf.extend(ch)
@@ -502,7 +502,7 @@ class HttpMcpProxyApp:
         async def _pump() -> None:
             nonlocal st
             try:
-                async for ch in r.aiter_bytes():
+                async for ch in r.aiter_raw():
                     for et, eid, o in psr.feed(ch):
                         oo: dict[str, Any] | None = None
                         if o is not None:

@@ -1439,7 +1439,18 @@ def test_mcp_http_proxy_errors_sanitize_and_hint(
     out = capsys.readouterr()
     assert (rc, out.out) == (2, "")
     assert "ghp_FakeHeader999" not in out.err
-    assert "x-api-key" in out.err.lower()
+    assert "upstream header" in out.err.lower()
+    monkeypatch.delenv("X_API_KEY", raising=False)
+    for bad_flag in (
+        ["--upstream-header-env", "sk_live_secret123=X_API_KEY"],
+        ["--upstream-header-env", "X-Key: sk_live_secret123=TG_BR"],
+        ["--forward-header", "X-Api-Key=sk_live_secret123"],
+    ):
+        rc = main([*base, *bad_flag])
+        out = capsys.readouterr()
+        assert (rc, out.out) == (2, "")
+        assert "sk_live_secret123" not in out.err
+        assert "Traceback" not in out.err
 
     # N1: duplicate header env check, secret redaction ([REDACTED]), and single-line collapse.
     dup_args = ["--upstream-header-env", "X-Dup=TG_BR", "--upstream-header-env", "x-dup=TG_BR"]

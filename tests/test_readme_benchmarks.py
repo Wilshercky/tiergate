@@ -838,7 +838,7 @@ def _assert_security_md_parity(security_text: str) -> None:
     assert "subsequent **tool** decisions" in security_text
     assert "inv.audit_failed_error" in security_text
 
-    # 5. Model routing writable .model slot wording & 0.7.x release window
+    # 5. Model routing writable .model slot wording & 0.8.x release window
     assert "non-`None` `llm_request` with a writable `.model` attribute" in security_text
     assert "initially `None` writable `.model` slot" in security_text
     assert "`0.8.x` (`0.8.0`, current release)" in security_text

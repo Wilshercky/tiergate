@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "tiergate"
 version = "0.8.0"
-description = "Clean-room multi-stage LLM routing, fail-closed policy gating, standalone Tool Guard, Policy CLI, Stdio MCP Proxy, and deterministic evaluation workbench."
+description = "Clean-room multi-stage LLM routing, fail-closed policy gating, standalone Tool Guard, Policy CLI, Stdio and Streamable HTTP MCP security proxies, ADK plugin, and deterministic evaluation workbench."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"

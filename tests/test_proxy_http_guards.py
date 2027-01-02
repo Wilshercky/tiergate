@@ -408,10 +408,18 @@ def test_sessions_headers_and_isolated_import() -> None:
         ph.UpstreamAuthConfig.from_env(
             header_envs={"X-Api-Key": "ghp_FakeHeaderTok456"}, environ={}
         )
-    assert ("ghp_FakeHeaderTok456" not in str(hve.value), "X-Api-Key" in str(hve.value)) == (
+    assert ("ghp_FakeHeaderTok456" not in str(hve.value), "upstream header" in str(hve.value)) == (
         True,
         True,
     )
+    for h_e, fwd in (
+        ({"sk_live_secret123": "X_API_KEY"}, ()),
+        ({"X-Key: sk_live_secret123": "API_KEY"}, ()),
+        ({}, ("X-Api-Key=sk_live_secret123",)),
+    ):
+        with pytest.raises(ValueError, match=r"env|header") as n3e:
+            ph.UpstreamAuthConfig.from_env(header_envs=h_e, forward_headers=fwd, environ=env)
+        assert "sk_live_secret123" not in str(n3e.value)
     with pytest.raises(ValueError, match=r"header") as cve:
         ph.UpstreamAuthConfig.from_env(
             bearer_env="ghp_FakeCrLfTok789", environ={"ghp_FakeCrLfTok789": "bad\r\nval"}

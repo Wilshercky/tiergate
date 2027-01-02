@@ -63,7 +63,7 @@ async def _read_page(resp: Any, rid: str, max_bytes: int) -> dict[str, Any]:
             0,
             cast(dict[str, Any] | None, None),
         )
-        async for ch in resp.aiter_bytes():
+        async for ch in resp.aiter_raw():
             total += len(ch)
             if total > max_bytes:
                 raise sse.SseError("Upstream SSE exceeds maximum size")
@@ -80,7 +80,7 @@ async def _read_page(resp: Any, rid: str, max_bytes: int) -> dict[str, Any]:
     if ct != "application/json":
         raise sse.SseError("Unsupported upstream content-type")
     buf = bytearray()
-    async for ch in resp.aiter_bytes():
+    async for ch in resp.aiter_raw():
         if len(buf) + len(ch) > max_bytes:
             raise sse.SseError("Upstream JSON exceeds maximum size")
         buf.extend(ch)

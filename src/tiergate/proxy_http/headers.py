@@ -56,13 +56,13 @@ class UpstreamAuthConfig:
         for k, e in (header_envs or {}).items():
             low = k.lower()
             if _TOK_RE.fullmatch(k) is None or low in FORBIDDEN_HEADERS or low in static:
-                raise ValueError(f"Invalid, forbidden, or duplicate header in header_envs: {k}")
-            static[low] = _env(e, env, f"upstream header {k}")
+                raise ValueError("Invalid, forbidden, or duplicate upstream header name")
+            static[low] = _env(e, env, "upstream header")
         fwd: set[str] = set()
         for k in forward_headers:
             low = k.lower()
             if _TOK_RE.fullmatch(k) is None or low in FORBIDDEN_HEADERS or low in static:
-                raise ValueError(f"Invalid, forbidden, or colliding header: {k}")
+                raise ValueError("Invalid, forbidden, or colliding forwarded header name")
             fwd.add(low)
         return cls(bearer, MappingProxyType(static), frozenset(fwd))
 
