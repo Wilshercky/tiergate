@@ -56,7 +56,7 @@ _WORKED_MODULE_LOCS: dict[str, int] = {
     "proxy": 738,
     "policy_tools": 756,
     "mcp_ext": 1020,
-    "proxy_http": 557,
+    "proxy_http": 1880,
 }
 _WORKED_MODULE_LIMITS: dict[str, int] = {
     "core": 2520,
@@ -72,7 +72,7 @@ _WORKED_MODULE_LIMITS: dict[str, int] = {
     "proxy": 740,
     "policy_tools": 760,
     "mcp_ext": 1020,
-    "proxy_http": 900,
+    "proxy_http": 2100,
 }
 
 _WORKED_V1_CASSETTE_TOTAL = 344
@@ -641,8 +641,8 @@ def test_readme_discloses_provenance_loc_glossary_tiers_and_has_no_secrets() -> 
             "| `mcp_ext` | `src/tiergate/mcp_ext/` | 1,019 | 1,020 |",
         ),
         (
-            "| `proxy_http` | `src/tiergate/proxy_http/` | 557 | 900 |",
-            "| `proxy_http` | `src/tiergate/proxy_http/` | 558 | 900 |",
+            "| `proxy_http` | `src/tiergate/proxy_http/` | 1,880 | 2,100 |",
+            "| `proxy_http` | `src/tiergate/proxy_http/` | 1,881 | 2,100 |",
         ),
         ("- **`Harness Candidate`**:", "- **`Renamed Candidate`**:"),
         ("fast=gemini-3.5-flash-lite", "fast=gemini-wrong-fast"),

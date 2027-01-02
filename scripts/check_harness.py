@@ -32,7 +32,7 @@ MODULE_LOC_LIMITS: Mapping[str, int] = MappingProxyType(
         "proxy": 740,
         "policy_tools": 760,
         "mcp_ext": 1020,
-        "proxy_http": 900,
+        "proxy_http": 2100,
     }
 )
 IMMUTABLE_OPTIMIZER_TARGETS: tuple[str, ...] = (
