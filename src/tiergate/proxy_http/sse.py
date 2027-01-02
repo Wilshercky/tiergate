@@ -28,7 +28,15 @@ _BD = {
     "structured_depth_exceeded": "structuredContent depth limit exceeded",
     "structured_leaves_exceeded": "structuredContent leaf limit exceeded",
     "ambiguous_structured_content": "Ambiguous structuredContent keys rejected",
+    "unrecognized_result_shape": "Unrecognized upstream response shape rejected",
+    "input_required_rejected": "Unexpected upstream input_required result rejected",
 }
+_TK = ("content", "isError", "is_error", "structuredContent", "structured_content")
+BLOCK_RC = {
+    "prompt_injection_detected": _RC.PROMPT_INJECTION_DETECTED,
+    "input_required_rejected": _RC.INTERNAL_ERROR,
+}
+_IR_KEYS = frozenset({"inputRequests", "input_requests", "requestState", "request_state"})
 
 
 class SseError(ValueError):
@@ -161,13 +169,16 @@ def _qt(nm: str, txt: str, sigs: set[str]) -> str:
     return q.wrapped_text
 
 
-def _tainted(val: object, nm: str) -> bool:
+def _tainted(val: object, nm: str, sigs: set[str] | None = None) -> bool:
     if not isinstance(val, str) or not val:
         return False
-    return any(
-        quarantine_tool_output(ExternalToolOutput(tool_name=nm, output_text=c)).is_tainted
-        for c in (val, unquote(val))
-    )
+    for c in (val, unquote(val)):
+        q = quarantine_tool_output(ExternalToolOutput(tool_name=nm, output_text=c))
+        if q.is_tainted:
+            if sigs is not None:
+                sigs.update(q.injection_signals)
+            return True
+    return False
 
 
 def _sm(m: Mapping[str, Any]) -> dict[str, Any]:
@@ -199,39 +210,41 @@ def _qres(ro: object, nm: str, sigs: set[str]) -> tuple[dict[str, Any] | None, s
     return {**rm, "text": _qt(nm, tx, sigs)}, None
 
 
-def _qstruct(
+def _scan_struct(
     v: Any, nm: str, sigs: set[str], d: int, lv: list[int], seen: set[int]
-) -> tuple[Any, str | None]:
+) -> str | None:
     if d > 16:
-        return None, "structured_depth_exceeded"
+        return "structured_depth_exceeded"
     if (
         v is None
         or isinstance(v, (bool, int, float, str))
         or (isinstance(v, (Mapping, list)) and not v)
     ):
         if isinstance(v, float) and not math.isfinite(v):
-            return None, "structured_invalid"
+            return "structured_invalid"
         lv[0] += 1
         if lv[0] > 256:
-            return None, "structured_leaves_exceeded"
-        return (cast(Any, _qt(nm, v, sigs)) if isinstance(v, str) else cast(Any, v)), None
+            return "structured_leaves_exceeded"
+        if isinstance(v, str) and _tainted(v, nm, sigs):
+            return "prompt_injection_detected"
+        return None
     if not isinstance(v, (Mapping, list)) or (vid := id(cast(object, v))) in seen:
-        return None, "structured_invalid"
+        return "structured_invalid"
     seen.add(vid)
     try:
         if isinstance(v, list):
-            return _qall(cast(list[object], v), lambda x: _qstruct(x, nm, sigs, d + 1, lv, seen))
-        out_m: dict[str, Any] = {}
+            for x in cast(list[object], v):
+                if (err := _scan_struct(x, nm, sigs, d + 1, lv, seen)) is not None:
+                    return err
+            return None
         for k, x in cast(Mapping[object, Any], v).items():
             if not isinstance(k, str):
-                return None, "structured_invalid"
-            if _tainted(k, nm):
-                return None, "prompt_injection_detected"
-            qv, err = _qstruct(x, nm, sigs, d + 1, lv, seen)
-            if err is not None:
-                return None, err
-            out_m[k] = qv
-        return out_m, None
+                return "structured_invalid"
+            if _tainted(k, nm, sigs):
+                return "prompt_injection_detected"
+            if (err := _scan_struct(x, nm, sigs, d + 1, lv, seen)) is not None:
+                return err
+        return None
     finally:
         seen.remove(vid)
 
@@ -260,11 +273,7 @@ def _blocked_post(
             "id": rid,
             "error": {"code": -32603, "message": "Response withheld by policy"},
         }, all_s
-    rc = (
-        _RC.PROMPT_INJECTION_DETECTED
-        if sig == "prompt_injection_detected"
-        else _RC.SCHEMA_VIOLATION
-    )
+    rc = BLOCK_RC.get(sig, _RC.SCHEMA_VIOLATION)
     pl: dict[str, Any] = {
         "tiergate_response_blocked": True,
         "upstream_executed": True,
@@ -281,25 +290,28 @@ def quarantine_jsonrpc_result(
     msg: Mapping[str, Any], *, method: str, target_name: str
 ) -> tuple[dict[str, Any], tuple[str, ...]]:
     """Apply fail-closed Response Quarantine to tools/call, resources/read, or prompts/get."""
-    if not isinstance(raw := msg.get("result"), Mapping):
+    if "result" not in msg or method not in ("tools/call", "resources/read", "prompts/get"):
         return dict(msg), ()
+    if not isinstance(raw := msg.get("result"), Mapping):
+        sig = "unrecognized_result_shape"
+        return _blocked_post(msg, target_name, sig, set(), tool=method == "tools/call")
     res, sigs, t = _sm(cast(Mapping[str, Any], raw)), set[str](), target_name
     if method == "tools/call":
-        if "content" in res:
-            if not isinstance(c := res["content"], list):
-                return _blocked_post(msg, t, "unsupported_content_type", sigs, tool=True)
-            oc, err = _qall(cast(list[object], c), lambda x: _qb(x, t, sigs))
-            if err is not None:
-                return _blocked_post(msg, t, err, sigs, tool=True)
-            res["content"] = oc
+        ir = "input_required" in (res.get("resultType"), res.get("result_type"))
+        if ir or any(k in res for k in _IR_KEYS):
+            return _blocked_post(msg, t, "input_required_rejected", sigs, tool=True)
+        if not isinstance(c := res.get("content"), list):
+            return _blocked_post(msg, t, "unrecognized_result_shape", sigs, tool=True)
+        oc, err = _qall(cast(list[object], c), lambda x: _qb(x, t, sigs))
+        if err is not None:
+            return _blocked_post(msg, t, err, sigs, tool=True)
+        res["content"] = oc
         if "structuredContent" in res and "structured_content" in res:
             return _blocked_post(msg, t, "ambiguous_structured_content", sigs, tool=True)
         for sk in ("structuredContent", "structured_content"):
-            if sk in res and res[sk] is not None:
-                qs, err = _qstruct(res[sk], t, sigs, 0, [0], set())
-                if err is not None:
-                    return _blocked_post(msg, t, err, sigs, tool=True)
-                res[sk] = qs
+            if res.get(sk) is not None and (err := _scan_struct(res[sk], t, sigs, 0, [0], set())):
+                return _blocked_post(msg, t, err, sigs, tool=True)
+        res = {k: v for k, v in res.items() if k in _TK}
     elif method == "resources/read":
         if not isinstance(cs := res.get("contents"), list):
             return _blocked_post(msg, t, "unsupported_content_type", sigs, tool=False)

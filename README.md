@@ -324,7 +324,7 @@ Measured by `scripts/check_harness.py` (non-empty, non-comment code lines):
 | `proxy` | `src/tiergate/proxy/` | 738 | 740 |
 | `policy_tools` | `src/tiergate/policy_tools/` | 756 | 760 |
 | `mcp_ext` | `src/tiergate/mcp_ext/` | 1,020 | 1,020 |
-| `proxy_http` | `src/tiergate/proxy_http/` | 1,842 | 2,100 |
+| `proxy_http` | `src/tiergate/proxy_http/` | 1,853 | 2,100 |
 
 ## Domain Vocabulary & Project Docs
 

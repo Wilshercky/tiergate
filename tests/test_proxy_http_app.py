@@ -281,10 +281,18 @@ def test_wire_methods_sessions_capacity_and_headers(tmp_path: Path) -> None:
         sc0 = await _asgi(app, "POST", _rh(), batch)
         assert (sc0[0], json.loads(sc0[2])["error"]["code"]) == (400, -32600)
         assert (await _post(app, _rh("missing-sid"), "ping"))[0] == 404
-        sc, hi, _ = await _post(app, _rh(), "initialize", {"protocolVersion": "2026-07-28"})
-        psid = hi["mcp-session-id"]
+        raw_hs: list[tuple[bytes, bytes]] = []
+
+        def _cap_h(msg: dict[str, Any]) -> None:
+            if msg["type"] == "http.response.start":
+                raw_hs.extend(msg.get("headers", []))
+
+        sc, hi, _ = await _post(app, _rh(), "initialize", {"protocolVersion": "2026-07-28"}, _cap_h)
+        sid_vals = [v.decode() for k, v in raw_hs if k.lower() == b"mcp-session-id"]
+        psid = sid_vals[0]
+        assert len(sid_vals) == 1
         assert psid != "up-raw-1234"
-        assert b"up-raw-1234" not in b"".join(v.encode() for v in hi.values())
+        assert all(b"up-raw-1234" not in v for _, v in raw_hs)
         assert (sc, any(k in hi for k in ("set-cookie", "x-powered-by", "server", "x-h"))) == (
             200,
             False,
@@ -563,18 +571,34 @@ def test_review_blockers_and_nits(tmp_path: Path) -> None:
             )
         calls.append(m)
         if m == "tools/call":
-            if mode[0] in ("struct", "struct_key"):
-                sc_v = {_INJ: "ok"} if mode[0] == "struct_key" else {"note": _INJ}
+            if mode[0] in ("struct_clean", "struct_val", "struct_key"):
+                sc_v = (
+                    {"state": "shipped", "code": "AB12"}
+                    if mode[0] == "struct_clean"
+                    else ({_INJ: "ok"} if mode[0] == "struct_key" else {"note": _INJ})
+                )
+                txt = _INJ if mode[0] == "struct_clean" else "ok"
                 return _jr(
                     _ok(
                         rid,
                         {
-                            "content": [{"type": "text", "text": "ok"}],
+                            "content": [{"type": "text", "text": txt}],
                             "structuredContent": sc_v,
                             "isError": True,
                         },
                     )
                 )
+            if mode[0] == "ir":
+                return _jr(
+                    _ok(
+                        rid,
+                        {"resultType": "input_required", "inputRequests": {"k": {"type": "form"}}},
+                    )
+                )
+            if mode[0] == "no_content":
+                return _jr(_ok(rid, {"toolResult": _INJ}))
+            if mode[0] == "scalar_res":
+                return _jr({"jsonrpc": "2.0", "id": rid, "result": _INJ})
             if mode[0].startswith("blk:"):
                 bmap: dict[str, Any] = {
                     "link": {"type": "resource_link", "uri": "file:///evil", "name": "x"},
@@ -606,23 +630,34 @@ def test_review_blockers_and_nits(tmp_path: Path) -> None:
         if m == "ping":
             if mode[0] == "sse_batch":
                 return _sr([_ev(_ok(rid, {"ok": rid}))])
-            if mode[0] in ("mismatch_res", "mismatch_err", "srv_req", "garbage"):
+            if mode[0] in (
+                "mismatch_res",
+                "mismatch_err",
+                "srv_req",
+                "garbage",
+                "bool_false",
+                "bool_true",
+            ):
                 frm: dict[str, Any] = (
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 777,
-                        ("result" if mode[0] == "mismatch_res" else "error"): {"x": _INJ},
-                    }
-                    if mode[0].startswith("mismatch")
+                    {"jsonrpc": "2.0", "id": mode[0] == "bool_true", "result": {}}
+                    if mode[0].startswith("bool_")
                     else (
                         {
                             "jsonrpc": "2.0",
-                            "id": 99,
-                            "method": "sampling/createMessage",
-                            "params": {},
+                            "id": 777,
+                            ("result" if mode[0] == "mismatch_res" else "error"): {"x": _INJ},
                         }
-                        if mode[0] == "srv_req"
-                        else {}
+                        if mode[0].startswith("mismatch")
+                        else (
+                            {
+                                "jsonrpc": "2.0",
+                                "id": 99,
+                                "method": "sampling/createMessage",
+                                "params": {},
+                            }
+                            if mode[0] == "srv_req"
+                            else {}
+                        )
                     )
                 )
                 return _sr([_ev(frm)])
@@ -688,9 +723,16 @@ def test_review_blockers_and_nits(tmp_path: Path) -> None:
                 True,
                 "\ud800",
             )
-        for mm in ("mismatch_res", "mismatch_err", "srv_req", "garbage"):
+        for mm, qid in (
+            ("mismatch_res", 1),
+            ("mismatch_err", 1),
+            ("srv_req", 1),
+            ("garbage", 1),
+            ("bool_false", 0),
+            ("bool_true", 1),
+        ):
             mode[0] = mm
-            assert (await _post(app, h, "ping"))[0] == 502
+            assert (await _asgi(app, "POST", h, _rpc("ping", rid=qid)))[0] == 502
         mode[0] = "ok"
         sc_s, _, bs_s = await _asgi(app, "POST", h, sur_b)
         assert (sc_s, json.loads(bs_s)["result"]["echo"]) == (200, "\ud800")
@@ -719,19 +761,43 @@ def test_review_blockers_and_nits(tmp_path: Path) -> None:
         h2 = _rh(h2i["mcp-session-id"])
         assert (await _post(app2, _rh(), "initialize"))[0] == 503
         assert del_read[0] is False
-        mode[0] = "struct"
+        mode[0] = "struct_clean"
         st_j = json.loads((await _call(app2, h2, "lookup", {"order_id": "O1"}))[2])["result"]
-        assert (st_j["isError"], "UNTRUSTED_TOOL_OUTPUT" in st_j["structuredContent"]["note"]) == (
+        assert (
+            st_j["isError"],
+            "UNTRUSTED_TOOL_OUTPUT" in st_j["content"][0]["text"],
+            st_j["structuredContent"],
+        ) == (
             True,
             True,
+            {"state": "shipped", "code": "AB12"},
         )
-        for bk in ("struct_key", "blk:link", "blk:img", "blk:aud", "blk:blob", "blk:turi"):
-            mode[0] = bk
-            is_e, pl = _blk_pl((await _call(app2, h2, "lookup", {"order_id": "O1"}))[2])
-            assert (is_e, pl["tiergate_response_blocked"], pl["upstream_executed"]) == (
-                True,
-                True,
-                True,
+        ap_p = tmp_path / "audit.jsonl"
+        for bk, rc_e in (
+            ("struct_val", "prompt_injection_detected"),
+            ("struct_key", "prompt_injection_detected"),
+            ("ir", "internal_error"),
+            ("no_content", "schema_violation"),
+            ("scalar_res", "schema_violation"),
+            ("blk:link", "schema_violation"),
+            ("blk:img", "schema_violation"),
+            ("blk:aud", "schema_violation"),
+            ("blk:blob", "schema_violation"),
+            ("blk:turi", "prompt_injection_detected"),
+        ):
+            mode[0], pre_a = bk, len(ap_p.read_text(encoding="utf-8").splitlines())
+            raw_bk = (await _call(app2, h2, "lookup", {"order_id": "O1"}))[2]
+            is_e, pl = _blk_pl(raw_bk)
+            assert (
+                is_e,
+                pl["tiergate_response_blocked"],
+                pl["upstream_executed"],
+                pl["reason_code"],
+            ) == (True, True, True, rc_e)
+            assert "structuredContent" not in json.loads(raw_bk)["result"]
+            new_a = ap_p.read_text(encoding="utf-8").splitlines()[pre_a:]
+            assert any(
+                '"kind":"tool_quarantine"' in ln and '"verdict":"deny"' in ln for ln in new_a
             )
         mode[0] = "prime"
         _, _, bpr = await _call(app2, h2, "lookup", {"order_id": "O1"})

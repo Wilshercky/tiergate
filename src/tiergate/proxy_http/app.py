@@ -455,11 +455,7 @@ class HttpMcpProxyApp:
             if sigs:
                 blk = _is_qblock(o)
                 rc = (
-                    (
-                        _RC.PROMPT_INJECTION_DETECTED
-                        if "prompt_injection_detected" in sigs
-                        else _RC.SCHEMA_VIOLATION
-                    )
+                    next((v for k, v in sse.BLOCK_RC.items() if k in sigs), _RC.SCHEMA_VIOLATION)
                     if blk
                     else None
                 )
@@ -510,11 +506,14 @@ class HttpMcpProxyApp:
         if recv is None:
             return await _pump()
         pt, wt = asyncio.create_task(_pump()), asyncio.create_task(_watch_disc(recv))
-        done, pend = await asyncio.wait({pt, wt}, return_when=asyncio.FIRST_COMPLETED)
-        for t in pend:
-            t.cancel()
-            with suppress(asyncio.CancelledError, Exception):
-                await t
+        try:
+            done, _ = await asyncio.wait({pt, wt}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for t in (pt, wt):
+                if not t.done():
+                    t.cancel()
+                    with suppress(asyncio.CancelledError, Exception):
+                        await t
         if pt in done:
             await pt
 
