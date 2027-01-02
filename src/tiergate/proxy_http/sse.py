@@ -181,33 +181,24 @@ def _tainted(val: object, nm: str, sigs: set[str] | None = None) -> bool:
     return False
 
 
-def _sm(m: Mapping[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in m.items() if k != "_meta"}
-
-
-def _qall(
-    items: list[object], fn: Callable[[object], tuple[object, str | None]]
-) -> tuple[list[object] | None, str | None]:
-    out: list[object] = []
-    for x in items:
-        qv, err = fn(x)
-        if err is not None:
-            return None, err
-        out.append(qv)
-    return out, None
-
-
 def _qres(ro: object, nm: str, sigs: set[str]) -> tuple[dict[str, Any] | None, str | None]:
     if not isinstance(ro, Mapping):
         return None, "unsupported_content_type"
-    rm = _sm(cast(Mapping[str, Any], ro))
+    rm = cast(Mapping[str, Any], ro)
     if rm.get("blob") is not None:
         return None, "binary_media_blocked"
-    if _tainted(rm.get("uri"), nm) or _tainted(rm.get("mimeType", rm.get("mime_type")), nm):
-        return None, "prompt_injection_detected"
+    out: dict[str, Any] = {}
+    for k in ("uri", "mimeType", "mime_type"):
+        if (v := rm.get(k)) is not None:
+            if not isinstance(v, str):
+                return None, "unrecognized_result_shape"
+            if _tainted(v, nm, sigs):
+                return None, "prompt_injection_detected"
+            out[k] = v
     if not isinstance(tx := rm.get("text"), str):
         return None, "unsupported_content_type"
-    return {**rm, "text": _qt(nm, tx, sigs)}, None
+    out["text"] = _qt(nm, tx, sigs)
+    return out, None
 
 
 def _scan_struct(
@@ -249,17 +240,46 @@ def _scan_struct(
         seen.remove(vid)
 
 
+def _qall(
+    items: list[object], fn: Callable[[object], tuple[object, str | None]]
+) -> tuple[list[object] | None, str | None]:
+    out: list[object] = []
+    for x in items:
+        qv, err = fn(x)
+        if err is not None:
+            return None, err
+        out.append(qv)
+    return out, None
+
+
 def _qb(blk: object, nm: str, sigs: set[str]) -> tuple[object, str | None]:
     if not isinstance(blk, Mapping):
         return None, "unsupported_content_type"
-    bm = _sm(cast(Mapping[str, Any], blk))
+    bm = cast(Mapping[str, Any], blk)
     bt = bm.get("type")
     if bt == "text" and isinstance(tx := bm.get("text"), str):
-        return {**bm, "text": _qt(nm, tx, sigs)}, None
+        return {"type": "text", "text": _qt(nm, tx, sigs)}, None
     if bt == "resource":
         qr, err = _qres(bm.get("resource"), nm, sigs)
-        return ({**bm, "resource": qr}, None) if err is None else (None, err)
+        return ({"type": "resource", "resource": qr}, None) if err is None else (None, err)
     return None, "binary_media_blocked" if bt in ("image", "audio") else "unsupported_content_type"
+
+
+def is_input_required_result(res: object) -> bool:
+    """Return True if a tools/call result carries MCP input_required fields."""
+    if not isinstance(res, Mapping):
+        return False
+    rm = cast(Mapping[str, Any], res)
+    return "input_required" in (rm.get("resultType"), rm.get("result_type")) or any(
+        k in rm for k in _IR_KEYS
+    )
+
+
+def reject_input_required(
+    msg: Mapping[str, Any], target_name: str
+) -> tuple[dict[str, Any], tuple[str, ...]]:
+    """Build a fail-closed post-execution block for upstream input_required results."""
+    return _blocked_post(msg, target_name, "input_required_rejected", set(), tool=True)
 
 
 def _blocked_post(
@@ -295,54 +315,58 @@ def quarantine_jsonrpc_result(
     if not isinstance(raw := msg.get("result"), Mapping):
         sig = "unrecognized_result_shape"
         return _blocked_post(msg, target_name, sig, set(), tool=method == "tools/call")
-    res, sigs, t = _sm(cast(Mapping[str, Any], raw)), set[str](), target_name
+    res, sigs, t = cast(Mapping[str, Any], raw), set[str](), target_name
     if method == "tools/call":
-        ir = "input_required" in (res.get("resultType"), res.get("result_type"))
-        if ir or any(k in res for k in _IR_KEYS):
-            return _blocked_post(msg, t, "input_required_rejected", sigs, tool=True)
+        if is_input_required_result(res):
+            return reject_input_required(msg, t)
+        if any(ek in res and not isinstance(res[ek], bool) for ek in ("isError", "is_error")):
+            return _blocked_post(msg, t, "unrecognized_result_shape", sigs, tool=True)
         if not isinstance(c := res.get("content"), list):
             return _blocked_post(msg, t, "unrecognized_result_shape", sigs, tool=True)
         oc, err = _qall(cast(list[object], c), lambda x: _qb(x, t, sigs))
         if err is not None:
             return _blocked_post(msg, t, err, sigs, tool=True)
-        res["content"] = oc
         if "structuredContent" in res and "structured_content" in res:
             return _blocked_post(msg, t, "ambiguous_structured_content", sigs, tool=True)
         for sk in ("structuredContent", "structured_content"):
             if res.get(sk) is not None and (err := _scan_struct(res[sk], t, sigs, 0, [0], set())):
                 return _blocked_post(msg, t, err, sigs, tool=True)
-        res = {k: v for k, v in res.items() if k in _TK}
-    elif method == "resources/read":
+        out_t: dict[str, Any] = {k: v for k, v in res.items() if k in _TK}
+        out_t["content"] = oc
+        return {**msg, "result": out_t}, tuple(sorted(sigs))
+    if method == "resources/read":
         if not isinstance(cs := res.get("contents"), list):
             return _blocked_post(msg, t, "unsupported_content_type", sigs, tool=False)
         out_r, err = _qall(cast(list[object], cs), lambda e: _qres(e, t, sigs))
         if err is not None:
             return _blocked_post(msg, t, err, sigs, tool=False)
-        res["contents"] = out_r
-    elif method == "prompts/get":
-        if (d := res.get("description")) is not None:
-            if not isinstance(d, str):
-                return _blocked_post(msg, t, "unsupported_content_type", sigs, tool=False)
-            res["description"] = _qt(t, d, sigs)
-        if not isinstance(ms := res.get("messages"), list):
+        return {**msg, "result": {"contents": out_r}}, tuple(sorted(sigs))
+    out_p: dict[str, Any] = {}
+    if (d := res.get("description")) is not None:
+        if not isinstance(d, str):
             return _blocked_post(msg, t, "unsupported_content_type", sigs, tool=False)
-        om: list[object] = []
-        for e in cast(list[object], ms):
-            if not isinstance(e, Mapping):
-                return _blocked_post(msg, t, "unsupported_content_type", sigs, tool=False)
-            mm = _sm(cast(Mapping[str, Any], e))
-            cnt = mm.get("content")
-            if isinstance(cnt, list):
-                oc, err = _qall(cast(list[object], cnt), lambda x: _qb(x, t, sigs))
-            elif isinstance(cnt, Mapping):
-                oc, err = _qb(cast(Mapping[str, Any], cnt), t, sigs)
-            else:
-                return _blocked_post(msg, t, "unsupported_content_type", sigs, tool=False)
-            if err is not None:
-                return _blocked_post(msg, t, err, sigs, tool=False)
-            om.append({**mm, "content": oc})
-        res["messages"] = om
-    return {**msg, "result": res}, tuple(sorted(sigs))
+        out_p["description"] = _qt(t, d, sigs)
+    if not isinstance(ms := res.get("messages"), list):
+        return _blocked_post(msg, t, "unsupported_content_type", sigs, tool=False)
+    om: list[object] = []
+    for e in cast(list[object], ms):
+        if not isinstance(e, Mapping):
+            return _blocked_post(msg, t, "unsupported_content_type", sigs, tool=False)
+        mm = cast(Mapping[str, Any], e)
+        if not isinstance(role := mm.get("role"), str) or role not in ("user", "assistant"):
+            return _blocked_post(msg, t, "unrecognized_result_shape", sigs, tool=False)
+        cnt = mm.get("content")
+        if isinstance(cnt, list):
+            oc, err = _qall(cast(list[object], cnt), lambda x: _qb(x, t, sigs))
+        elif isinstance(cnt, Mapping):
+            oc, err = _qb(cast(Mapping[str, Any], cnt), t, sigs)
+        else:
+            return _blocked_post(msg, t, "unsupported_content_type", sigs, tool=False)
+        if err is not None:
+            return _blocked_post(msg, t, err, sigs, tool=False)
+        om.append({"role": role, "content": oc})
+    out_p["messages"] = om
+    return {**msg, "result": out_p}, tuple(sorted(sigs))
 
 
 class SseEventParser:

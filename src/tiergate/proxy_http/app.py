@@ -450,6 +450,11 @@ class HttpMcpProxyApp:
             return o
         if meth == "resources/read" and self._check_res_cap(s, o.get("result"), tgt):
             return _er(-32603, "Resource withheld by policy", _rid(o))
+        if meth == "tools/call" and sse.is_input_required_result(o.get("result")):
+            o, sigs = sse.reject_input_required(o, tgt)
+            if not self._g._emit_quarantine(s, tgt, sha, _V.DENY, _RC.INTERNAL_ERROR, sigs):
+                return _er(-32603, "Audit failure", _rid(o))
+            return o
         if self._cfg.quarantine_responses:
             o, sigs = sse.quarantine_jsonrpc_result(o, method=meth, target_name=tgt)
             if sigs:

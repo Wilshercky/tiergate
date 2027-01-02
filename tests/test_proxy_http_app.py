@@ -572,18 +572,18 @@ def test_review_blockers_and_nits(tmp_path: Path) -> None:
         calls.append(m)
         if m == "tools/call":
             if mode[0] in ("struct_clean", "struct_val", "struct_key"):
-                sc_v = (
-                    {"state": "shipped", "code": "AB12"}
-                    if mode[0] == "struct_clean"
-                    else ({_INJ: "ok"} if mode[0] == "struct_key" else {"note": _INJ})
-                )
+                smap = {
+                    "struct_clean": {"state": "shipped", "code": "AB12"},
+                    "struct_key": {_INJ: "ok"},
+                    "struct_val": {"note": _INJ},
+                }
                 txt = _INJ if mode[0] == "struct_clean" else "ok"
                 return _jr(
                     _ok(
                         rid,
                         {
                             "content": [{"type": "text", "text": txt}],
-                            "structuredContent": sc_v,
+                            "structuredContent": smap[mode[0]],
                             "isError": True,
                         },
                     )
@@ -620,47 +620,28 @@ def test_review_blockers_and_nits(tmp_path: Path) -> None:
                 )
             if mode[0] in ("disc", "mid_err"):
                 p1 = _ev({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"p": 1}})
+                st = _TrackedStream([p1, p1], disc_st, "err" if mode[0] == "mid_err" else "disc")
                 return httpx2.Response(
-                    200,
-                    headers=[("content-type", "text/event-stream")],
-                    stream=_TrackedStream(
-                        [p1, p1], disc_st, "err" if mode[0] == "mid_err" else "disc"
-                    ),
+                    200, headers=[("content-type", "text/event-stream")], stream=st
                 )
         if m == "ping":
             if mode[0] == "sse_batch":
                 return _sr([_ev(_ok(rid, {"ok": rid}))])
-            if mode[0] in (
-                "mismatch_res",
-                "mismatch_err",
-                "srv_req",
-                "garbage",
-                "bool_false",
-                "bool_true",
-            ):
-                frm: dict[str, Any] = (
-                    {"jsonrpc": "2.0", "id": mode[0] == "bool_true", "result": {}}
-                    if mode[0].startswith("bool_")
-                    else (
-                        {
-                            "jsonrpc": "2.0",
-                            "id": 777,
-                            ("result" if mode[0] == "mismatch_res" else "error"): {"x": _INJ},
-                        }
-                        if mode[0].startswith("mismatch")
-                        else (
-                            {
-                                "jsonrpc": "2.0",
-                                "id": 99,
-                                "method": "sampling/createMessage",
-                                "params": {},
-                            }
-                            if mode[0] == "srv_req"
-                            else {}
-                        )
-                    )
-                )
-                return _sr([_ev(frm)])
+            fmap: dict[str, dict[str, Any]] = {
+                "bool_false": {"jsonrpc": "2.0", "id": False, "result": {}},
+                "bool_true": {"jsonrpc": "2.0", "id": True, "result": {}},
+                "mismatch_res": {"jsonrpc": "2.0", "id": 777, "result": {"x": _INJ}},
+                "mismatch_err": {"jsonrpc": "2.0", "id": 777, "error": {"x": _INJ}},
+                "srv_req": {
+                    "jsonrpc": "2.0",
+                    "id": 99,
+                    "method": "sampling/createMessage",
+                    "params": {},
+                },
+                "garbage": {},
+            }
+            if mode[0] in fmap:
+                return _sr([_ev(fmap[mode[0]])])
             return _jr(_ok(rid, {"echo": rid}))
         lmap: dict[str, dict[str, Any]] = {
             "resources/list": {
@@ -712,25 +693,12 @@ def test_review_blockers_and_nits(tmp_path: Path) -> None:
         for em in ("connect", "timeout", "proto"):
             mode[0] = em
             sc, _, b = await _asgi(app, "POST", h, sur_b)
-            assert (
-                sc,
-                b"Traceback" not in b,
-                str(Path.home()).encode() not in b,
-                json.loads(b)["id"],
-            ) == (
-                502,
-                True,
-                True,
-                "\ud800",
-            )
-        for mm, qid in (
-            ("mismatch_res", 1),
-            ("mismatch_err", 1),
-            ("srv_req", 1),
-            ("garbage", 1),
-            ("bool_false", 0),
-            ("bool_true", 1),
-        ):
+            ok_b = b"Traceback" not in b and str(Path.home()).encode() not in b
+            assert (sc, ok_b, json.loads(b)["id"]) == (502, True, "\ud800")
+        for mm, qid in [("mismatch_res", 1), ("mismatch_err", 1), ("srv_req", 1), ("garbage", 1)]:
+            mode[0] = mm
+            assert (await _asgi(app, "POST", h, _rpc("ping", rid=qid)))[0] == 502
+        for mm, qid in [("bool_false", 0), ("bool_true", 1)]:
             mode[0] = mm
             assert (await _asgi(app, "POST", h, _rpc("ping", rid=qid)))[0] == 502
         mode[0] = "ok"
@@ -912,3 +880,112 @@ def test_mutant_survivors_and_sse_linear() -> None:
         evs.extend(psr_f.feed(line[i : i + 1448]))
     assert (len(evs) == 1, time.perf_counter() - t0 < 0.5) == (True, True)
     psr_f.finish()
+
+
+def test_r3_allowlisting_ir_no_quarantine_and_cancel(tmp_path: Path) -> None:
+    box: list[tuple[bool, dict[str, Any]]] = [(False, {})]
+    disc_st, got_p, ap = [False, False], asyncio.Event(), tmp_path / "audit.jsonl"
+
+    def _up(req: httpx2.Request) -> httpx2.Response:
+        o = json.loads(req.content)
+        m, rid = o["method"], o.get("id")
+        if m == "initialize":
+            return _jr(_ok(rid, {"protocolVersion": "2026-07-28"}), [("mcp-session-id", "r3-sid")])
+        as_sse, pl = box[0]
+        if pl.get("_disc"):
+            p1 = _ev({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"p": 1}})
+            st = _TrackedStream([p1, p1], disc_st, "disc")
+            return httpx2.Response(200, headers=[("content-type", "text/event-stream")], stream=st)
+        return _sr([_ev(_ok(rid, pl))]) if as_sse else _jr(_ok(rid, pl))
+
+    def _al() -> list[str]:
+        return ap.read_text(encoding="utf-8").splitlines()
+
+    def _qd(n: int) -> bool:
+        return any('"kind":"tool_quarantine"' in x and '"verdict":"deny"' in x for x in _al()[n:])
+
+    async def _run() -> None:
+        app = ph.HttpMcpProxyApp(_cfg(tmp_path), _bundle(), client=_cl(_FakeUp(_up)))
+        _, hi, _ = await _post(app, _rh(), "initialize")
+        h, tc = _rh(hi["mcp-session-id"]), {"name": "lookup", "arguments": {"order_id": "1"}}
+        pg, txt = {"name": "sum", "arguments": {"topic": "x"}}, {"type": "text", "text": "ok"}
+        bt = {**txt, "note": _INJ, "annotations": {"x": 1}, "_meta": {"k": 1}}
+        ri = {"uri": "file:///docs/a", "mimeType": "text/plain", "text": "ok", "note": _INJ}
+        rp = {"contents": [ri], "extraTop": _INJ}
+        pm = {"role": "user", "note": _INJ, "content": {**txt, "title": _INJ}}
+        pp = {"description": "d", "extraTop": _INJ, "messages": [pm]}
+
+        async def _go(m: str, p: dict[str, Any], pl: dict[str, Any], se: bool) -> dict[str, Any]:
+            box[0] = (se, pl)
+            return _unframe((await _post(app, h, m, p))[2])
+
+        for s in (False, True):
+            r = (await _go("tools/call", tc, {"content": [bt]}, s))["result"]
+            assert (set(r["content"][0]), _INJ not in json.dumps(r)) == ({"type", "text"}, True)
+            for ek, bv in (
+                ("isError", _INJ),
+                ("isError", ["x"]),
+                ("isError", {"a": 1}),
+                ("is_error", "1"),
+            ):
+                n = len(_al())
+                re0 = (await _go("tools/call", tc, {"content": [txt], ek: bv}, s))["result"]
+                p0 = json.loads(re0["content"][0]["text"])
+                assert (re0["isError"], p0["reason_code"], _qd(n)) == (
+                    True,
+                    "schema_violation",
+                    True,
+                )
+            for ok_b in (True, False):
+                res_b = (await _go("tools/call", tc, {"content": [txt], "isError": ok_b}, s))[
+                    "result"
+                ]
+                assert res_b["isError"] is ok_b
+            rr = (await _go("resources/read", {"uri": "file:///docs/a"}, rp, s))["result"]
+            assert (set(rr), set(rr["contents"][0])) == ({"contents"}, {"uri", "mimeType", "text"})
+            assert _INJ not in json.dumps(rr)
+            pr = (await _go("prompts/get", pg, pp, s))["result"]
+            m0 = pr["messages"][0]
+            assert (set(pr), set(m0), set(m0["content"])) == (
+                {"description", "messages"},
+                {"role", "content"},
+                {"type", "text"},
+            )
+            assert _INJ not in json.dumps(pr)
+            for br in ("system", "evil", 1):
+                n = len(_al())
+                assert "error" in await _go(
+                    "prompts/get", pg, {"messages": [{"role": br, "content": txt}]}, s
+                )
+                assert _qd(n)
+        nq = ph.HttpProxyConfig(
+            "127.0.0.1", 8787, _UP, audit_jsonl=str(ap), quarantine_responses=False
+        )
+        anq = ph.HttpMcpProxyApp(nq, _bundle(), client=_cl(_FakeUp(_up)))
+        _, hn, _ = await _post(anq, _rh(), "initialize")
+        box[0], n = (
+            (False, {"resultType": "input_required", "inputRequests": {"k": {}}}),
+            len(_al()),
+        )
+        is_e, pl = _blk_pl(
+            (await _call(anq, _rh(hn["mcp-session-id"]), "lookup", {"order_id": "1"}))[2]
+        )
+        assert (is_e, pl["reason_code"], _qd(n)) == (True, "internal_error", True)
+        box[0], before = (True, {"_disc": True}), set(asyncio.all_tasks())
+
+        def _on_p(msg: dict[str, Any]) -> None:
+            if b"progress" in msg.get("body", b""):
+                got_p.set()
+
+        tk = asyncio.create_task(
+            _asgi(app, "POST", h, _rpc("tools/call", tc), _on_p, disconnect_ev=asyncio.Event())
+        )
+        await asyncio.wait_for(got_p.wait(), timeout=2.0)
+        tk.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await tk
+        assert (disc_st[0], disc_st[1], set(asyncio.all_tasks()) == before) == (True, False, True)
+        await app.aclose()
+        await anq.aclose()
+
+    asyncio.run(_run())
