@@ -1236,3 +1236,193 @@ def test_mcp_proxy_enforce_schema_hashes_default_opt_out_and_no_abbrev(
     out = capsys.readouterr()
     assert rc == 2
     assert out.out == ""
+
+
+def test_mcp_http_proxy_help_and_isolated_imports(capsys: pytest.CaptureFixture[str]) -> None:
+    rc = main(["mcp-http-proxy", "--help"])
+    out = capsys.readouterr()
+    assert rc == 0
+    assert out.err == ""
+    for flag in (
+        "--policy",
+        "--upstream",
+        "--host",
+        "--port",
+        "--endpoint-path",
+        "--allow-non-loopback",
+        "--allow-host",
+        "--allow-origin",
+        "--allow-insecure-http",
+        "--upstream-bearer-env",
+        "--upstream-header-env",
+        "--forward-header",
+        "--audit-log",
+        "--no-verify-schemas",
+        "--verify-timeout",
+        "--no-quarantine-responses",
+        "--session-ttl",
+        "--max-sessions",
+        "--max-body-bytes",
+        "--upstream-timeout",
+    ):
+        assert flag in out.out
+    probe = (
+        "import sys, tiergate.cli; "
+        "assert tiergate.cli.main(['mcp-http-proxy', '--help']) == 0; "
+        "bad = {'starlette', 'uvicorn', 'httpx', 'mcp', 'yaml', 'opentelemetry', 'google.adk', "
+        "'tiergate.proxy_http'}; "
+        "loaded = sorted(m for m in sys.modules if m in bad or m.split('.')[0] in bad); "
+        "assert loaded == [], loaded"
+    )
+    import asyncio
+
+    async def _probe() -> tuple[int, str]:
+        p = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-I",
+            "-c",
+            probe,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        _, err = await p.communicate()
+        return p.returncode or 0, err.decode("utf-8", errors="replace")
+
+    code, stderr = asyncio.run(_probe())
+    assert code == 0, stderr
+
+
+def test_mcp_http_proxy_dispatch_wiring_and_defaults(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tiergate import proxy_http as ph
+
+    policy_path = _write_policy(tmp_path, _SAMPLE_POLICY)
+    captured: list[tuple[Any, Any]] = []
+
+    def _fake_run(cfg: Any, bundle: Any) -> int:
+        captured.append((cfg, bundle))
+        return 0
+
+    monkeypatch.setattr(ph, "run_http_proxy_sync", _fake_run)
+    br_val = "tok-secret-123"
+    any_host = ".".join(("0", "0", "0", "0"))
+    monkeypatch.setenv("TG_BR", br_val)
+    monkeypatch.setenv("TG_API", "api-secret-456")
+    rc = main(
+        [
+            "mcp-http-proxy",
+            "--policy",
+            str(policy_path),
+            "--upstream",
+            "http://127.0.0.1:9100/mcp",
+            "--host",
+            any_host,
+            "--port",
+            "9200",
+            "--endpoint-path",
+            "/rpc",
+            "--allow-non-loopback",
+            "--allow-host",
+            "proxy.example",
+            "--allow-origin",
+            "https://ui.example",
+            "--allow-insecure-http",
+            "--upstream-bearer-env",
+            "TG_BR",
+            "--upstream-header-env",
+            "X-Api-Key=TG_API",
+            "--forward-header",
+            "X-Tenant",
+            "--audit-log",
+            str(tmp_path / "audit.jsonl"),
+            "--no-verify-schemas",
+            "--verify-timeout",
+            "4.5",
+            "--no-quarantine-responses",
+            "--session-ttl",
+            "60.0",
+            "--max-sessions",
+            "8",
+            "--max-body-bytes",
+            "65536",
+            "--upstream-timeout",
+            "12.0",
+        ]
+    )
+    assert rc == 0
+    assert len(captured) == 1
+    cfg, bundle = captured[0]
+    assert (cfg.listen_host, cfg.listen_port, cfg.endpoint_path) == (any_host, 9200, "/rpc")
+    assert (cfg.upstream_url, cfg.allow_non_loopback) == ("http://127.0.0.1:9100/mcp", True)
+    assert (cfg.allow_hosts, cfg.allow_origins) == (("proxy.example",), ("https://ui.example",))
+    assert (cfg.allow_insecure_http, cfg.audit_jsonl) == (True, str(tmp_path / "audit.jsonl"))
+    assert (cfg.enforce_schema_hashes, cfg.quarantine_responses) == (False, False)
+    assert (cfg.verify_timeout_seconds, cfg.upstream_timeout_seconds) == (4.5, 12.0)
+    assert (cfg.session_ttl_seconds, cfg.max_sessions, cfg.max_body_bytes) == (60.0, 8, 65536)
+    assert cfg.auth_config.bearer_token == br_val
+    assert dict(cfg.auth_config.static_headers) == {"x-api-key": "api-secret-456"}
+    assert cfg.auth_config.forward_headers == frozenset({"x-tenant"})
+    assert "lookup_order" in bundle.tools.rules
+
+
+def test_mcp_http_proxy_errors_sanitize_and_hint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tiergate import proxy_http as ph
+
+    policy_path = _write_policy(tmp_path, _SAMPLE_POLICY)
+    bad_pol = tmp_path / "bad.json"
+    bad_pol.write_text("{broken", encoding="utf-8")
+    monkeypatch.setenv("TG_BR", "super-secret-xyz")
+    monkeypatch.delenv("MISSING_VAR", raising=False)
+    base = ["mcp-http-proxy", "--policy", str(policy_path), "--upstream", "http://127.0.0.1:9/mcp"]
+    any_host = ".".join(("0", "0", "0", "0"))
+    cases = [
+        ([*base, "--upstream-header-env", "NO_EQUALS"], ""),
+        ([*base, "--upstream-header-env", "=TG_BR"], ""),
+        ([*base, "--upstream-header-env", "X-K=raw-secret-tok"], "raw-secret-tok"),
+        ([*base, "--upstream-header-env", "X-K=TG_BR", "--upstream-header-env", "x-k=TG_BR"], ""),
+        ([*base, "--upstream-bearer-env", "bad-secret-tok"], "bad-secret-tok"),
+        ([*base, "--upstream-bearer-env", "MISSING_VAR"], "super-secret-xyz"),
+        ([*base, "--host", any_host], ""),
+        ([*base, "--host", any_host, "--allow-non-loopback"], ""),
+        (
+            ["mcp-http-proxy", "--policy", str(policy_path), "--upstream", "http://example.com/m"],
+            "",
+        ),
+        (["mcp-http-proxy", "--policy", str(policy_path), "--upstream", "http://10.0.0.1/m"], ""),
+        (["mcp-http-proxy", "--policy", str(policy_path), "--upstream", "ftp://example.com/m"], ""),
+        (["mcp-http-proxy", "--policy", str(bad_pol), "--upstream", "http://127.0.0.1:9/m"], ""),
+        (
+            [
+                "mcp-http-proxy",
+                "--policy",
+                str(tmp_path / "none.json"),
+                "--upstream",
+                "http://127.0.0.1:9/m",
+                "--upstream-bearer-env",
+                "TG_BR",
+            ],
+            "super-secret-xyz",
+        ),
+    ]
+    for argv, secret in cases:
+        rc = main(argv)
+        out = capsys.readouterr()
+        assert (rc, out.out) == (2, "")
+        assert out.err.startswith("tiergate: error (")
+        assert len(out.err.splitlines()) == 1
+        assert "Traceback" not in out.err
+        if secret:
+            assert secret not in out.err
+
+    def _missing_http(cfg: Any, bundle: Any) -> int:
+        raise ImportError('HTTP server requires tiergate[http]: pip install "tiergate[http]"')
+
+    monkeypatch.setattr(ph, "run_http_proxy_sync", _missing_http)
+    rc = main(base)
+    out = capsys.readouterr()
+    assert (rc, out.out) == (2, "")
+    assert "tiergate[http]" in out.err
+    assert "Traceback" not in out.err
