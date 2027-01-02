@@ -26,6 +26,7 @@ from . import sse, ssrf
 from . import wire as wr
 
 type _H = Sequence[tuple[str, str]]
+type _Ctx = tuple[Any, str, str, str | None, bool, Any]
 type SchemaVerifierFn = Callable[[str, str, _H, se.SessionRecord], Awaitable[str | None]]
 
 _AK, _V, _RC = au.AuditEventKind, m.PolicyGateVerdict, m.PolicyReasonCode
@@ -49,6 +50,8 @@ _BK = (
     "call_sha256",
 )
 _SRC = frozenset({"schema_drift", "unhashable_schema", "missing_tool", "duplicate_tool_name"})
+_SL = frozenset({"resources/list", "resources/templates/list", "prompts/list"})
+_SURF = ("resources/read", "resources/subscribe", "resources/unsubscribe", "prompts/get")
 _PD = {
     "schema_drift": "Upstream tool inputSchema digest mismatch",
     "unhashable_schema": "Upstream tool inputSchema could not be hashed",
@@ -68,6 +71,7 @@ class HttpProxyConfig:
     listen_host: str
     listen_port: int
     upstream_url: str
+    endpoint_path: str = "/mcp"
     allow_non_loopback: bool = False
     allow_hosts: tuple[str, ...] = ()
     allow_origins: tuple[str, ...] = ()
@@ -82,24 +86,26 @@ class HttpProxyConfig:
     scenario_id: str = "mcp-http-proxy"
 
     def __post_init__(self) -> None:
-        _wire_cfg(self)
+        wr.validate_listen_config(
+            host=self.listen_host,
+            port=self.listen_port,
+            allow_non_loopback=self.allow_non_loopback,
+            allow_hosts=self.allow_hosts,
+            allow_origins=self.allow_origins,
+        )
         ssrf.validate_upstream_url(self.upstream_url, allow_insecure_http=self.allow_insecure_http)
-        for v in (self.verify_timeout_seconds, self.upstream_timeout_seconds):
-            if isinstance(v, bool) or not math.isfinite(v) or v <= 0:
-                raise ValueError("Timeout seconds must be a positive finite number")
-        ok = self.audit_jsonl is None or gd.is_clean_str(self.audit_jsonl)
-        if not gd.is_clean_str(self.scenario_id) or not ok:
+        ep = self.endpoint_path
+        if not gd.is_clean_str(ep) or not ep.startswith("/") or any(c.isspace() for c in ep):
+            raise ValueError("endpoint_path must start with '/' and contain no whitespace/controls")
+        if any(
+            isinstance(v, bool) or not math.isfinite(v) or v <= 0
+            for v in (self.verify_timeout_seconds, self.upstream_timeout_seconds)
+        ):
+            raise ValueError("Timeout seconds must be a positive finite number")
+        if not gd.is_clean_str(self.scenario_id) or (
+            self.audit_jsonl is not None and not gd.is_clean_str(self.audit_jsonl)
+        ):
             raise ValueError("scenario_id and audit_jsonl must be clean non-empty strings")
-
-
-def _wire_cfg(c: HttpProxyConfig) -> wr.WireGuardConfig:
-    return wr.validate_listen_config(
-        host=c.listen_host,
-        port=c.listen_port,
-        allow_non_loopback=c.allow_non_loopback,
-        allow_hosts=c.allow_hosts,
-        allow_origins=c.allow_origins,
-    )
 
 
 def _log(err: TextIO | None, red: hd.HeaderRedactor, msg: str) -> None:
@@ -114,10 +120,10 @@ class _RedSink:
         self._in, self._base, self._err = inner, base, err
 
     def emit(self, event: au.AuditEvent) -> None:
-        r, ks = _RR.get() or self._base, ("tool_name", "readback_summary", "detail")
+        r = _RR.get() or self._base
         u = {
             k: r.redact_text(v)[:512] if k == "readback_summary" else r.redact_text(v)
-            for k in ks
+            for k in ("tool_name", "readback_summary", "detail")
             if isinstance(v := getattr(event, k), str)
         }
         try:
@@ -132,7 +138,7 @@ class _RedSink:
 
 
 def _jb(o: object) -> bytes:
-    return json.dumps(o, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return json.dumps(o, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
 
 
 def _er(c: int, msg: str, rid: str | int | None = None) -> dict[str, object]:
@@ -149,30 +155,68 @@ def _rid(o: Mapping[str, Any]) -> str | int | None:
     return r if isinstance(r, (str, int)) and not isinstance(r, bool) else None
 
 
+def _is_sse(r: Any) -> bool:
+    return "text/event-stream" in str(r.headers.get("content-type", "")).lower()
+
+
+def _check_frame(o: dict[str, Any], has_id: bool, rid: str | int | None) -> None:
+    if not any(k in o for k in ("method", "result", "error")):
+        raise sse.SseError("Invalid JSON-RPC frame")
+    if "method" in o and any(k in o for k in ("id", "result", "error")):
+        raise sse.SseError("Server-initiated JSON-RPC request rejected")
+    if "result" in o or "error" in o:
+        oid = o.get("id")
+        if not has_id or "id" not in o or type(oid) is not type(rid) or oid != rid:
+            raise sse.SseError("Upstream JSON-RPC response id mismatch")
+
+
+def _is_qblock(o: Mapping[str, Any]) -> bool:
+    if "error" in o:
+        return True
+    r0 = o.get("result")
+    if not isinstance(r0, Mapping) or not (rm := cast(Mapping[str, Any], r0)).get("isError"):
+        return False
+    c0 = rm.get("content")
+    if not isinstance(c0, list) or len(cs := cast(list[object], c0)) != 1:
+        return False
+    return (
+        isinstance(cs[0], Mapping)
+        and isinstance(t0 := cast(Mapping[str, Any], cs[0]).get("text"), str)
+        and t0.startswith("{")
+        and '"tiergate_response_blocked":true' in t0
+    )
+
+
 def _rh(raw: _H, ex: _H = ()) -> list[tuple[bytes, bytes]]:
-    nm = {t.strip().lower() for k, v in raw if k.lower() == "connection" for t in v.split(",")}
-    blk = _STRIP | nm
+    blk = _STRIP | {
+        t.strip().lower() for k, v in raw if k.lower() == "connection" for t in v.split(",")
+    }
     kp = [
         (k.lower().encode("latin-1"), v.encode("latin-1")) for k, v in raw if k.lower() not in blk
     ]
     return [*kp, *((k.lower().encode("latin-1"), v.encode("latin-1")) for k, v in ex)]
 
 
-async def _start(sd: Any, st: int, hs: list[tuple[bytes, bytes]]) -> None:
-    await sd({"type": "http.response.start", "status": st, "headers": hs})
-
-
-async def _sr(sd: Any, st: int, b: bytes, hs: list[tuple[bytes, bytes]]) -> None:
-    await _start(sd, st, hs)
-    await sd({"type": "http.response.body", "body": b, "more_body": False})
-
-
 async def _sb(sd: Any, b: bytes, more: bool = True) -> None:
     await sd({"type": "http.response.body", "body": b, "more_body": more})
 
 
+async def _sr(sd: Any, st: int, b: bytes, hs: list[tuple[bytes, bytes]]) -> None:
+    await sd({"type": "http.response.start", "status": st, "headers": hs})
+    await _sb(sd, b, False)
+
+
 async def _ej(sd: Any, st: int, c: int, msg: str, rid: Any = None, ex: _H = ()) -> None:
     await _sr(sd, st, _jb(_er(c, msg, rid)), _rh([_CT], ex))
+
+
+async def _watch_disc(recv: Any) -> bool:
+    while True:
+        msg = await recv()
+        if msg.get("type") == "http.disconnect":
+            return True
+        if not msg.get("more_body", False):
+            await asyncio.Future[None]()
 
 
 def _blk(rid: Any, d: m.PolicyGateDecision, *rest: str | None) -> dict[str, Any]:
@@ -184,12 +228,13 @@ def _blk(rid: Any, d: m.PolicyGateDecision, *rest: str | None) -> dict[str, Any]
         _D[d.reason_code],
         *(rest or (None,) * 3),
     )
-    txt = m.canonical_json_dumps(dict(zip(_BK, vs, strict=True)))
-    return {
-        "jsonrpc": "2.0",
-        "id": rid,
-        "result": {"content": [{"type": "text", "text": txt}], "isError": True},
+    res = {
+        "content": [
+            {"type": "text", "text": m.canonical_json_dumps(dict(zip(_BK, vs, strict=True)))}
+        ],
+        "isError": True,
     }
+    return {"jsonrpc": "2.0", "id": rid, "result": res}
 
 
 def _allows(p: pol.ToolPolicy, name: str, raw: object) -> bool:
@@ -197,10 +242,14 @@ def _allows(p: pol.ToolPolicy, name: str, raw: object) -> bool:
     if not isinstance(args, Mapping):
         return False
     try:
-        call = m.ToolCall(name=name, arguments=cast(Mapping[str, Any], args))
+        return (
+            pol.evaluate_tool_policy(
+                m.ToolCall(name=name, arguments=cast(Mapping[str, Any], args)), policy=p
+            ).verdict
+            is _V.ALLOW
+        )
     except (ValueError, TypeError, RecursionError):
         return False
-    return pol.evaluate_tool_policy(call, policy=p).verdict is _V.ALLOW
 
 
 class HttpMcpProxyApp:
@@ -218,14 +267,21 @@ class HttpMcpProxyApp:
     ) -> None:
         c, b = config, bundle
         self._cfg, self._b, self._err = c, b, sys.stderr if err_stream is None else err_stream
-        self._wire, self._red, self._owns = (
-            _wire_cfg(c),
-            hd.HeaderRedactor.from_config(c.auth_config),
-            client is None,
+        self._wire = wr.validate_listen_config(
+            host=c.listen_host,
+            port=c.listen_port,
+            allow_non_loopback=c.allow_non_loopback,
+            allow_hosts=c.allow_hosts,
+            allow_origins=c.allow_origins,
         )
+        self._red, self._owns = hd.HeaderRedactor.from_config(c.auth_config), client is None
         t = ssrf.validate_upstream_url(c.upstream_url, allow_insecure_http=c.allow_insecure_http)
-        cl = ssrf.build_ssrf_guarded_client(t, timeout_seconds=c.upstream_timeout_seconds)
-        self._cl, self._ss = cl if client is None else client, session_store or se.SessionStore()
+        self._cl = (
+            ssrf.build_ssrf_guarded_client(t, timeout_seconds=c.upstream_timeout_seconds)
+            if client is None
+            else client
+        )
+        self._ss = session_store or se.SessionStore()
         sk = au.JsonlAuditSink(c.audit_jsonl) if c.audit_jsonl else None
         self._sk = _RedSink(sk, self._red, self._err) if sk else None
         self._g: Any = gd.ToolGuard(
@@ -252,11 +308,10 @@ class HttpMcpProxyApp:
         _log(self._err, _RR.get() or self._red, msg)
 
     def _uh(self, hs: _H, sid: str | None = None, pv: str | None = None) -> dict[str, str]:
-        o = hd.build_upstream_headers(
-            hs, self._cfg.auth_config, upstream_session_id=sid, protocol_version=pv
-        )
         return {
-            **o,
+            **hd.build_upstream_headers(
+                hs, self._cfg.auth_config, upstream_session_id=sid, protocol_version=pv
+            ),
             "content-type": "application/json",
             "accept": "application/json, text/event-stream",
         }
@@ -269,15 +324,24 @@ class HttpMcpProxyApp:
         )
 
     async def _del(self, hs: _H, sid: str, pv: str | None) -> None:
-        with suppress(Exception):
-            await self._cl.delete(self._cfg.upstream_url, headers=self._uh(hs, sid, pv))
+        try:
+            async with self._cl.stream(
+                "DELETE", self._cfg.upstream_url, headers=self._uh(hs, sid, pv)
+            ):
+                return
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self._errlog(f"upstream DELETE failed ({type(exc).__name__})")
 
-    async def _rone(self, r: Any) -> dict[str, Any]:
-        if "text/event-stream" in str(r.headers.get("content-type", "")).lower():
+    async def _rone(self, r: Any, has_id: bool, rid: str | int | None) -> dict[str, Any]:
+        if _is_sse(r):
             psr, out = sse.SseEventParser(), cast(dict[str, Any] | None, None)
             async for ch in r.aiter_bytes():
                 for _, _, o in psr.feed(ch):
-                    out = o if ("result" in o or "error" in o) else out
+                    if o is not None:
+                        _check_frame(o, has_id, rid)
+                        out = o if ("result" in o or "error" in o) else out
             psr.finish()
             if out is None:
                 raise sse.SseError("Missing SSE JSON-RPC response")
@@ -289,7 +353,9 @@ class HttpMcpProxyApp:
             buf.extend(ch)
         if not isinstance(p := sse.parse_strict_json(bytes(buf).decode("utf-8")), dict):
             raise sse.SseError("Upstream JSON-RPC must be an object")
-        return cast(dict[str, Any], p)
+        po = cast(dict[str, Any], p)
+        _check_frame(po, has_id, rid)
+        return po
 
     def _pdeny(self, s: Any, rid: Any, nm: str, rc: m.PolicyReasonCode, why: str) -> dict[str, Any]:
         self._errlog(f"schema_sha256 failed for {nm} ({why})")
@@ -323,8 +389,23 @@ class HttpMcpProxyApp:
             )
         )
 
-    def _on_pin(self, name: str, why: str) -> None:
-        self._errlog(f"schema_sha256 failed for {name} ({why})")
+    def _audit_gate(
+        self,
+        s: Any,
+        sd: Any,
+        an: str,
+        ok: bool,
+        rc: m.PolicyReasonCode,
+        msg: str,
+        rid: Any,
+        code: int = -32602,
+    ) -> tuple[bool, Any]:
+        if not ok:
+            self._g._emit(s, _AK.POLICY_GATE, an, _V.DENY, rc)
+            return False, _ej(sd, 200, code, msg, rid)
+        if not self._g._emit(s, _AK.POLICY_GATE, an, _V.ALLOW, rc):
+            return False, _ej(sd, 200, -32603, "Audit failure", rid)
+        return True, None
 
     def _check_res_cap(self, s: Any, res: object, tgt: str) -> bool:
         rp = self._b.resources
@@ -335,7 +416,8 @@ class HttpMcpProxyApp:
         ):
             return False
         tot = sum(
-            len(str(em.get("text") or "").encode()) + len(str(em.get("blob") or "").encode())
+            (len(t.encode("utf-8")) if isinstance(t := em.get("text"), str) else 0)
+            + (len(bl.encode("utf-8")) if isinstance(bl := em.get("blob"), str) else 0)
             for x in cast(list[object], cs)
             if isinstance(x, Mapping)
             for em in (cast(Mapping[str, Any], x),)
@@ -353,58 +435,99 @@ class HttpMcpProxyApp:
         )
         return True
 
-    def _xf(
-        self, s: Any, o: dict[str, Any], meth: str, tgt: str, sha: str | None
-    ) -> dict[str, Any]:
+    def _xf(self, ctx: _Ctx, o: dict[str, Any]) -> dict[str, Any]:
+        s, meth, tgt, sha, _, _ = ctx
         if meth == "tools/list" and "result" in o:
             return sse.filter_tools_list_payload(
                 o,
                 self._b,
                 enforce_schema_hashes=self._cfg.enforce_schema_hashes,
-                on_pin_error=self._on_pin,
+                on_pin_error=lambda n, w: self._errlog(f"schema_sha256 failed for {n} ({w})"),
             )
+        if meth in _SL and "result" in o:
+            return sse.filter_surface_list_payload(o, self._b, method=meth)
         if meth not in ("tools/call", "resources/read", "prompts/get") or "result" not in o:
             return o
         if meth == "resources/read" and self._check_res_cap(s, o.get("result"), tgt):
             return _er(-32603, "Resource withheld by policy", _rid(o))
         if self._cfg.quarantine_responses:
             o, sigs = sse.quarantine_jsonrpc_result(o, method=meth, target_name=tgt)
-            if sigs and not self._g._emit_quarantine(s, tgt, sha, _V.ALLOW, None, sigs):
-                return _er(-32603, "Audit failure", _rid(o))
+            if sigs:
+                blk = _is_qblock(o)
+                rc = (
+                    (
+                        _RC.PROMPT_INJECTION_DETECTED
+                        if "prompt_injection_detected" in sigs
+                        else _RC.SCHEMA_VIOLATION
+                    )
+                    if blk
+                    else None
+                )
+                if not self._g._emit_quarantine(
+                    s, tgt, sha, _V.DENY if blk else _V.ALLOW, rc, sigs
+                ):
+                    return _er(-32603, "Audit failure", _rid(o))
         return o
 
-    async def _stream_sse(
-        self, s: Any, r: Any, rh: _H, sd: Any, rid: Any, meth: str, tgt: str, sha: str | None
-    ) -> None:
+    async def _stream_sse(self, ctx: _Ctx, r: Any, rh: _H, sd: Any, recv: Any) -> None:
+        _, _, _, _, has_id, rid = ctx
         psr, st = sse.SseEventParser(), False
-        try:
-            async for ch in r.aiter_bytes():
-                for et, eid, o in psr.feed(ch):
-                    oo = self._xf(s, o, meth, tgt, sha)
-                    if not st:
-                        st = True
-                        await _start(sd, 200, _rh(rh, [_SS]))
-                    await _sb(sd, sse.format_sse_event(oo, event=et, event_id=eid))
-            psr.finish()
-        except (sse.SseError, UnicodeDecodeError, ValueError) as exc:
-            self._errlog(f"upstream SSE failed ({type(exc).__name__})")
+
+        async def _pump() -> None:
+            nonlocal st
+            try:
+                async for ch in r.aiter_bytes():
+                    for et, eid, o in psr.feed(ch):
+                        oo: dict[str, Any] | None = None
+                        if o is not None:
+                            _check_frame(o, has_id, rid)
+                            oo = self._xf(ctx, o)
+                        if not st:
+                            st = True
+                            await sd(
+                                {
+                                    "type": "http.response.start",
+                                    "status": 200,
+                                    "headers": _rh(rh, [_SS]),
+                                }
+                            )
+                        await _sb(sd, sse.format_sse_event(oo, event=et, event_id=eid))
+                psr.finish()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self._errlog(f"upstream SSE failed ({type(exc).__name__})")
+                if not st:
+                    return await _ej(sd, 502, -32603, "Upstream SSE error", rid)
+                with suppress(Exception):
+                    await _sb(sd, sse.format_sse_event(_er(-32603, "Upstream SSE error", rid)))
+                    await _sb(sd, b"", False)
+                return
             if not st:
-                return await _ej(sd, 502, -32603, "Upstream SSE error", rid)
-            await _sb(sd, sse.format_sse_event(_er(-32603, "Upstream SSE error", rid)))
-        await (_ej(sd, 502, -32603, "Empty upstream SSE", rid) if not st else _sb(sd, b"", False))
+                return await _ej(sd, 502, -32603, "Empty upstream SSE", rid)
+            await _sb(sd, b"", False)
+
+        if recv is None:
+            return await _pump()
+        pt, wt = asyncio.create_task(_pump()), asyncio.create_task(_watch_disc(recv))
+        done, pend = await asyncio.wait({pt, wt}, return_when=asyncio.FIRST_COMPLETED)
+        for t in pend:
+            t.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await t
+        if pt in done:
+            await pt
 
     async def _fwd(
         self,
-        s: Any,
+        ctx: _Ctx,
         b: Mapping[str, Any],
         hs: _H,
         ss: se.SessionRecord,
         sd: Any,
-        meth: str,
-        tgt: str,
-        sha: str | None = None,
+        recv: Any = None,
     ) -> None:
-        rid = _rid(b)
+        _, _, _, _, has_id, rid = ctx
         try:
             async with self._post(b, hs, ss.upstream_session_id, ss.protocol_version) as r:
                 rh = list(r.headers.items())
@@ -412,17 +535,19 @@ class HttpMcpProxyApp:
                     return await _sr(sd, 202, b"", _rh(rh))
                 if r.status_code != 200:
                     return await _ej(sd, 502, -32603, "Upstream error", rid)
-                if "text/event-stream" in str(r.headers.get("content-type", "")).lower():
-                    return await self._stream_sse(s, r, rh, sd, rid, meth, tgt, sha)
+                if _is_sse(r):
+                    return await self._stream_sse(ctx, r, rh, sd, recv)
                 await _sr(
-                    sd, 200, _jb(self._xf(s, await self._rone(r), meth, tgt, sha)), _rh(rh, [_CT])
+                    sd, 200, _jb(self._xf(ctx, await self._rone(r, has_id, rid))), _rh(rh, [_CT])
                 )
-        except (ssrf.SsrfError, sse.SseError, OSError, ValueError, RuntimeError) as exc:
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
             self._errlog(f"upstream request failed ({type(exc).__name__})")
             await _ej(sd, 502, -32603, "Upstream error", rid)
 
     async def _init(self, b: Mapping[str, Any], hs: _H, sd: Any) -> None:
-        rid, pm = _rid(b), b.get("params")
+        has_id, rid, pm = "id" in b, _rid(b), b.get("params")
         rp0 = (
             cast(Mapping[str, Any], pm).get("protocolVersion") if isinstance(pm, Mapping) else None
         )
@@ -433,7 +558,7 @@ class HttpMcpProxyApp:
                 rh, us, res = (
                     list(r.headers.items()),
                     r.headers.get("mcp-session-id"),
-                    await self._rone(r),
+                    await self._rone(r, has_id, rid),
                 )
                 if not isinstance(rv := res.get("result"), Mapping):
                     return await (
@@ -441,8 +566,14 @@ class HttpMcpProxyApp:
                         if "error" in res
                         else _ej(sd, 502, -32603, "Upstream error", rid)
                     )
-                cands = (cast(Mapping[str, Any], rv).get("protocolVersion"), rp0)
-                pv = next((v for v in cands if isinstance(v, str) and _PRE.fullmatch(v)), None)
+                pv = next(
+                    (
+                        v
+                        for v in (cast(Mapping[str, Any], rv).get("protocolVersion"), rp0)
+                        if isinstance(v, str) and _PRE.fullmatch(v)
+                    ),
+                    None,
+                )
                 try:
                     rec = self._ss.create(us, pv)
                 except se.SessionCapacityError:
@@ -452,7 +583,9 @@ class HttpMcpProxyApp:
                 await _sr(
                     sd, 200, _jb(res), _rh(rh, [_CT, ("mcp-session-id", rec.proxy_session_id)])
                 )
-        except (ssrf.SsrfError, sse.SseError, OSError, ValueError, RuntimeError) as exc:
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
             self._errlog(f"initialize failed ({type(exc).__name__})")
             await _ej(sd, 502, -32603, "Upstream error", rid)
 
@@ -463,41 +596,93 @@ class HttpMcpProxyApp:
         hs: _H,
         ss: se.SessionRecord,
         sd: Any,
-        meth: str,
-        rid: Any,
         p: Mapping[str, Any],
+        recv: Any,
     ) -> None:
-        ir = meth == "resources/read"
-        rt: object = p.get("uri") if ir else p.get("name")
+        meth, rid = str(b["method"]), _rid(b)
+        ir = meth != "prompts/get"
         pol_s, an = (
-            (self._b.resources, format_audit_resource_name(rt))
+            (self._b.resources, format_audit_resource_name(p.get("uri")))
             if ir
-            else (self._b.prompts, format_audit_prompt_name(rt))
+            else (self._b.prompts, format_audit_prompt_name(p.get("name")))
         )
         ds = (
-            gd.evaluate_resource(rt, self._b.resources)
+            gd.evaluate_resource(p.get("uri"), self._b.resources)
             if ir
-            else gd.evaluate_prompt(rt, cast(Any, p.get("arguments")), self._b.prompts)
+            else gd.evaluate_prompt(p.get("name"), cast(Any, p.get("arguments")), self._b.prompts)
         )
-        if pol_s is None or ds.verdict != "allow":
-            self._g._emit(s, _AK.POLICY_GATE, an, _V.DENY, ds.reason_code)
-            msg = (
-                "Method not found"
-                if pol_s is None
-                else f"{'Resource' if ir else 'Prompt'} denied by policy"
-            )
-            return await _ej(sd, 200, -32601 if pol_s is None else -32602, msg, rid)
-        if not self._g._emit(s, _AK.POLICY_GATE, an, _V.ALLOW, ds.reason_code):
-            return await _ej(sd, 200, -32603, "Audit failure", rid)
+        msg = (
+            "Method not found"
+            if pol_s is None
+            else f"{'Resource' if ir else 'Prompt'} denied by policy"
+        )
+        ok, coro = self._audit_gate(
+            s,
+            sd,
+            an,
+            pol_s is not None and ds.verdict == "allow",
+            ds.reason_code,
+            msg,
+            rid,
+            -32601 if pol_s is None else -32602,
+        )
+        if not ok:
+            return await coro
         fp = (
             {"uri": ds.canonical_uri}
             if ir
             else {"name": ds.target, "arguments": dict(ds.validated_args or {})}
         )
-        await self._fwd(s, {**b, "params": fp}, hs, ss, sd, meth, an)
+        await self._fwd((s, meth, an, None, "id" in b, rid), {**b, "params": fp}, hs, ss, sd, recv)
 
-    async def _rpc(self, b: dict[str, Any], hs: _H, ss: se.SessionRecord, sd: Any) -> None:
-        meth, rid, pm = b.get("method"), _rid(b), b.get("params")
+    async def _call_complete(
+        self,
+        s: Any,
+        b: dict[str, Any],
+        hs: _H,
+        ss: se.SessionRecord,
+        sd: Any,
+        p: Mapping[str, Any],
+        recv: Any,
+    ) -> None:
+        rid, ref = _rid(b), p.get("ref")
+        rm: Mapping[str, Any] = cast(Mapping[str, Any], ref) if isinstance(ref, Mapping) else {}
+        rt = rm.get("type")
+        if rt == "ref/prompt":
+            pp, nm = self._b.prompts, rm.get("name")
+            an = format_audit_prompt_name(nm)
+            ok = (
+                pp is not None
+                and isinstance(nm, str)
+                and (rl := pp.rules.get(nm)) is not None
+                and rl.verdict == "allow"
+            )
+            code = -32601 if pp is None else -32602
+        elif rt == "ref/resource":
+            rp, u = self._b.resources, rm.get("uri")
+            an = format_audit_resource_name(u)
+            ok = sse.allow_resource_uri(u, rp, template=isinstance(u, str) and "{" in u)
+            code = -32601 if rp is None else -32602
+        else:
+            an, ok, code = "completion:<invalid>", False, -32602
+        go, coro = self._audit_gate(
+            s,
+            sd,
+            an,
+            ok,
+            _RC.ALLOWLISTED_READ_ONLY if ok else _RC.POLICY_DENIED,
+            "Completion denied by policy",
+            rid,
+            code,
+        )
+        if not go:
+            return await coro
+        await self._fwd((s, "completion/complete", an, None, "id" in b, rid), b, hs, ss, sd, recv)
+
+    async def _rpc(
+        self, b: dict[str, Any], hs: _H, ss: se.SessionRecord, sd: Any, recv: Any
+    ) -> None:
+        meth, has_id, rid, pm = b.get("method"), "id" in b, _rid(b), b.get("params")
         if not isinstance(meth, str):
             return await _ej(sd, 400, -32600, "Invalid Request", rid)
         p: Mapping[str, Any] = cast(Mapping[str, Any], pm) if isinstance(pm, Mapping) else {}
@@ -505,8 +690,7 @@ class HttpMcpProxyApp:
             s, ep = self._g._acquire()
             try:
                 if meth == "tools/call":
-                    tn: object = p.get("name")
-                    ta: object = p.get("arguments")
+                    tn, ta = p.get("name"), p.get("arguments")
                     if (
                         gd.is_clean_str(tn)
                         and tn in self._pins
@@ -526,19 +710,81 @@ class HttpMcpProxyApp:
                         )
                         return await _sr(sd, 200, _jb(bk), _rh([_CT]))
                     return await self._fwd(
-                        s, {**b, "params": {"name": cn, "arguments": va}}, hs, ss, sd, meth, cn, sha
+                        (s, meth, cn, sha, has_id, rid),
+                        {**b, "params": {"name": cn, "arguments": va}},
+                        hs,
+                        ss,
+                        sd,
+                        recv,
                     )
-                if meth in ("resources/read", "prompts/get"):
-                    return await self._call_surface(s, b, hs, ss, sd, meth, rid, p)
-                rm = (
+                if meth in _SURF:
+                    return await self._call_surface(s, b, hs, ss, sd, p, recv)
+                if meth == "completion/complete":
+                    return await self._call_complete(s, b, hs, ss, sd, p, recv)
+                if (
+                    meth == "resources/templates/list"
+                    and self._b.resources is not None
+                    and not self._b.resources.allow_templates
+                ):
+                    return await _sr(
+                        sd,
+                        200,
+                        _jb({"jsonrpc": "2.0", "id": rid, "result": {"resourceTemplates": []}}),
+                        _rh([_CT]),
+                    )
+                if (
                     meth in ("resources/list", "resources/templates/list")
                     and self._b.resources is None
-                )
-                if rm or (meth == "prompts/list" and self._b.prompts is None):
+                ) or (meth == "prompts/list" and self._b.prompts is None):
                     return await _ej(sd, 200, -32601, "Method not found", rid)
-                await self._fwd(s, b, hs, ss, sd, meth, meth)
+                await self._fwd((s, meth, meth, None, has_id, rid), b, hs, ss, sd, recv)
             finally:
                 self._g._close_call(s, ep)
+
+    async def _run_batch(
+        self, pd: list[dict[str, Any]], hs: _H, ss: se.SessionRecord | None, sd: Any, recv: Any
+    ) -> None:
+        if ss is None or any(x.get("method") == "initialize" for x in pd):
+            return await _ej(sd, 404 if ss is None else 400, -32600, "Invalid batch request")
+        out: list[dict[str, Any]] = []
+        try:
+            for it in pd:
+                cap, ct = list[bytes](), [""]
+
+                async def _cs(
+                    msg: dict[str, Any], _c: list[bytes] = cap, _ct: list[str] = ct
+                ) -> None:
+                    if msg["type"] == "http.response.start":
+                        _ct[0] = next(
+                            (
+                                v.decode("latin-1").lower()
+                                for k, v in msg.get("headers", ())
+                                if k.lower() == b"content-type"
+                            ),
+                            "",
+                        )
+                    elif msg["type"] == "http.response.body" and msg.get("body"):
+                        _c.append(msg["body"])
+
+                await self._rpc(it, hs, ss, _cs, recv)
+                if cap:
+                    raw_b = b"".join(cap)
+                    if "text/event-stream" in ct[0]:
+                        psr = sse.SseEventParser()
+                        out.extend(
+                            o
+                            for _, _, o in psr.feed(raw_b)
+                            if o is not None and ("result" in o or "error" in o)
+                        )
+                        psr.finish()
+                    else:
+                        out.append(cast(dict[str, Any], json.loads(raw_b)))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self._errlog(f"batch failed ({type(exc).__name__})")
+            return await _ej(sd, 502, -32603, "Upstream error")
+        await (_sr(sd, 200, _jb(out), _rh([_CT])) if out else _sr(sd, 202, b"", _rh(())))
 
     async def _read_post(self, hs: _H, receive: Any) -> tuple[bytes | None, int, str]:
         try:
@@ -565,18 +811,25 @@ class HttpMcpProxyApp:
                     await send({"type": "lifespan.startup.complete"})
             await self.aclose()
             return await send({"type": "lifespan.shutdown.complete"})
+        if scope["type"] == "websocket":
+            return await send({"type": "websocket.close", "code": 1008})
         if scope["type"] != "http":
             return
         hs = [(k.decode("latin-1"), v.decode("latin-1")) for k, v in scope.get("headers", ())]
         ac = self._cfg.auth_config
-        fv = [v for k, v in hs if k.lower() in ac.forward_headers]
-        tok = _RR.set(hd.HeaderRedactor.from_config(ac, extra_values=fv))
+        tok = _RR.set(
+            hd.HeaderRedactor.from_config(
+                ac, extra_values=[v for k, v in hs if k.lower() in ac.forward_headers]
+            )
+        )
         try:
             try:
                 wr.validate_host_header(hs, self._wire)
                 wr.validate_origin_header(hs, self._wire)
             except ValueError:
                 return await _ej(send, 403, -32600, "Forbidden")
+            if scope.get("path") != self._cfg.endpoint_path:
+                return await _ej(send, 404, -32600, "Not Found")
             if (meth := str(scope.get("method", "")).upper()) not in ("POST", "DELETE"):
                 return await _ej(
                     send, 405, -32600, "Method Not Allowed", ex=[("allow", "POST, DELETE")]
@@ -609,28 +862,13 @@ class HttpMcpProxyApp:
                     str(exc),
                 )
             if isinstance(pd, list):
-                if ss is None or any(x.get("method") == "initialize" for x in pd):
-                    return await _ej(
-                        send, 404 if ss is None else 400, -32600, "Invalid batch request"
-                    )
-                out: list[dict[str, Any]] = []
-                for it in pd:
-                    cap: list[bytes] = []
-
-                    async def _cs(msg: dict[str, Any], _c: list[bytes] = cap) -> None:
-                        if msg["type"] == "http.response.body" and msg.get("body"):
-                            _c.append(msg["body"])
-
-                    await self._rpc(it, hs, ss, _cs)
-                    if cap:
-                        out.append(cast(dict[str, Any], json.loads(b"".join(cap))))
-                return await _sr(send, 200, _jb(out), _rh([_CT]))
+                return await self._run_batch(pd, hs, ss, send, receive)
             if pd.get("method") == "initialize":
                 await self._init(pd, hs, send)
             elif ss is None:
                 await _ej(send, 404, -32000, "Session not found")
             else:
-                await self._rpc(pd, hs, ss, send)
+                await self._rpc(pd, hs, ss, send, receive)
         finally:
             _RR.reset(tok)
 
@@ -684,8 +922,9 @@ async def run_http_proxy(
     err = sys.stderr if err_stream is None else err_stream
     app = build_asgi_app(config, bundle, err_stream=err, schema_verifier=schema_verifier)
     try:
-        cfg = uv.Config(app, host=config.listen_host, port=config.listen_port, server_header=False)
-        await uv.Server(cfg).serve()
+        await uv.Server(
+            uv.Config(app, host=config.listen_host, port=config.listen_port, server_header=False)
+        ).serve()
         return 0
     except Exception as exc:
         _log(

@@ -1,4 +1,4 @@
-"""Incremental SSE parser, Response Quarantine, and tools/list filtering (ADR-0010)."""
+"""Incremental SSE parser, Response Quarantine, and list filtering (ADR-0010)."""
 
 from __future__ import annotations
 
@@ -8,16 +8,27 @@ import json
 import math
 from collections.abc import Callable, Mapping
 from typing import Any, cast
+from urllib.parse import unquote
 
 from tiergate.context import ExternalToolOutput, quarantine_tool_output
 from tiergate.guard import PolicyBundle
-from tiergate.models import PolicyGateVerdict
+from tiergate.guard.surfaces import ResourcePolicy, canonicalize_uri, evaluate_resource
+from tiergate.models import PolicyGateVerdict, PolicyReasonCode, canonical_json_dumps
 from tiergate.policy_tools import compute_tool_schema_sha256
 
 from .wire import MAX_BODY_BYTES
 
-type _Ev = tuple[str | None, str | None, dict[str, Any]]
-_DENY = PolicyGateVerdict.DENY
+type _Ev = tuple[str | None, str | None, dict[str, Any] | None]
+_DENY, _RC = PolicyGateVerdict.DENY, PolicyReasonCode
+_BD = {
+    "prompt_injection_detected": "Untrusted response content blocked by quarantine",
+    "binary_media_blocked": "Binary media content blocked by quarantine",
+    "unsupported_content_type": "Unsupported content block rejected by quarantine",
+    "structured_invalid": "Invalid structuredContent rejected by quarantine",
+    "structured_depth_exceeded": "structuredContent depth limit exceeded",
+    "structured_leaves_exceeded": "structuredContent leaf limit exceeded",
+    "ambiguous_structured_content": "Ambiguous structuredContent keys rejected",
+}
 
 
 class SseError(ValueError):
@@ -46,6 +57,21 @@ def hash_tool_schema_match(tool: Mapping[str, Any], expected: str) -> str | None
     return None if hmac.compare_digest(actual, expected) else "schema_drift"
 
 
+def allow_resource_uri(uri: object, rp: ResourcePolicy | None, *, template: bool = False) -> bool:
+    """Return True only if uri (or template prefix) is permitted by ResourcePolicy."""
+    if rp is None or not isinstance(uri, str):
+        return False
+    if template and "{" in uri:
+        if not rp.allow_templates:
+            return False
+        try:
+            canon, _ = canonicalize_uri(uri.split("{", 1)[0], is_prefix=True)
+        except ValueError:
+            return False
+        return evaluate_resource(canon, rp).verdict == "allow"
+    return evaluate_resource(uri, rp).verdict == "allow"
+
+
 def filter_tools_list_payload(
     payload: Mapping[str, Any],
     bundle: PolicyBundle,
@@ -58,9 +84,11 @@ def filter_tools_list_payload(
     res = cast(Mapping[str, Any], payload["result"] if env else payload)
     if not isinstance(raw := res.get("tools"), list):
         raise SseError("tools/list result missing list 'tools'")
-    items, rules, sh = cast(list[object], raw), bundle.tools.rules, bundle.tool_schema_hashes
+    items, rules = cast(list[object], raw), bundle.tools.rules
     pins = (
-        {k: v for k, v in sh.items() if rules[k].verdict != _DENY} if enforce_schema_hashes else {}
+        {k: v for k, v in bundle.tool_schema_hashes.items() if rules[k].verdict != _DENY}
+        if enforce_schema_hashes
+        else {}
     )
     cnt: dict[str, int] = {}
     for e in items:
@@ -90,70 +118,235 @@ def filter_tools_list_payload(
     return {**payload, "result": nr} if env else nr
 
 
+def filter_surface_list_payload(
+    payload: Mapping[str, Any], bundle: PolicyBundle, *, method: str
+) -> dict[str, Any]:
+    """Filter resources/list, resources/templates/list, and prompts/list preserving nextCursor."""
+    res = cast(Mapping[str, Any], payload["result"])
+    if method == "resources/list":
+        key = "resources"
+    elif method == "resources/templates/list":
+        key = "resourceTemplates" if "resourceTemplates" in res else "resource_templates"
+    else:
+        key = "prompts"
+    if not isinstance(raw := res.get(key), list):
+        raise SseError(f"{method} missing list")
+
+    def _keep(x: Mapping[str, Any]) -> bool:
+        if method == "resources/list":
+            return allow_resource_uri(x.get("uri"), bundle.resources)
+        if method == "resources/templates/list":
+            return allow_resource_uri(
+                x.get("uriTemplate", x.get("uri_template")), bundle.resources, template=True
+            )
+        pp = bundle.prompts
+        return (
+            pp is not None
+            and isinstance(n := x.get("name"), str)
+            and (rl := pp.rules.get(n)) is not None
+            and rl.verdict == "allow"
+        )
+
+    kept: list[object] = [
+        it
+        for it in cast(list[object], raw)
+        if isinstance(it, Mapping) and _keep(cast(Mapping[str, Any], it))
+    ]
+    return {**payload, "result": {**res, key: kept}}
+
+
 def _qt(nm: str, txt: str, sigs: set[str]) -> str:
     q = quarantine_tool_output(ExternalToolOutput(tool_name=nm, output_text=txt))
     sigs.update(q.injection_signals)
     return q.wrapped_text
 
 
-def _qb(blk: object, nm: str, sigs: set[str]) -> object:
+def _tainted(val: object, nm: str) -> bool:
+    if not isinstance(val, str) or not val:
+        return False
+    return any(
+        quarantine_tool_output(ExternalToolOutput(tool_name=nm, output_text=c)).is_tainted
+        for c in (val, unquote(val))
+    )
+
+
+def _sm(m: Mapping[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in m.items() if k != "_meta"}
+
+
+def _qall(
+    items: list[object], fn: Callable[[object], tuple[object, str | None]]
+) -> tuple[list[object] | None, str | None]:
+    out: list[object] = []
+    for x in items:
+        qv, err = fn(x)
+        if err is not None:
+            return None, err
+        out.append(qv)
+    return out, None
+
+
+def _qres(ro: object, nm: str, sigs: set[str]) -> tuple[dict[str, Any] | None, str | None]:
+    if not isinstance(ro, Mapping):
+        return None, "unsupported_content_type"
+    rm = _sm(cast(Mapping[str, Any], ro))
+    if rm.get("blob") is not None:
+        return None, "binary_media_blocked"
+    if _tainted(rm.get("uri"), nm) or _tainted(rm.get("mimeType", rm.get("mime_type")), nm):
+        return None, "prompt_injection_detected"
+    if not isinstance(tx := rm.get("text"), str):
+        return None, "unsupported_content_type"
+    return {**rm, "text": _qt(nm, tx, sigs)}, None
+
+
+def _qstruct(
+    v: Any, nm: str, sigs: set[str], d: int, lv: list[int], seen: set[int]
+) -> tuple[Any, str | None]:
+    if d > 16:
+        return None, "structured_depth_exceeded"
+    if (
+        v is None
+        or isinstance(v, (bool, int, float, str))
+        or (isinstance(v, (Mapping, list)) and not v)
+    ):
+        if isinstance(v, float) and not math.isfinite(v):
+            return None, "structured_invalid"
+        lv[0] += 1
+        if lv[0] > 256:
+            return None, "structured_leaves_exceeded"
+        return (cast(Any, _qt(nm, v, sigs)) if isinstance(v, str) else cast(Any, v)), None
+    if not isinstance(v, (Mapping, list)) or (vid := id(cast(object, v))) in seen:
+        return None, "structured_invalid"
+    seen.add(vid)
+    try:
+        if isinstance(v, list):
+            return _qall(cast(list[object], v), lambda x: _qstruct(x, nm, sigs, d + 1, lv, seen))
+        out_m: dict[str, Any] = {}
+        for k, x in cast(Mapping[object, Any], v).items():
+            if not isinstance(k, str):
+                return None, "structured_invalid"
+            if _tainted(k, nm):
+                return None, "prompt_injection_detected"
+            qv, err = _qstruct(x, nm, sigs, d + 1, lv, seen)
+            if err is not None:
+                return None, err
+            out_m[k] = qv
+        return out_m, None
+    finally:
+        seen.remove(vid)
+
+
+def _qb(blk: object, nm: str, sigs: set[str]) -> tuple[object, str | None]:
     if not isinstance(blk, Mapping):
-        return blk
-    bm = cast(Mapping[str, Any], blk)
-    if bm.get("type") == "text" and isinstance(tx := bm.get("text"), str):
-        return {**bm, "text": _qt(nm, tx, sigs)}
-    if bm.get("type") == "resource" and isinstance(ro := bm.get("resource"), Mapping):
-        rm = cast(Mapping[str, Any], ro)
-        if isinstance(tx := rm.get("text"), str):
-            return {**bm, "resource": {**rm, "text": _qt(nm, tx, sigs)}}
-    return bm
+        return None, "unsupported_content_type"
+    bm = _sm(cast(Mapping[str, Any], blk))
+    bt = bm.get("type")
+    if bt == "text" and isinstance(tx := bm.get("text"), str):
+        return {**bm, "text": _qt(nm, tx, sigs)}, None
+    if bt == "resource":
+        qr, err = _qres(bm.get("resource"), nm, sigs)
+        return ({**bm, "resource": qr}, None) if err is None else (None, err)
+    return None, "binary_media_blocked" if bt in ("image", "audio") else "unsupported_content_type"
+
+
+def _blocked_post(
+    msg: Mapping[str, Any], nm: str, sig: str, sigs: set[str], *, tool: bool
+) -> tuple[dict[str, Any], tuple[str, ...]]:
+    sigs.add(sig)
+    all_s, rid = tuple(sorted(sigs)), msg.get("id")
+    if not tool:
+        return {
+            "jsonrpc": "2.0",
+            "id": rid,
+            "error": {"code": -32603, "message": "Response withheld by policy"},
+        }, all_s
+    rc = (
+        _RC.PROMPT_INJECTION_DETECTED
+        if sig == "prompt_injection_detected"
+        else _RC.SCHEMA_VIOLATION
+    )
+    pl: dict[str, Any] = {
+        "tiergate_response_blocked": True,
+        "upstream_executed": True,
+        "tool_name": nm,
+        "reason_code": rc.value,
+        "taint_signals": list(all_s),
+        "detail": _BD.get(sig, "Response blocked by quarantine"),
+    }
+    res = {"content": [{"type": "text", "text": canonical_json_dumps(pl)}], "isError": True}
+    return {"jsonrpc": "2.0", "id": rid, "result": res}, all_s
 
 
 def quarantine_jsonrpc_result(
     msg: Mapping[str, Any], *, method: str, target_name: str
 ) -> tuple[dict[str, Any], tuple[str, ...]]:
-    """Apply Response Quarantine to tools/call, resources/read, or prompts/get result frames."""
+    """Apply fail-closed Response Quarantine to tools/call, resources/read, or prompts/get."""
     if not isinstance(raw := msg.get("result"), Mapping):
         return dict(msg), ()
-    res, sigs, t = dict(cast(Mapping[str, Any], raw)), set[str](), target_name
-    if method == "tools/call" and isinstance(c := res.get("content"), list):
-        res["content"] = [_qb(x, t, sigs) for x in cast(list[object], c)]
-    elif method == "resources/read" and isinstance(cs := res.get("contents"), list):
-        res["contents"] = [
-            {**em, "text": _qt(t, tx, sigs)}
-            if isinstance(e, Mapping)
-            and isinstance(tx := (em := cast(Mapping[str, Any], e)).get("text"), str)
-            else e
-            for e in cast(list[object], cs)
-        ]
+    res, sigs, t = _sm(cast(Mapping[str, Any], raw)), set[str](), target_name
+    if method == "tools/call":
+        if "content" in res:
+            if not isinstance(c := res["content"], list):
+                return _blocked_post(msg, t, "unsupported_content_type", sigs, tool=True)
+            oc, err = _qall(cast(list[object], c), lambda x: _qb(x, t, sigs))
+            if err is not None:
+                return _blocked_post(msg, t, err, sigs, tool=True)
+            res["content"] = oc
+        if "structuredContent" in res and "structured_content" in res:
+            return _blocked_post(msg, t, "ambiguous_structured_content", sigs, tool=True)
+        for sk in ("structuredContent", "structured_content"):
+            if sk in res and res[sk] is not None:
+                qs, err = _qstruct(res[sk], t, sigs, 0, [0], set())
+                if err is not None:
+                    return _blocked_post(msg, t, err, sigs, tool=True)
+                res[sk] = qs
+    elif method == "resources/read":
+        if not isinstance(cs := res.get("contents"), list):
+            return _blocked_post(msg, t, "unsupported_content_type", sigs, tool=False)
+        out_r, err = _qall(cast(list[object], cs), lambda e: _qres(e, t, sigs))
+        if err is not None:
+            return _blocked_post(msg, t, err, sigs, tool=False)
+        res["contents"] = out_r
     elif method == "prompts/get":
-        if isinstance(d := res.get("description"), str):
+        if (d := res.get("description")) is not None:
+            if not isinstance(d, str):
+                return _blocked_post(msg, t, "unsupported_content_type", sigs, tool=False)
             res["description"] = _qt(t, d, sigs)
-        if isinstance(ms := res.get("messages"), list):
-            om: list[object] = []
-            for e in cast(list[object], ms):
-                if isinstance(e, Mapping):
-                    mm = dict(cast(Mapping[str, Any], e))
-                    cnt = mm.get("content")
-                    if isinstance(cnt, list):
-                        mm["content"] = [_qb(x, t, sigs) for x in cast(list[object], cnt)]
-                    elif isinstance(cnt, Mapping):
-                        mm["content"] = _qb(cast(Mapping[str, Any], cnt), t, sigs)
-                    om.append(cast(object, mm))
-                else:
-                    om.append(e)
-            res["messages"] = om
+        if not isinstance(ms := res.get("messages"), list):
+            return _blocked_post(msg, t, "unsupported_content_type", sigs, tool=False)
+        om: list[object] = []
+        for e in cast(list[object], ms):
+            if not isinstance(e, Mapping):
+                return _blocked_post(msg, t, "unsupported_content_type", sigs, tool=False)
+            mm = _sm(cast(Mapping[str, Any], e))
+            cnt = mm.get("content")
+            if isinstance(cnt, list):
+                oc, err = _qall(cast(list[object], cnt), lambda x: _qb(x, t, sigs))
+            elif isinstance(cnt, Mapping):
+                oc, err = _qb(cast(Mapping[str, Any], cnt), t, sigs)
+            else:
+                return _blocked_post(msg, t, "unsupported_content_type", sigs, tool=False)
+            if err is not None:
+                return _blocked_post(msg, t, err, sigs, tool=False)
+            om.append({**mm, "content": oc})
+        res["messages"] = om
     return {**msg, "result": res}, tuple(sorted(sigs))
 
 
 class SseEventParser:
-    """Incremental UTF-8 SSE parser with per-event and buffered byte caps."""
+    """O(N) incremental UTF-8 SSE parser with per-event and buffered byte caps."""
 
     def __init__(self, max_bytes: int = MAX_BODY_BYTES) -> None:
         self._max, self._dec = max_bytes, codecs.getincrementaldecoder("utf-8")(errors="strict")
-        self._buf, self._data, self._cr, self._bom, self._sz = "", list[str](), False, True, 0
-        self._ev: str | None = None
-        self._id: str | None = None
+        self._parts, self._pbytes, self._data = list[str](), 0, list[str]()
+        self._cr, self._bom, self._sz = False, True, 0
+        self._ev = self._id = cast(str | None, None)
+
+    def _add_part(self, s: str) -> None:
+        self._pbytes += len(s.encode("utf-8"))
+        if self._sz + self._pbytes > self._max:
+            raise SseError("SSE buffer exceeds maximum size")
+        self._parts.append(s)
 
     def _line(self, line: str) -> _Ev | None:
         self._sz += len(line.encode("utf-8")) + 1
@@ -164,6 +357,8 @@ class SseEventParser:
             self._ev, self._id, self._data, self._sz = None, None, [], 0
             if not ds:
                 return None
+            if not any(ds):
+                return ev, eid, None
             try:
                 obj = parse_strict_json("\n".join(ds))
             except (json.JSONDecodeError, RecursionError, ValueError):
@@ -183,10 +378,14 @@ class SseEventParser:
         return None
 
     def feed(self, chunk: bytes) -> list[_Ev]:
-        """Feed raw bytes and return completed (event, id, json_obj) tuples immediately."""
+        """Feed raw bytes and return completed (event, id, json_obj_or_None) tuples immediately."""
         if not chunk:
             return []
-        if len(chunk) > self._max and b"\n" not in chunk and b"\r" not in chunk:
+        if (
+            b"\n" not in chunk
+            and b"\r" not in chunk
+            and self._sz + self._pbytes + len(chunk) > self._max
+        ):
             raise SseError("SSE buffer exceeds maximum size")
         try:
             txt = self._dec.decode(chunk, final=False)
@@ -200,11 +399,18 @@ class SseEventParser:
             self._bom, txt = False, txt.removeprefix("\ufeff")
         if not txt:
             return []
-        lines = (self._buf + txt.replace("\r\n", "\n").replace("\r", "\n")).split("\n")
-        self._buf = lines.pop()
-        out = [ev for ln in lines if (ev := self._line(ln)) is not None]
-        if self._sz + len(self._buf.encode("utf-8")) > self._max:
-            raise SseError("SSE buffer exceeds maximum size")
+        norm = txt.replace("\r\n", "\n").replace("\r", "\n")
+        if "\n" not in norm:
+            self._add_part(norm)
+            return []
+        segs = norm.split("\n")
+        first = ("".join(self._parts) + segs[0]) if self._parts else segs[0]
+        self._parts.clear()
+        self._pbytes = 0
+        tail = segs.pop()
+        out = [ev for ln in (first, *segs[1:]) if (ev := self._line(ln)) is not None]
+        if tail:
+            self._add_part(tail)
         return out
 
     def finish(self) -> None:
@@ -213,16 +419,20 @@ class SseEventParser:
             tail = self._dec.decode(b"", final=True)
         except UnicodeDecodeError:
             raise SseError("Malformed trailing UTF-8 in SSE stream") from None
-        if tail or self._buf or self._data:
+        if tail or self._parts or self._data:
             raise SseError("Truncated SSE event stream")
 
 
 def format_sse_event(
-    payload: Mapping[str, Any], *, event: str | None = None, event_id: str | None = None
+    payload: Mapping[str, Any] | None, *, event: str | None = None, event_id: str | None = None
 ) -> bytes:
-    """Serialize one JSON-RPC mapping as a single SSE event frame."""
+    """Serialize one JSON-RPC mapping or priming event (None) as a single SSE frame."""
     ls = ["id: " + event_id.replace("\r", "").replace("\n", "")] if event_id is not None else []
     if event is not None:
         ls.append("event: " + event.replace("\r", "").replace("\n", ""))
-    ls.append("data: " + json.dumps(payload, separators=(",", ":"), ensure_ascii=False))
+    ls.append(
+        "data:"
+        if payload is None
+        else "data: " + json.dumps(payload, separators=(",", ":"), ensure_ascii=True)
+    )
     return ("\n".join(ls) + "\n\n").encode("utf-8")
